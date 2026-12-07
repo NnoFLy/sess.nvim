@@ -1,0 +1,615 @@
+#!/usr/bin/env python3
+"""Disposable PTY probes for ADR 0001. See docs/adr/0001-feasibility.md."""
+
+import argparse
+import errno
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import re
+import shlex
+import shutil
+import signal
+import struct
+import subprocess
+import tempfile
+import termios
+import time
+
+
+ROOT = Path(__file__).resolve().parents[2]
+NVIM = shutil.which(os.environ.get("NVIM_BIN", "nvim"))
+
+
+def run(argv, env=None, check=True):
+    result = subprocess.run(argv, env=env, text=True, capture_output=True, timeout=5)
+    if check and result.returncode:
+        raise RuntimeError(f"{shlex.join(map(str, argv))}: {result.stderr or result.stdout}")
+    return result
+
+
+def until(read, matches=bool):
+    deadline = time.monotonic() + 5
+    while True:
+        value = read()
+        if matches(value):
+            return value
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"timed out waiting for condition; last value: {value!r}")
+        time.sleep(0.03)
+
+
+class Fixture:
+    def __init__(self, path):
+        self.path = path
+        self.socket = path / "managed"
+        self.outer = path / "outer"
+        self.editors = []
+        self.env = os.environ.copy()
+        for key in ("TMUX", "TMUX_PANE", "NVIM", "NVIM_LISTEN_ADDRESS", "VIM", "VIMRUNTIME"):
+            self.env.pop(key, None)
+        self.env.update(
+            HOME=str(path),
+            XDG_CONFIG_HOME=str(path / "config"),
+            XDG_DATA_HOME=str(path / "data"),
+            XDG_STATE_HOME=str(path / "state"),
+            XDG_CACHE_HOME=str(path / "cache"),
+            TERM="xterm-256color",
+            SESS_PROBE_SOCKET=str(self.socket),
+            SESS_PROBE_REPO=str(ROOT),
+            SESS_PROBE_CWD=str(path),
+        )
+        self.config = path / "tmux.conf"
+        self.config.write_text(
+            "set -g status off\n"
+            "set -g prefix None\n"
+            "set -g window-size smallest\n"
+            "set -g history-limit 80\n"
+            "set -g remain-on-exit on\n"
+            "set -g default-shell /bin/sh\n"
+        )
+        self.tmux("new-session", "-d", "-s", "work", "-x", "90", "-y", "27", "/bin/sh")
+
+    def tmux(self, *args, outer=False, check=True):
+        sock = self.outer if outer else self.socket
+        config = "/dev/null" if outer else self.config
+        return run(["tmux", "-S", sock, "-f", config, *args], self.env, check).stdout
+
+    def pane(self, fmt):
+        return self.tmux("display-message", "-p", "-t", "work:0.0", fmt).strip()
+
+    def capture(self, *args, check=True):
+        return self.tmux("capture-pane", "-p", "-t", "work:0.0", *args, check=check)
+
+    def clients(self):
+        return self.tmux("list-clients", "-F", "#{client_width}x#{client_height}").splitlines()
+
+    def editor(self, name, cols=75, rows=23, nested=False):
+        editor = Editor(self, name, cols, rows, nested)
+        self.editors.append(editor)
+        until(editor.ready)
+        return editor
+
+    def close(self):
+        try:
+            for editor in self.editors:
+                editor.close()
+        finally:
+            self.tmux("kill-server", outer=True, check=False)
+            self.tmux("kill-server", check=False)
+
+
+class Editor:
+    def __init__(self, fixture, name, cols, rows, nested):
+        self.address = fixture.path / (name + ".sock")
+        self.log = fixture.path / (name + ".jsonl")
+        self.env = dict(fixture.env, SESS_PROBE_LOG=str(self.log))
+        argv = [
+            NVIM, "-u", "NONE", "-i", "NONE", "--noplugin", "-n", "--listen", self.address,
+            "--cmd", "set nomore",
+            "-S", ROOT / "tests/probes/persistent_terminal.lua",
+        ]
+        self.process = None
+        if nested:
+            command = "exec env " + shlex.join(
+                [f"SESS_PROBE_LOG={self.log}", *map(str, argv)]
+            )
+            fixture.tmux(
+                "new-session", "-d", "-n", "sentinel", "-x", str(cols), "-y", str(rows),
+                "-s", "unrelated", "sleep 60", outer=True,
+            )
+            self.outer_pane = fixture.tmux(
+                "new-window", "-P", "-F", "#{pane_id}",
+                "-t", "unrelated:", "-n", "editor", command, outer=True,
+            ).strip()
+            self.fixture = fixture
+        else:
+            self.master, slave = pty.openpty()
+            os.set_blocking(self.master, False)
+            self.set_size(cols, rows)
+            try:
+                self.process = subprocess.Popen(
+                    argv, env=self.env, stdin=slave, stdout=slave, stderr=slave,
+                    start_new_session=True,
+                )
+            finally:
+                os.close(slave)
+
+    def set_size(self, cols, rows):
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        if self.process:
+            self.process.send_signal(signal.SIGWINCH)
+
+    def drain(self):
+        output = bytearray()
+        if self.process:
+            while True:
+                try:
+                    output.extend(os.read(self.master, 65536))
+                except BlockingIOError:
+                    break
+                except OSError as exc:
+                    if exc.errno != errno.EIO:
+                        raise
+                    break
+        return bytes(output)
+
+    def ready(self):
+        self.drain()
+        return self.address.exists() and self.eval("terminal_probe ~= nil")
+
+    def eval(self, expression):
+        self.drain()
+        quoted = "'" + f"vim.json.encode({expression})".replace("'", "''") + "'"
+        result = run([NVIM, "--server", self.address, "--remote-expr", f"luaeval({quoted})"], self.env)
+        return json.loads(result.stdout or result.stderr)
+
+    def call(self, method, *args):
+        values = ", ".join(json.dumps(arg) for arg in args)
+        return self.eval(f"terminal_probe.{method}({values})")
+
+    def quit(self, check=True):
+        run([NVIM, "--server", self.address, "--remote-send", "<Esc>:qa!<CR>"], self.env, check)
+
+    def close(self):
+        if self.process:
+            if self.process.poll() is None:
+                self.process.kill()
+            self.process.wait(timeout=5)
+            os.close(self.master)
+        else:
+            def pane_open():
+                panes = self.fixture.tmux("list-panes", "-a", "-F", "#{pane_id}", outer=True)
+                return self.outer_pane in panes.splitlines()
+
+            if pane_open():
+                self.quit(check=False)
+                until(lambda: not pane_open())
+
+
+def lines_with(editor, marker):
+    return until(lambda: editor.call("lines"), lambda lines: any(marker in line for line in lines))
+
+
+def open_history(fixture, editor, pattern):
+    before = (fixture.clients(), fixture.pane("#{pane_width}x#{pane_height}"))
+    expected = re.findall(pattern, fixture.capture("-e", "-S", "-"))
+    buffer = editor.call("open_history")
+    actual = until(
+        lambda: re.findall(pattern, "\n".join(editor.call("history_lines", buffer))),
+        lambda markers: markers == expected,
+    )
+    assert (fixture.clients(), fixture.pane("#{pane_width}x#{pane_height}")) == before
+    return buffer, actual
+
+
+def history(fixture):
+    first = fixture.editor("first")
+    assert first.call("attach", True)["client"] == -1
+    first.call("send", "stty -echo; printf 'READY\\n'")
+    lines_with(first, "READY")
+    cwd = fixture.path / "changed cwd"
+    cwd.mkdir()
+    first.call(
+        "send", f"cd {shlex.quote(str(cwd))}; "
+        "i=1; while [ \"$i\" -le 150 ]; do "
+        "printf '\\033[31;1mH%03d\\033[0m \\033[4mUNDER\\033[0m PLAIN\\n' \"$i\"; "
+        "if [ $((i%4)) -eq 0 ]; then sleep .025; fi; "
+        "i=$((i+1)); done; printf 'LIVE_READY\\n'",
+    )
+    lines_with(first, "LIVE_READY")
+    pane_pid = fixture.pane("#{pane_pid}")
+    attrs = first.call("attributes")
+    assert attrs and len(set(attrs)) == 3, attrs
+    first_yank = first.call("yank", "H100")
+    retained = fixture.capture("-e", "-S", "-")
+    assert "H001" not in retained and "H100" in retained
+    assert "\x1b[" in retained and "UNDER" in retained
+    print(
+        f"tmux before handoff: {len(re.findall(r'H[0-9]{3}', retained))} history markers with SGR; "
+        f"first editor live styles={attrs}, H100 yank={first_yank!r}"
+    )
+    snapshot, markers = open_history(fixture, first, r"H[0-9]{3}")
+    assert "H100" in markers and "H001" not in markers
+    inspection = first.call("inspect_history", "H100")
+    assert inspection["text"] == "H100 UNDER PLAIN\n", inspection
+    assert len(set(inspection["attrs"])) == 3, inspection
+    first.call("send", "printf 'SNAPSHOT_NEW\\n'")
+    until(lambda: fixture.capture("-S", "-"), lambda capture: "\nSNAPSHOT_NEW\n" in capture)
+    fresh, new_markers = open_history(fixture, first, r"H[0-9]{3}|SNAPSHOT_NEW")
+    assert fresh != snapshot and new_markers[-1] == "SNAPSHOT_NEW"
+    assert re.findall(r"H[0-9]{3}|SNAPSHOT_NEW", "\n".join(first.call("history_lines", snapshot))) == markers
+    print(f"separate styled history: {len(markers)} markers matched; native H100 yank and three styles verified")
+
+    first.call(
+        "send", "i=1; while [ \"$i\" -le 45 ]; do "
+        "printf 'W%03d\\n' \"$i\"; i=$((i+1)); sleep .06; done; printf 'W_DONE\\n'",
+    )
+    until(lambda: fixture.capture("-S", "-"), lambda text: "\nW003\n" in text)
+    first.process.kill()
+    assert first.process.wait(timeout=5) == -signal.SIGKILL
+    second = fixture.editor("second", cols=53, rows=17, nested=True)
+    nested_state = second.call("attach", False)
+    assert nested_state["nested"]
+    until(fixture.clients, lambda clients: len(clients) == 1)
+    lines_with(second, "W_DONE")
+    assert fixture.pane("#{pane_pid}") == pane_pid
+    second.call("send", "printf 'QUESTION_OK '; pwd")
+
+    def matching_screen():
+        screen = [line.rstrip() for line in fixture.capture().splitlines()]
+        lines = second.call("lines")
+        if any(f"QUESTION_OK {cwd}" in line for line in lines):
+            if [line.rstrip() for line in lines[-len(screen):]] == screen:
+                return lines
+        return None
+
+    second_lines = until(matching_screen)
+    recovered = re.findall(r"^W[0-9]{3}$", "\n".join(second_lines), re.MULTILINE)
+    server_wave = re.findall(r"^W[0-9]{3}$", fixture.capture("-S", "-"), re.MULTILINE)
+    assert len(server_wave) == 45 and len(set(server_wave)) == 45
+    print(
+        f"nested reconnect with inherited TMUX: H100 yank={second.call('yank', 'H100')!r}; "
+        f"wave {len(recovered)}/45, duplicates={len(recovered) - len(set(recovered))}, "
+        f"missing={sorted(set(server_wave) - set(recovered))}; live screen, PID and cwd matched"
+    )
+    assert any("QUESTION_OK" in line for line in second_lines)
+
+    third = fixture.editor("third", cols=78, rows=25)
+    third.call("attach", True)
+    third_lines = lines_with(third, "QUESTION_OK")
+    assert not any("H100" in line for line in third_lines)
+    sizes = until(fixture.clients, lambda clients: len(clients) == 2)
+    small = until(lambda: fixture.pane("#{pane_width}x#{pane_height}"), lambda size: size == "53x16")
+    print(f"shared: clients={sizes}, pane={small}; later view cannot find H100")
+    third.set_size(42, 14)
+    until(lambda: fixture.pane("#{pane_width}x#{pane_height}"), lambda size: size == "42x13")
+    third.quit()
+    assert third.process.wait(timeout=5) == 0
+    until(lambda: fixture.pane("#{pane_width}x#{pane_height}"), lambda size: size == "53x16")
+    print("shared: resizing smaller client shrank pane, its exit restored remaining client's size")
+    assert fixture.tmux(
+        "list-windows", "-t", "unrelated", "-F", "#{window_name}", outer=True
+    ).splitlines() == ["sentinel", "editor"]
+
+    peer = fixture.editor("peer", cols=68, rows=21)
+    peer.call("attach", True)
+    lines_with(peer, "QUESTION_OK")
+    fixture.tmux("resize-window", "-t", "unrelated:editor", "-x", "49", "-y", "16", outer=True)
+    until(lambda: fixture.pane("#{pane_width}x#{pane_height}"), lambda size: size == "49x15")
+    second.call("send", "printf 'COMPLETED_MARKER\\n'; exit 37")
+    assert until(lambda: fixture.pane("#{pane_dead}:#{pane_dead_status}"), lambda state: state == "1:37")
+    for editor in (second, peer):
+        lines_with(editor, "COMPLETED_MARKER")
+    completed = fixture.editor("completed")
+    completed.call("attach", True)
+    lines_with(completed, "COMPLETED_MARKER")
+    second.quit()
+    until(lambda: fixture.pane("#{pane_width}x#{pane_height}"), lambda size: size == "68x20")
+    print("shared: resized and closed nested editor; only its own view detached")
+    print("completed: both views and a fresh attachment can see the final marker; tmux exit status=37")
+    _, completed_markers = open_history(fixture, completed, r"W[0-9]{3}|COMPLETED_MARKER")
+    assert completed_markers[-1] == "COMPLETED_MARKER" and "W001" in completed_markers
+
+
+def deletion(fixture):
+    actions = {
+        "bdelete": [None],
+        "bunload": [None],
+        "bwipeout": [None],
+        "bdelete!": [None, "BufWinLeave", "BufUnload", "BufDelete", "BufWipeout"],
+        "bunload!": [None, "BufUnload"],
+        "bwipeout!": [None, "BufWinLeave", "BufUnload", "BufDelete", "BufWipeout"],
+        "api": [None],
+        "api-force": [None, "BufWinLeave", "BufUnload", "BufDelete", "BufWipeout"],
+        "api-unload-force": [None, "BufUnload"],
+        "api-hidden-force": [None, "BufUnload", "BufDelete", "BufWipeout"],
+        "wipe-on-hide": [None, "BufWinLeave", "BufUnload"],
+        "enew": [None, "BufWinLeave"],
+        "switch": [None],
+        "unload": ["Sess prompt", None],
+    }
+    editor = fixture.editor("deletion")
+    result_file = Path(str(editor.log) + ".result")
+    pid = fixture.pane("#{pane_pid}")
+    editor.call("attach", True)
+    until(fixture.clients)
+    editor.call("send", "stty -echo; printf 'DELETE_RETAINED\\n'")
+    lines_with(editor, "DELETE_RETAINED")
+    before = editor.call("state")
+    for key in (b"c", b"y"):
+        editor.drain()
+        os.write(editor.master, b":confirm bdelete\r")
+        prompt = bytearray()
+
+        def read_prompt():
+            prompt.extend(editor.drain())
+            return bytes(prompt[-200:])
+
+        until(read_prompt, lambda text: b"(C)ancel:" in text)
+        os.write(editor.master, key)
+        if key == b"c":
+            assert editor.call("state") == before
+        else:
+            until(lambda: editor.call("state"), lambda state: not state["valid"])
+        assert fixture.pane("#{pane_pid}:#{pane_dead}") == f"{pid}:0"
+    print(":confirm bdelete: Cancel preserved view and client; Yes removed both, workload survived")
+
+    for action, cancellations in actions.items():
+        for cancel in cancellations:
+            if action == "unload" and cancel:
+                assert editor.call("setup_session")
+            editor.call("attach", True)
+            until(fixture.clients, lambda clients: len(clients) == 1)
+            result_file.unlink(missing_ok=True)
+            args = (action, cancel) if cancel else (action,)
+            editor.call("queue_action", *args)
+            output = bytearray()
+
+            def read_result():
+                terminal_output = editor.drain()
+                output.extend(terminal_output)
+                if b"Press ENTER" in terminal_output:
+                    os.write(editor.master, b"\r")
+                return result_file.read_text() if result_file.exists() else ""
+
+            try:
+                outcome = json.loads(until(read_result))
+            except AssertionError as exc:
+                raise AssertionError(f"{action} {cancel}: {output[-1800:]!r}") from exc
+            assert outcome["ok"], outcome
+            result = outcome["result"]
+            before, after = result["before"], result["after"]
+            unchanged = all(before[key] == after[key] for key in before)
+            if cancel and cancel != "Sess prompt":
+                assert any(entry["event"] == cancel for entry in result["events"]) or action == "wipe-on-hide"
+            if action == "unload" and cancel:
+                assert unchanged and not result["ok"], result
+            if action == "unload" and not cancel:
+                assert not after["valid"] and result["ok"], result
+            events = " ".join(
+                entry["event"] + ("+" if entry["displayed"] else "-")
+                for entry in result["events"]
+            )
+            message = result.get("error", "")
+            error = next(
+                (token for token in ("E89", "PROBE_CANCEL", "unload cancelled") if token in message),
+                message.split("\n")[0],
+            )
+            assert fixture.pane("#{pane_pid}:#{pane_dead}") == f"{pid}:0"
+            assert "DELETE_RETAINED" in fixture.capture("-S", "-")
+            print(
+                f"{action:16} {cancel or '-':12} unchanged={str(unchanged):5} "
+                f"valid/loaded/listed={int(after['valid'])}{int(after['loaded'])}{int(after['listed'])} "
+                f"client={after['client']:3} events={events} {error}"
+            )
+    editor.call("attach", True)
+    assert editor.call("watch")
+    editor.quit()
+    assert editor.process.wait(timeout=5) == 0
+    assert fixture.pane("#{pane_pid}:#{pane_dead}") == f"{pid}:0"
+    events = [json.loads(line)["event"] for line in editor.log.read_text().splitlines()]
+    print(f"quit events={events}; workload survived")
+
+
+def stop(fixture):
+    first = fixture.editor("first")
+    second = fixture.editor("second", cols=52, rows=18, nested=True)
+    first.call("attach", True)
+    second.call("attach", True)
+    first.call(
+        "send", "stty -echo; trap 'printf \"STOPPED_MARKER\\n\"; exit 42' TERM; "
+        "i=1; while [ \"$i\" -le 45 ]; do printf 'RETAIN%02d\\n' \"$i\"; i=$((i+1)); done; "
+        "printf 'STOP_READY\\n'; while :; do sleep .1; done",
+    )
+    for editor in (first, second):
+        lines_with(editor, "STOP_READY")
+    pane_id, pane_pid = fixture.pane("#{pane_id} #{pane_pid}").split()
+    until(fixture.clients, lambda clients: len(clients) == 2)
+    os.kill(int(pane_pid), signal.SIGTERM)
+    until(lambda: fixture.pane("#{pane_dead}:#{pane_dead_status}"), lambda state: state == "1:42")
+    assert fixture.pane("#{pane_id}") == pane_id
+    for editor in (first, second):
+        lines_with(editor, "STOPPED_MARKER")
+    assert "RETAIN01" in fixture.capture("-S", "-")
+    reopened = fixture.editor("reopened")
+    reopened.call("attach", True)
+    lines_with(reopened, "STOPPED_MARKER")
+    fixture.tmux("kill-pane", "-t", pane_id)
+    for editor in (first, second, reopened):
+        until(lambda: editor.call("state")["client"], lambda code: code != -1)
+    assert not fixture.capture("-S", "-", check=False)
+    print("stop: same pane retained with status 42 and output across editors; kill-pane removed it")
+
+
+def confirm(editor, action, key):
+    result = Path(str(editor.log) + ".result")
+    result.unlink(missing_ok=True)
+    editor.call("queue_confirmation", action)
+    output = bytearray()
+
+    def prompt():
+        output.extend(editor.drain())
+        return bytes(output[-300:])
+
+    until(prompt, lambda text: b"persistent terminal?" in text and b"]ancel:" in text)
+    os.write(editor.master, key)
+    return until(lambda: result.read_text().strip() if result.exists() else "") == "1"
+
+
+def session_processes(leader):
+    rows = run(["ps", "-A", "-o", "pid=", "-o", "sid=", "-o", "stat="]).stdout.splitlines()
+    return sorted(int(pid) for pid, sid, state in map(str.split, rows) if int(sid) == leader and "Z" not in state)
+
+
+def stop_workload(fixture, pipeline):
+    first = fixture.editor("first")
+    second = fixture.editor("second", cols=52, rows=18, nested=True)
+    first.call("attach", True)
+    second.call("attach", True)
+    first.call(
+        "send", "stty -echo; "
+        "i=1; while [ \"$i\" -le 55 ]; do printf 'RETAIN%02d\\n' \"$i\"; i=$((i+1)); done; "
+        "printf 'STOP_READY\\n'",
+    )
+    lines_with(first, "STOP_READY")
+    leader = int(fixture.pane("#{pane_pid}"))
+    pane = fixture.pane("#{pane_id}")
+    command = "sh -c 'printf JOB_READY; sleep 60 & wait' | cat" if pipeline else "printf JOB_READY; sleep 60"
+    first.call("send", command)
+    for editor in (first, second):
+        lines_with(editor, "JOB_READY")
+    processes = until(lambda: session_processes(leader), lambda pids: len(pids) >= (4 if pipeline else 2))
+    state = first.call("state")
+    assert not confirm(first, "Stop", b"c")
+    assert first.call("state") == state and session_processes(leader) == processes
+    assert confirm(first, "Stop", b"s")
+    for pid in processes:
+        if pid != leader:
+            try:
+                os.kill(pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+    until(lambda: session_processes(leader), lambda pids: pids == [leader])
+    os.kill(leader, signal.SIGTERM)
+    # Interactive shells may ignore SIGTERM.
+    try:
+        os.kill(leader, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    status = until(lambda: fixture.pane("#{pane_dead}:#{pane_dead_status}:#{pane_dead_signal}"),
+                   lambda value: value.startswith("1:") and value != "1::")
+    assert fixture.pane("#{pane_id}") == pane and not session_processes(leader)
+    for editor in (first, second):
+        lines_with(editor, "Pane is dead")
+        _, markers = open_history(fixture, editor, r"RETAIN[0-9]{2}|JOB_READY")
+        assert markers[0] == "RETAIN01" and markers[-1] == "JOB_READY"
+    assert not confirm(first, "Remove", b"c")
+    assert fixture.pane("#{pane_id}") == pane
+    assert confirm(first, "Remove", b"r")
+    fixture.tmux("kill-pane", "-t", pane)
+    for editor in (first, second):
+        until(lambda: editor.call("state")["client"], lambda code: code != -1)
+    assert not fixture.capture("-S", "-", check=False)
+    workload = "pipeline" if pipeline else "foreground job"
+    print(f"{workload}: confirmed stop ended {len(processes)} processes; both editors retained {pane} ({status}) and its history")
+    print("cancel preserved view/client/processes; separate confirmed removal disconnected both clients and removed history")
+
+
+def plugin(fixture):
+    store = fixture.path / "store"
+    socket = Path(f"/tmp/sess.nvim-{os.getuid()}") / hashlib.sha256(os.fsencode(store)).hexdigest()[:32]
+
+    def tmux(*args):
+        return run(["tmux", "-S", socket, *args], fixture.env).stdout
+
+    def pane():
+        return tmux("list-panes", "-a", "-F", "#{pane_id}|#{pane_pid}|#{pane_dead}|#{pane_dead_signal}|#{pane_width}x#{pane_height}").strip().split("|")
+
+    def choose(editor, action, prompt, key):
+        result = Path(str(editor.log) + ".result")
+        result.unlink(missing_ok=True)
+        editor.call("queue_terminal_action", action)
+        output = bytearray()
+
+        def read():
+            output.extend(editor.drain())
+            return bytes(output[-500:])
+
+        until(read, lambda text: prompt in text and b"]ancel:" in text)
+        os.write(editor.master, key)
+        response = json.loads(until(lambda: result.read_text() if result.exists() else ""))
+        assert response["ok"], response
+
+    try:
+        first = fixture.editor("first")
+        assert first.call("setup_plugin", True)["client"] == -1
+        first.call("send", "stty -echo; printf 'PLUGIN_READY\\n'")
+        lines_with(first, "PLUGIN_READY")
+        original = pane()
+        second = fixture.editor("second", cols=54, rows=18, nested=True)
+        assert second.call("setup_plugin", False)["nested"]
+        lines_with(second, "PLUGIN_READY")
+        until(pane, lambda state: state[-1] == "54x17")
+
+        closed = fixture.editor("closed")
+        assert closed.call("setup_plugin", False)["client"] == -1
+        closed.quit()
+        assert closed.process.wait(timeout=5) == 0
+        assert pane()[:2] == original[:2]
+
+        first.process.kill()
+        assert first.process.wait(timeout=5) == -signal.SIGKILL
+        third = fixture.editor("third", cols=75, rows=22)
+        assert third.call("setup_plugin", False)["client"] == -1
+        assert pane()[:2] == original[:2]
+        third.call("send", "printf 'RECONNECTED '; pwd")
+        lines_with(second, "RECONNECTED " + str(fixture.path))
+        third.call("send", "sh -c 'printf PIPE_ACTIVE; sleep 60 & wait' | cat")
+        lines_with(second, "PIPE_ACTIVE")
+        leader = int(original[1])
+        processes = until(lambda: session_processes(leader), lambda pids: len(pids) >= 4)
+        before = third.call("state")
+        choose(third, 3, b"Stop this persistent terminal workload?", b"c")
+        assert third.call("state") == before and pane()[:3] == original[:3]
+        choose(third, 4, b"This also ends its running workload.", b"c")
+        assert session_processes(leader) == processes
+        choose(third, 3, b"Stop this persistent terminal workload?", b"s")
+        until(pane, lambda state: state[:1] == original[:1] and state[2:4] == ["1", "9"])
+        assert not session_processes(leader)
+        lines_with(second, "Pane is dead")
+        assert "PLUGIN_READY" in tmux("capture-pane", "-p", "-e", "-S", "-", "-t", original[0])
+        choose(third, 3, b"Remove this terminal and its retained history?", b"r")
+        until(lambda: second.call("state")["client"], lambda code: code != -1)
+        assert run(["tmux", "-S", socket, "list-panes", "-a"], fixture.env, check=False).returncode
+        print("plugin: discovered before save, reconnected after SIGKILL, kept the smaller nested view and confirmed Stop/Remove across editors")
+    finally:
+        run(["tmux", "-S", socket, "kill-server"], fixture.env, check=False)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    probes = {
+        "history": history, "deletion": deletion, "stop": stop,
+        "stop-foreground": lambda fixture: stop_workload(fixture, False),
+        "stop-pipeline": lambda fixture: stop_workload(fixture, True),
+        "plugin": plugin,
+    }
+    parser.add_argument("probe", choices=probes)
+    args = parser.parse_args()
+    if not NVIM:
+        parser.error("set NVIM_BIN to the supported stable Neovim executable")
+    print(run([NVIM, "--version"]).stdout.splitlines()[0], run(["tmux", "-V"]).stdout.strip())
+    with tempfile.TemporaryDirectory(prefix="sess-term-") as directory:
+        fixture = Fixture(Path(directory))
+        try:
+            probes[args.probe](fixture)
+        finally:
+            fixture.close()
+
+
+if __name__ == "__main__":
+    main()

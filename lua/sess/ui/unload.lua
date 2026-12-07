@@ -16,6 +16,9 @@ end
 -- Shared by commands and Telescope. All choices are gathered before the core
 -- writes files or closes resources, so cancelling either prompt aborts unload.
 local function confirm(request)
+    if request.kind == "persistent_terminals" then
+        return require("sess.ui.terminal").confirm_session(request)
+    end
     if request.kind == "jobs" then
         local choice = vim.fn.confirm(
             "Stop running terminal jobs (including shells) and unload "

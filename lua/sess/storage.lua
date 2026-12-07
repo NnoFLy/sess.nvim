@@ -2084,10 +2084,19 @@ function M.create(id)
     return true
 end
 
----@param id Sess.SessionId
----@param hard boolean?
----@return boolean, string?
-function M.delete(id, hard)
+function M.session_identity(id)
+    local exists, err = M.exists(id)
+    if not exists then
+        return nil, err or ("session does not exist: " .. id)
+    end
+    local info, stat_err = vim.uv.fs_lstat(session_paths(id).dir)
+    if not info or info.type ~= "directory" then
+        return nil, stat_err or ("untrusted session path: " .. id)
+    end
+    return { dev = info.dev, ino = info.ino }
+end
+
+function M.check_delete(id, hard)
     assert_initialized()
 
     local trusted, trust_err = trusted_dir(sessions_path(), "sessions directory")
@@ -2105,7 +2114,23 @@ function M.delete(id, hard)
     if not exists then
         return false, exists_err or ("session does not exist: " .. id)
     end
+    if not hard then
+        local writable, access_err = vim.uv.fs_access(trash_path(), "wx")
+        if not writable then
+            return false, access_err
+        end
+    end
+    return true
+end
 
+---@param id Sess.SessionId
+---@param hard boolean?
+---@return boolean, string?
+function M.delete(id, hard)
+    local ready, err = M.check_delete(id, hard)
+    if not ready then
+        return false, err
+    end
     local paths = session_paths(id)
 
     if hard then

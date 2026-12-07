@@ -193,6 +193,8 @@ for your own autocommands.
 | `:Sess create [path]` | Create or load the session for a path. |
 | `:Sess load [name/id/path/@mark]` | Load a session. Defaults to the current directory. |
 | `:Sess save` | Save the current session. |
+| `:Sess term [command]` | Start a persistent terminal in a new tab. |
+| `:Sess terms` | Open, inspect, stop, or remove persistent terminals in the current session. |
 | `:Sess last` | Return to the previous or most recently used session. |
 | `:Sess unload [target]` | Close resources owned exclusively by a session. |
 | `:Sess pin [target]` | Toggle a session's pinned state. |
@@ -222,6 +224,41 @@ Marks are single lowercase letters or digits. The default mappings are:
 - `<C-q><C-e>` opens the mark manager.
 
 You can also manage marks with `:Sess mark`, `:Sess unmark`, or the Lua API.
+
+## Persistent terminals
+
+Use `:Sess term` for the configured Neovim shell, or give it a shell command.
+It requires a current Sess session and uses your originating window's working
+directory. Commands support shell quoting, expansion, pipelines, and redirection.
+
+`:Sess terms` opens a native list without Telescope and shows each terminal's
+process name when available. **Open** focuses or opens a live view.
+**Open history** takes a separate styled snapshot of retained output
+with normal-mode search and yank. Reopen it for newer output. Completed
+terminals retain their exit result and history. **Stop** ends a running workload
+after confirmation and keeps its output. **Remove** confirms before discarding
+the terminal and its history, including stopping the workload if it is running.
+
+Sess starts a private tmux server for the configured store on first use.
+Editors sharing that store can attach to the same workload. The smallest
+attached view determines the terminal size. Switching sessions, closing a view,
+and exiting Neovim leave the workload running. A load reconnects to terminals
+found in tmux, and repeated loads reuse existing views. Sess snapshots omit the
+terminal and history views. Normal files and ordinary Neovim terminals follow
+the usual session behavior.
+
+Persistent terminals require tmux with the options used by tmux 3.8. Safe Stop
+of running workloads requires Linux and pidfd support in the kernel and system
+C library. A shell or job can still exit normally and be removed on a system
+without that support. Descendants that move into a separate OS process session
+are outside the managed terminal. The workload and history last until Remove,
+session deletion, or loss of the tmux server, including on reboot.
+
+Unloading an active session prompts before stopping its persistent workloads,
+even if no local view is open. Deleting any session prompts before removing its
+persistent terminals and history. Restoring a deleted Sess session recovers its
+editor snapshot. Terminal and history data removed from tmux cannot be recovered
+from that snapshot.
 
 ## Safe switching
 
@@ -263,6 +300,13 @@ Mutating operations return `ok`, an error when they fail, the operation result,
 and diagnostic strings. Successful operations may include warnings from
 metadata updates, restoration, hooks, or events. State getters return
 defensive copies.
+
+Pass `{ confirm = callback }` to `api.session.unload()` or
+`api.session.delete()` to handle a `persistent_terminals` confirmation request.
+Return `"stop"` to approve the reported terminals. If an operation fails after
+stopping or removing a terminal, its error reports the effects that succeeded.
+Retrying looks up the remaining terminals. See [`:help sess-api`](doc/sessionizer.txt)
+for the request fields and ordering.
 
 Agent state is runtime-only and is never stored in session snapshots. Detected
 and registered agents are shown by `:Sess active`. See [`:help sess-api`](doc/sessionizer.txt)

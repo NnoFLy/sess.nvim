@@ -17,8 +17,14 @@ return function(ctx)
         return true
     end
 
-    local deleted, delete_err, _, diagnostics = api.session.delete(item)
+    local deleted, delete_err, _, diagnostics = api.session.delete(item, {
+        confirm = require("sess.ui.terminal").confirm_session,
+    })
     if not deleted then
+        if delete_err == "delete cancelled" then
+            log.info("Delete cancelled")
+            return true
+        end
         log.error(delete_err or "Failed to delete session")
 
         return false

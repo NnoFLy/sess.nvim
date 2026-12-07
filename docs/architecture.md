@@ -78,6 +78,49 @@ Runtime state is the in-memory source of truth for the current and previous sess
 
 The editor layer translates between session operations and Neovim state. It captures and restores buffers, windows, tabpages, cursor positions, working-directory scopes, terminal jobs, and editor snapshots. Storage selects a unique temporary path for snapshots; on descriptor-capable platforms `write_snapshot(temp_path, fd)` receives the still-open descriptor and writes through `/proc/self/fd` or `/dev/fd` so a replaced temporary leaf cannot redirect `:mksession`. The path-only fallback uses an ordinary trusted-store temporary path and passes no descriptor. Snapshot loading receives bytes already read by storage through its descriptor-relative/no-follow boundary; the editor never reopens the snapshot pathname. The editor does not resolve session IDs, replace files, validate persisted records, or make persistence/UI policy decisions. Its focus helper only validates and focuses buffers already visible in the current session's tabs; it never creates windows or reveals hidden buffers. The adapter keeps UI2 window/buffer identity queries internal; startup restoration does not classify plugins. Snapshot execution reconciles active UI2 targets after generated commands may close them, including before propagating an execution failure. Nested protection frames retain original buffer/option values and refresh protection after callback drains and before teardown, so newly created wipe-on-hide buffers survive too. Restored sessions own the visible layout; the displaced startup layout is not retained after success. Per-transition rollback restores reversible live state only, not arbitrary destructive sourced Vimscript/autocmd effects. Input cancellation trusts Neovim's `vim.on_key` typed argument: non-typed plugin feedkeys do not cancel, but input injected through typed-input APIs is indistinguishable from user input.
 
+### Persistent terminals
+
+Tmux is the only durable owner of each persistent terminal. `terminal/tmux.lua`
+uses a user-owned mode-0700 socket directory and derives a socket name from the
+canonical store path. It starts tmux on explicit creation with isolated server
+settings. Each terminal occupies one tmux session, one window, and one pane.
+The session name publishes a version, random creation nonce, and Sess session
+ID atomically with creation. Discovery reports malformed records. Targeted
+operations verify the nonce, owner, server, window and pane identity. Attachment,
+capture, and removal also check the target in the tmux command queue. The fixed
+launcher passes shell arguments and command text as data and hands the text to
+the configured shell only during explicit creation.
+
+`terminal/views.lua` owns the process-local association between terminal identities
+and Neovim buffers. A live buffer's job attaches to tmux. A history buffer replays
+one bounded, styled capture to a local terminal channel. Only the live client
+participates in tmux sizing. The editor adapter keeps both buffers in live
+captures. For disk saves it projects a layout without them, writes through the
+existing descriptor boundary using `:mksession`, and restores the original live
+windows. Tabs containing only managed windows are temporarily removed and
+recreated around their original windows. The snapshot contains no terminal
+registry or managed terminal references.
+
+`terminal/operations.lua` shares the lifecycle mutation guard and the storage
+creation lock. It checks catalog ownership under the lock before terminal
+creation. Session deletion holds that lock from final discovery through trash
+publication. Confirmation occurs before taking the lock, so the final action
+validates the confirmed identities and rejects newly discovered targets. An
+attach failure after creation returns the terminal identity for reopening.
+The UI never owns the tmux lifecycle.
+
+`terminal/stop.lua` validates the pane process against its tmux parent and OS
+process-session ID. On Linux, process descriptors pin signal targets across PID
+reuse. Stop opens descriptors for the other members while the pane leader
+still establishes ownership. It signals the leader first so a supervising
+shell cannot restart a child in response to its termination. It then signals
+the verified members and checks for survivors. A late fork whose ownership
+cannot be verified produces an error. Tmux retains the pane, status, and
+history.
+Stop fails when ownership or pidfd support cannot be established. Normal exits
+and local view cleanup use the tmux client's lifetime independently of the
+workload.
+
 ### Runtime agents
 
 The agent API validates registrations and delegates focus to the editor adapter. Detection is composed from injectable adapters: `agent/process_probe.lua` reads process/job trees and identifies commands, `agent/terminal_probe.lua` reads terminal jobs/names/output, `agent/status.lua` performs pure output classification, and `agent/discovery.lua` combines probes with runtime views. The active picker performs best-effort discovery of known agent commands in live terminal buffers. Detected terminal agents classify recent visible output as idle, working, blocked, or unknown. This screen classifier is deliberately conservative and only supplies a fallback; an explicit integration status wins. Discovery is derived runtime state: it never starts/stops processes or writes records merely by opening the picker. Focus is explicitly limited to the current session. Unload and delete remove registered agent records only after destructive editor/storage work and runtime state have committed, before observers run. Failed or cancelled operations preserve them. The active picker reads only active runtime sessions, loads through the lifecycle API, and optionally focuses an existing target as a follow-up action.
@@ -199,6 +242,10 @@ Capture the current editor view, write the session snapshot, update usage metada
 
 Resolve or create the target, save the outgoing session when applicable, protect the editor transition, restore or initialize the target, commit runtime state, and notify observers. If the editor transition fails, reversible editor state should be restored.
 
+Successful loads reconcile persistent terminals before observers run, including
+startup resume and the already-current path. Terminal discovery and attachment
+errors are diagnostics. They leave the restored session available.
+
 ### Startup resume and exit
 
 `smart_auto_load` is `none`, `current` (default), or `all`. Current uses exact normalized cwd lookup and only creates after a successful unmatched lookup. All reads the remembered active set, not every saved session. It restores survivors in recorded order with the recorded current (or deterministic first survivor) last. Missing, empty, or wholly unusable history never falls back to creation. Structural snapshot inspection in preflight does not execute Vimscript; ordinary loads still source trusted-store snapshots and retain their existing safety/rollback limits.
@@ -211,9 +258,22 @@ Normal exit publishes only managed instances, including intentionally empty memb
 
 Check for modified buffers and running jobs before removing a session from the live editor. Unload must not silently discard user work.
 
+Unloading an active session also discovers its running persistent terminals.
+Gather all confirmations before required writes. After the writes, revalidate
+ownership and stop the confirmed workloads. Keep the completed panes and their
+history. Close local buffers separately. If a later action fails, report
+completed stops alongside the error. A retry rediscovers the remaining work.
+
 ### Delete and restore
 
 Deletion is soft deletion into private trash. Restoration moves persisted data back and does not implicitly load or alter the live editor. Duplicate IDs, names, or working-directory identities must be rejected.
+
+For deletion, discover persistent terminals even if the session is inactive.
+After confirmation, stop running workloads and remove the confirmed panes and
+their history before moving the session record to trash. A failure before that
+move keeps the session record and reports the terminal effects already applied.
+Restoration only recovers the Sess record and its editor snapshot. Current-state
+changes and existing lifecycle events follow the storage commit.
 
 ## Observer model
 

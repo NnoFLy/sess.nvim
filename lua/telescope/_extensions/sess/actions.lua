@@ -1036,7 +1036,7 @@ function M.delete_session(prompt_bufnr)
         "",
         "Path: " .. cwd,
         "State: " .. state,
-        "This will remove the stored session. Buffers and jobs are not deleted.",
+        "This moves the stored session to trash.",
     }, "\n")
 
     if vim.fn.confirm(message, "&Yes\n&No", 2) ~= 1 then
@@ -1044,17 +1044,21 @@ function M.delete_session(prompt_bufnr)
         return
     end
 
-    -- A current-session deletion replaces the layout, including picker windows.
-    if deleting_current then
-        actions.close(prompt_bufnr)
+    local ok, err, _, diagnostics = api.session.delete(id, {
+        confirm = require("sess.ui.terminal").confirm_session,
+    })
+    if err == "delete cancelled" then
+        finish_action(prompt_bufnr, picker, "Cancelled")
+        return
     end
-
-    local ok, err, _, diagnostics = api.session.delete(id)
     if not report_result(picker, ok, err, diagnostics) then
         finish_action(prompt_bufnr, picker, "Failed")
         return
     end
 
+    if deleting_current and #vim.fn.win_findbuf(prompt_bufnr) > 0 then
+        actions.close(prompt_bufnr)
+    end
     finish_action(prompt_bufnr, picker, "Done")
     if not deleting_current then
         refresh_after_mutation(prompt_bufnr, picker, key)

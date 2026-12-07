@@ -768,7 +768,11 @@ local function run_action(start)
         end
         notify_diagnostics(diagnostics)
         if ok == false then
-            if err == "unload cancelled" or err == "mark cancelled" then
+            if
+                err == "unload cancelled"
+                or err == "delete cancelled"
+                or err == "mark cancelled"
+            then
                 log.info(err)
             else
                 log.error("sidebar: " .. tostring(err))
@@ -928,7 +932,7 @@ local function delete_session()
             'Delete session "' .. session.metadata.name .. '"?',
             "Path: " .. session.metadata.cwd,
             "State: " .. (current and current.id == session.id and "current" or "active"),
-            "This removes the stored session. Buffers and jobs are not deleted.",
+            "This moves the stored session to trash.",
         }, "\n")
         if vim.fn.confirm(message, "&Yes\n&No", 2) ~= 1 or not alive() then
             return nil
@@ -937,7 +941,12 @@ local function delete_session()
         if not target then
             return false, err
         end
-        return api.session.delete(target.id)
+        return api.session.delete(target.id, {
+            confirm = function(request)
+                local choice = require("sess.ui.terminal").confirm_session(request)
+                return alive() and choice or "cancel"
+            end,
+        })
     end)
 end
 

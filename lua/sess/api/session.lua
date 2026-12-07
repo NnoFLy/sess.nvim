@@ -84,7 +84,7 @@ M.unload = invoke(unload.run, true, function(destination, options)
     end
     return context_for(options, { confirm = true })
 end, 3)
-M.delete = invoke(mutations.delete, true, option_builder(2), 3)
+M.delete = invoke(mutations.delete, true, option_builder(2, { confirm = true }), 3)
 M.restore = invoke(mutations.restore, true, option_builder(2), 3)
 M.rename = invoke(mutations.rename, true, default_context, 3)
 M.toggle_pin = invoke(mutations.toggle_pin, true, default_context, 2)

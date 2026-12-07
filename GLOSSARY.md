@@ -21,6 +21,12 @@ _Avoid_: Current project
 **Session snapshot**:
 The saved editor state of one session. It does not promise to preserve live processes or every runtime object.
 
+**Persistent terminal**:
+A terminal owned by one session whose live process can continue running after the editor instance closes. Persistence does not imply restarting a process that has exited or surviving a computer reboot.
+
+**Terminal view**:
+An editor buffer through which a persistent terminal is displayed and controlled. One persistent terminal may have views in multiple editor instances.
+
 **Resume state**:
 The remembered active-session set, its order, and the current-session selection from a previous editor instance. It describes which contexts to resume, rather than containing their editor state.
 _Avoid_: All saved sessions, whole-editor snapshot

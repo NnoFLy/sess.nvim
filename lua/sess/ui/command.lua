@@ -18,6 +18,8 @@ local specs = {
     restore = { handler = commands.restore, max_args = 1, completion = "deleted-session", reports_failure = true },
     save = { handler = commands.save, max_args = 0, reports_failure = true },
     sidebar = { handler = commands.sidebar, max_args = 0 },
+    term = { handler = commands.term, reports_failure = true },
+    terms = { handler = commands.terms, max_args = 0, reports_failure = true },
     unload = { handler = commands.unload, max_args = 1, completion = "session", reports_failure = true },
     unmark = { handler = commands.unmark, max_args = 1, completion = "mark", reports_failure = true },
 }
@@ -249,6 +251,7 @@ end
 
 ---@class Sess.CommandContext
 ---@field args string[]
+---@field raw string
 ---@field bang boolean
 ---@field range_start integer
 ---@field range_end integer
@@ -258,6 +261,7 @@ end
 local function context(args)
     return {
         args = vim.list_slice(args.fargs, 2),
+        raw = args.args and args.args:match("^%s*%S+%s*(.*)$") or "",
         bang = args.bang,
         range_start = args.line1,
         range_end = args.line2,
@@ -285,7 +289,7 @@ function M.execute(args)
     end
 
     local command_args = vim.list_slice(args.fargs, 2)
-    if #command_args > spec.max_args then
+    if spec.max_args and #command_args > spec.max_args then
         log.error(
             ("Too many arguments for %s: expected at most %d argument%s"):format(
                 command,

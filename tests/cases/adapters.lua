@@ -92,7 +92,17 @@ package.loaded["telescope.actions.state"].get_selected_entry = function()
     return { value = b }
 end
 
+local delete = api.session.delete
+api.session.delete = function(id, opts)
+    fixture.equal(b.id, id)
+    assert(opts and opts.confirm)
+    return false, "delete cancelled"
+end
+picker_actions.delete_session(prompt)
+assert(not closed and not refreshed and vim.api.nvim_win_is_valid(picker_win))
+api.session.delete = delete
+
 picker_actions.delete_session(prompt)
 vim.fn.confirm = confirm
-assert(closed and not refreshed)
+assert(not vim.api.nvim_win_is_valid(picker_win) and not refreshed)
 fixture.equal(nil, api.state.current())

@@ -213,6 +213,16 @@ COMMANDS                                                     *sess-commands*
 :Sess save                                                   *:Sess-save*
     Snapshot only the current session. No arguments; no implicit creation.
 
+:Sess term [command]                                         *:Sess-term*
+    Create a persistent terminal for the current session in a new tab.
+    Use the originating window's effective cwd. Without command, open 'shell'.
+    With command, run the text using 'shell' and 'shellcmdflag'. Shell quoting,
+    expansion, pipelines, and redirection are available. See |sess-terminals|.
+
+:Sess terms                                                  *:Sess-terms*
+    List the current session's persistent terminals without Telescope.
+    Choose Open, Open history, Stop, or Remove. See |sess-terminals|.
+
 :Sess last                                                   *:Sess-last*
     Load the previous session. When no in-memory previous session exists,
     such as after a fresh start, load the most recently used session other
@@ -222,7 +232,8 @@ COMMANDS                                                     *sess-commands*
     Unload by id/name/path; default current. Close exclusive buffers and their
     terminal jobs, forget the live view, and remove from active sessions.
     Ask Save/Discard/Cancel for unsaved buffers, then Stop/Cancel for live jobs.
-    Cancel either prompt to abort before writes or teardown. Shared buffers and
+    Also ask Stop/Cancel for running persistent workloads. Cancel any prompt
+    to abort before writes or teardown. Shared buffers and
     unrelated jobs stay alive. Retain the snapshot. Inactive targets are a no-op.
 
 :Sess pin [target]                                           *:Sess-pin*
@@ -232,8 +243,9 @@ COMMANDS                                                     *sess-commands*
     Rename the target (default current); prompt for a missing name.
 
 :Sess delete [target]                                        *:Sess-delete*
-    Move the target (default current) to private trash. Buffers/jobs are never
-    deleted/stopped.
+    Move the target (default current) to private trash. If it owns persistent
+    terminals, confirm before stopping and removing them and their history.
+    Ordinary buffers and jobs remain alive.
 
 :Sess restore [target]                                       *:Sess-restore*
     Restore a deleted session by name, id, or trash key. Without a target,
@@ -526,9 +538,9 @@ shared; the same file in two sessions generally uses the same buffer. Window
 IDs may change; not all window-local/plugin settings can be reconstructed.
 User autocommands or trusted sourced code can still explicitly destroy state.
 
-Live views, unsaved text and running jobs are process-local. After restarting
-Neovim, only the persisted Vimscript snapshot is available. Unsaved text/jobs
-cannot be recovered from it. Buffers displaced by startup restoration are
+Live views, unsaved text, and ordinary Neovim jobs are process-local. After
+restarting Neovim, Sess uses the saved Vimscript and discovers persistent
+terminals in tmux. Buffers displaced by startup restoration are
 hidden/unlisted but remain manually accessible with :ls! and :buffer N; they
 are not persisted in a separate startup session.
 
@@ -537,24 +549,75 @@ Unloading wipes buffers owned only by the target session, stops their terminal
 jobs and forgets the live view. Buffers shared with another session (or the
 current editor) are retained. Ownership follows live views, not file paths.
 Reloading an unloaded session sources its snapshot; terminal commands may start
-again according to 'sessionoptions'. Deleting forgets the live view without
-closing buffers/jobs; its SessUnloaded event is only a detachment notification.
+again according to 'sessionoptions'. Deleting forgets the live view and retains
+ordinary buffers and jobs. Its SessUnloaded event reports editor detachment.
 
 Commands and Telescope offer Save/Discard/Cancel for modified exclusive buffers,
 then Stop/Cancel for running terminal jobs, including idle shells. Cancel is the
 default. Save asks for filenames for unnamed buffers; non-writable/plugin buffers
-may refuse writes, aborting unload. No writes or teardown occur until both
-confirmations are accepted. Unrelated background/plugin jobs are not tracked or
+may refuse writes, aborting unload. Every required confirmation precedes writes
+and teardown. Unrelated background/plugin jobs are not tracked or
 stopped: their session ownership cannot be reliably inferred.
 
 Current unload snapshots the layout before closing it. Hidden-session unload
 keeps the last snapshot without switching the current editor. Saving a newly
 named hidden buffer writes its file, but does not add it to that old snapshot.
 
-All saves use actual editor cwd scopes, without temporary chdir. Existing
-directories are resolved with fs_realpath for project lookup, so symlinks share
-one identity. Live views preserve global, tab-local and window-local cwd.
+Saves use actual editor cwd scopes. Project lookup resolves existing directories
+with fs_realpath, so symlinks share one identity. Live views preserve global,
+tab-local and window-local cwd.
 Disk snapshots follow Neovim's 'sessionoptions'.
+
+==============================================================================
+PERSISTENT TERMINALS                                            *sess-terminals*
+
+A current Sess session and tmux are required for |:Sess-term| and |:Sess-terms|.
+Sess starts a private tmux server for the configured store. The socket directory
+is private to the user. The server uses its own settings, with no user tmux
+configuration, status bars, or prefix bindings. Nested tmux attachment uses the
+same private server as attachment from outside tmux. The smallest live view
+determines the shared workload's terminal size.
+
+Neovim's local terminal job is a tmux client. Hiding or deleting its buffer,
+switching sessions, closing Neovim, and editor crashes leave the tmux workload
+and its output intact. Loading a session, including startup resume or a load of
+the current session, discovers terminals in tmux by the Sess session ID.
+It opens missing views and keeps existing live views. Discovery and attachment
+failures are diagnostics. Loading continues with the available editor state.
+A creation error that identifies a created terminal can be recovered with
+Open in |:Sess-terms|.
+
+Open history captures the pane and up to 2,000 tmux scrollback lines at that
+moment. It preserves colors, text attributes, and native search and yank.
+It has no input connection to tmux and leaves the shared terminal size alone.
+Open it again to refresh the capture. Completed terminal views and history are
+available until removal. Sess snapshots omit managed terminal and history views
+and collapse their windows and tabs. Saving preserves ordinary window handles
+and reuses the live terminal windows. Tabs containing only managed windows are
+recreated locally after writing. Live captures used for switching and editor
+rollback keep those buffers. Tmux alone owns terminal identity, status,
+and retained output. The workload and history are lost when its server stops
+or the machine reboots.
+
+Stop and Remove ask for confirmation. Stop retains terminal identity, the
+completion result, and history. Removing a running terminal stops its workload
+before removing the pane. Stop relies on Linux pidfds and aborts with an error
+when they are unavailable. It ends the processes in the pane's OS process
+session with SIGKILL. A process that creates a separate OS process session is
+outside this boundary. Stop reports an error if it detects surviving processes
+whose ownership it cannot verify. Disconnection of another editor's client is
+independent of workload consent.
+
+An active session's unload discovers workloads with or without a local client.
+It asks Stop/Cancel for running workloads and keeps their retained output.
+Deletion also discovers inactive sessions' terminals and asks for confirmation
+before removing running or completed terminals and their history. Restoring the
+Sess session later recovers its stored editor snapshot. Server errors during
+destructive discovery abort the operation. Changed targets require new consent.
+Unload saves required files and the current snapshot before stopping workloads.
+Session deletion removes confirmed terminals before moving the session to trash.
+If a later action fails, the error reports successful earlier effects. A retry
+discovers the remaining terminals and requests consent for those affected.
 
 ==============================================================================
 LUA API                                                          *sess-api*
@@ -600,22 +663,37 @@ api.session.unload(target?, opts?)               *sess-api.session.unload*
     no current session is an error only when target is omitted.
     The older unload({ hooks = ... }) form still targets current.
 
-    Without confirm, unsaved buffers or live terminal jobs cause an error before
-    teardown. confirm(request) is called inside the mutation guard, with copies:
+    Without confirm, unsaved buffers, live terminal jobs, or running persistent
+    terminals cause an error before teardown. confirm(request) is called inside
+    the mutation guard, with copies:
       request = { kind = "buffers"|"jobs", session, buffers }
       buffers contain { buf, name, modified, changedtick, terminal, job? }.
     For kind="buffers", return "save" or "discard". "save" may return a second
     value, { [bufnr] = filename }, required for modified unnamed buffers.
     For kind="jobs", return "stop". Any other result cancels the entire unload.
     Only exclusive resources needing consent appear in these requests. The
-    buffers request precedes the jobs request. Both precede file writes.
+    buffers request precedes the jobs request, followed by any persistent
+    terminal request. All precede required file writes. See |sess-term-confirm|.
     Commands and Telescope inject this callback; the core never prompts itself.
     Cancelling returns false, "unload cancelled". Write failures abort teardown.
 
 api.session.delete(target?, opts?)               *sess-api.session.delete*
-    Default: current. opts: { hooks? }. Move persisted files to trash. Current
-    deletion hides buffers and emits unload then delete. Non-current deletion
-    does not perform an unload. No API confirmation prompt.
+    Default: current. opts: { hooks?, confirm? }. Move persisted files to trash
+    after removing any persistent terminals owned by the session. Current
+    deletion hides ordinary buffers and emits unload then delete. Non-current
+    deletion emits delete. Without confirm, deletion of a session with
+    persistent terminals fails before teardown. See |sess-term-confirm|.
+
+                                                             *sess-term-confirm*
+    For either operation, confirm(request) receives a deep copy of:
+      { kind = "persistent_terminals", operation = "unload"|"delete",
+        session, terminals }
+    Terminal records include id, owner, running, and, for completed workloads,
+    status (exit code) or signal. Their other fields identify the tmux target.
+    Return "stop" to approve the listed work. Any other result cancels the
+    entire operation and returns false, "unload cancelled" or "delete cancelled".
+    Unload asks about running terminals only and retains history. Delete asks
+    about every terminal and removes its history. The caller supplies any UI.
 
 api.session.list_deleted()                       *sess-api.session.list_deleted*
     Read-only query returning deleted records and diagnostics. Invalid or

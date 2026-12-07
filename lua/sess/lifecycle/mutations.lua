@@ -4,6 +4,9 @@ local state = require("sess.state")
 local observer = require("sess.lifecycle.observer")
 local target = require("sess.lifecycle.target")
 local rollback = require("sess.lifecycle.editor_rollback")
+local storage = require("sess.storage")
+local terminals = require("sess.terminal.operations")
+local terminal_views = require("sess.terminal.views")
 
 local M = {}
 
@@ -47,10 +50,17 @@ end
 
 function M.delete(destination, options, context)
     local callbacks = context.hooks
+    if options and options.confirm ~= nil and type(options.confirm) ~= "function" then
+        return false, "delete confirm must be a function"
+    end
 
     local item, err = target.resolve(destination)
     if not item then
         return false, err
+    end
+    local identity, identity_err = storage.session_identity(item.id)
+    if not identity then
+        return false, identity_err
     end
 
     local current = state.get_current_session()
@@ -67,21 +77,63 @@ function M.delete(destination, options, context)
         end
     end
 
+    local plan, plan_err = terminals.prepare(item, identity, "delete", options and options.confirm)
+    if not plan then
+        return false, plan_err
+    end
+    local valid, validity_err = terminals.validate_session(item.id, identity)
+    if not valid then
+        return false, validity_err
+    end
+    local ready, ready_err = storage.check_delete(item.id)
+    if not ready then
+        return false, ready_err
+    end
+
+    local diagnostics, effects, committed = {}, {}, false
+    local function remove_session()
+        local deleted, delete_err, _, lock_diagnostic = storage.with_create_lock(function()
+            local live, lookup_err = target.resolve(item)
+            if not live then
+                return false, lookup_err
+            end
+            local ready, ready_err = storage.check_delete(item.id)
+            if not ready then
+                return false, ready_err
+            end
+            local cleared, clear_err = terminals.apply(plan, effects)
+            if not cleared then
+                return false, clear_err
+            end
+            local ok, err = catalog.delete(item.id)
+            committed = ok
+            return ok, err
+        end)
+        if lock_diagnostic then
+            diagnostics[#diagnostics + 1] = lock_diagnostic
+        end
+        return deleted, delete_err
+    end
+
     local changed, change_err
     if is_current then
         changed, change_err = rollback.change(function()
             editor.empty(vim.fn.getcwd())
-            local ok, delete_err = catalog.delete(item.id)
+            local ok, delete_err = remove_session()
             if not ok then
                 error(delete_err)
             end
         end)
     else
-        changed, change_err = catalog.delete(item.id)
+        changed, change_err = remove_session()
     end
 
     if not changed then
-        return false, change_err
+        if not committed then
+            return false, terminals.effect_failure(change_err, effects)
+        end
+        diagnostics[#diagnostics + 1] = "session deleted with an editor cleanup error: "
+            .. tostring(change_err)
     end
 
     if is_current then
@@ -97,10 +149,9 @@ function M.delete(destination, options, context)
     state.set_view(item.id, nil)
     state.remove_agents(item.id)
 
-    local diagnostics = {}
+    terminal_views.cleanup(item.id, diagnostics)
     if is_current then
-        local _, _, _, unload_diagnostics = observer.finish("unload", item, callbacks)
-        diagnostics = unload_diagnostics
+        observer.finish("unload", item, callbacks, diagnostics)
     end
 
     return observer.finish("delete", item, callbacks, diagnostics)

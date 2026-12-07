@@ -7,8 +7,18 @@ local save = require("sess.lifecycle.save")
 local target = require("sess.lifecycle.target")
 local rollback = require("sess.lifecycle.editor_rollback")
 local commit = require("sess.lifecycle.commit")
+local terminals = require("sess.terminal.views")
 
 local M = {}
+
+local function reconcile(item, diagnostics)
+    local ok, err = pcall(terminals.reconcile, item.id, diagnostics)
+    if not ok then
+        diagnostics[#diagnostics + 1] = "could not reconcile persistent terminal views: "
+            .. tostring(err)
+    end
+    return diagnostics
+end
 
 function M.run(destination, options, context)
     local callbacks = context.hooks
@@ -29,7 +39,7 @@ function M.run(destination, options, context)
     -- snapshot merely to make an idempotent load succeed.
     local current = state.get_current_session()
     if current and current.id == item.id then
-        return true, nil, current, lookup_diagnostics or {}
+        return true, nil, current, reconcile(current, lookup_diagnostics or {})
     end
 
     local valid, validation_err = M.validate(item)
@@ -97,6 +107,7 @@ function M.run(destination, options, context)
     vim.list_extend(diagnostics, restore_diagnostics or {})
     item = save.touch(item, diagnostics)
     commit.activate(item, outgoing_item)
+    reconcile(item, diagnostics)
 
     return observer.finish("load", item, callbacks, diagnostics)
 end

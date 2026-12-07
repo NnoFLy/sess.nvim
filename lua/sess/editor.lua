@@ -856,6 +856,209 @@ local function open_descriptor_path(fd)
     return nil
 end
 
+local function float_for_snapshot(win, saved)
+    -- Neovim skips floats in :mksession. Keep the actual window alive so its
+    -- buffer, folds, local options and plugin state survive the projection.
+    vim.api.nvim_win_set_config(win, {
+        relative = "editor",
+        width = saved.width,
+        height = saved.height,
+        row = 0,
+        col = 0,
+        hide = true,
+    })
+end
+
+local function restore_snapshot_splits(node, slot, scratch)
+    local api = vim.api
+    if node[1] == "leaf" then
+        api.nvim_win_set_config(node[2], { win = slot, split = "right", hide = false })
+        api.nvim_win_close(slot, false)
+        return
+    end
+    local slots = { slot }
+    for index = 2, #node[2] do
+        slots[index] = api.nvim_open_win(scratch, false, {
+            win = slots[index - 1],
+            split = node[1] == "row" and "right" or "below",
+        })
+    end
+    for index, child in ipairs(node[2]) do
+        restore_snapshot_splits(child, slots[index], scratch)
+    end
+end
+
+local function write_filtered_snapshot(write)
+    local api = vim.api
+    local is_managed = require("sess.terminal.views").is_managed
+    local managed = vim.tbl_filter(is_managed, api.nvim_list_bufs())
+    if #managed == 0 then
+        return write()
+    end
+
+    local original = M.capture()
+    local focus = api.nvim_get_current_win()
+    local projections, anchor, projected_focus = {}, nil, nil
+    for index, tab in ipairs(original.tabs) do
+        local excluded, kept = {}, nil
+        for _, win in ipairs(api.nvim_tabpage_list_wins(tab.id)) do
+            local saved = tab.windows[win]
+            if saved then
+                if is_managed(saved.buf) then
+                    excluded[#excluded + 1] = win
+                else
+                    kept = kept or win
+                end
+            end
+        end
+        anchor = anchor or kept
+        if tab.id == original.current then
+            projected_focus = kept
+        end
+        if #excluded > 0 then
+            projections[#projections + 1] = {
+                excluded = excluded,
+                kept = kept,
+                tab = tab,
+                index = index,
+            }
+        end
+    end
+
+    local eventignore = vim.o.eventignore
+    vim.o.eventignore = "all"
+    local ok, err = preserve_buffers(function()
+        local scratch, fallback, listed = nil, nil, {}
+        local wrote, result, write_err = pcall(function()
+            for _, buf in ipairs(managed) do
+                listed[buf] = vim.bo[buf].buflisted
+                vim.bo[buf].buflisted = false
+            end
+            if #projections > 0 then
+                scratch = api.nvim_create_buf(false, false)
+                if not anchor then
+                    fallback = api.nvim_open_win(scratch, true, { split = "right" })
+                    anchor = fallback
+                end
+            end
+            for _, entry in ipairs(projections) do
+                local tab = entry.tab
+                if entry.kept then
+                    if vim.list_contains(entry.excluded, tab.current) then
+                        api.nvim_set_current_win(entry.kept)
+                    end
+                    entry.changed = true
+                    for _, win in ipairs(entry.excluded) do
+                        float_for_snapshot(win, tab.windows[win])
+                    end
+                elseif not fallback or api.nvim_win_get_tabpage(fallback) ~= tab.id then
+                    local number = api.nvim_tabpage_get_number(tab.id)
+                    entry.vars = vim.fn.gettabvar(number, "")
+                    entry.slot = api.nvim_open_win(scratch, false, {
+                        win = entry.excluded[1],
+                        split = "right",
+                    })
+                    api.nvim_set_current_win(anchor)
+                    for _, win in ipairs(entry.excluded) do
+                        api.nvim_win_set_config(win, { win = anchor, split = "right" })
+                        float_for_snapshot(win, tab.windows[win])
+                    end
+                    for _, float in ipairs(tab.floats) do
+                        api.nvim_win_set_config(float.id, { win = anchor, split = "right" })
+                        entry.moved_floats = entry.moved_floats or {}
+                        entry.moved_floats[#entry.moved_floats + 1] = float
+                        float_for_snapshot(float.id, float.saved)
+                    end
+                    api.nvim_win_close(entry.slot, false)
+                    entry.slot, entry.closed = nil, true
+                else
+                    entry.kept, entry.changed = fallback, true
+                    api.nvim_set_current_win(fallback)
+                    for _, win in ipairs(entry.excluded) do
+                        float_for_snapshot(win, tab.windows[win])
+                    end
+                end
+            end
+            api.nvim_set_current_win(
+                api.nvim_win_get_config(focus).hide and (projected_focus or anchor) or focus
+            )
+            return write()
+        end)
+
+        local restore_errors = {}
+        for _, entry in ipairs(projections) do
+            local restored, restore_err = pcall(function()
+                local tab = entry.tab
+                local slot = entry.slot
+                if entry.closed then
+                    vim.cmd("tab sbuffer " .. scratch)
+                    vim.cmd.tabmove(entry.index - 1)
+                    slot = api.nvim_get_current_win()
+                    command("cd", original.cwd)
+                    if tab.cwd then
+                        command("tcd", tab.cwd)
+                    end
+                    for name, value in pairs(entry.vars) do
+                        api.nvim_tabpage_set_var(0, name, value)
+                    end
+                elseif entry.changed then
+                    slot = entry.kept == fallback and fallback
+                        or api.nvim_open_win(scratch, false, { win = entry.kept, split = "right" })
+                end
+                if not slot then
+                    return
+                end
+                api.nvim_set_current_win(slot)
+                -- Rebuild the split tree around a scratch window using the
+                -- original handles for the leaves.
+                for win, saved in pairs(tab.windows) do
+                    if api.nvim_win_get_config(win).relative == "" then
+                        float_for_snapshot(win, saved)
+                    end
+                end
+                restore_snapshot_splits(tab.layout, slot, scratch)
+                for _, float in ipairs(entry.moved_floats or {}) do
+                    api.nvim_win_set_config(float.id, {
+                        win = next(tab.windows),
+                        split = "right",
+                        hide = false,
+                    })
+                    api.nvim_win_set_config(float.id, float.config)
+                end
+                for win, saved in pairs(tab.windows) do
+                    api.nvim_win_set_width(win, saved.width)
+                    api.nvim_win_set_height(win, saved.height)
+                    api.nvim_win_call(win, function()
+                        vim.fn.winrestview(saved.view)
+                    end)
+                end
+                api.nvim_set_current_win(tab.current)
+            end)
+            if not restored then
+                restore_errors[#restore_errors + 1] = tostring(restore_err)
+            end
+        end
+        for buf, was_listed in pairs(listed) do
+            vim.bo[buf].buflisted = was_listed
+        end
+        api.nvim_set_current_win(focus)
+        if scratch and #vim.fn.win_findbuf(scratch) == 0 then
+            api.nvim_buf_delete(scratch, {})
+        end
+        if #restore_errors > 0 then
+            return false,
+                "could not restore live editor after writing the session snapshot: "
+                    .. table.concat(restore_errors, "; ")
+        end
+        if not wrote then
+            return false, tostring(result)
+        end
+        return result, write_err
+    end)
+    vim.o.eventignore = eventignore
+    return ok, not ok and err or nil
+end
+
 -- Write a snapshot to the caller-provided temporary path. Storage owns the
 -- replacement policy and supplies this path. When a descriptor is supplied,
 -- pass the descriptor itself to :mksession so Vim cannot redirect the write
@@ -876,16 +1079,18 @@ function M.write_snapshot(snapshot_path, legacy_item, fd)
     end
 
     return transient_call(function()
-        local ok, err = pcall(vim.cmd, {
-            cmd = "mksession",
-            bang = true,
-            args = { destination },
-            magic = { file = false, bar = false },
-        })
-        if not ok then
-            return false, tostring(err)
-        end
-        return true
+        return write_filtered_snapshot(function()
+            local ok, err = pcall(vim.cmd, {
+                cmd = "mksession",
+                bang = true,
+                args = { destination },
+                magic = { file = false, bar = false },
+            })
+            if not ok then
+                return false, tostring(err)
+            end
+            return true
+        end)
     end)
 end
 

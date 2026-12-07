@@ -1,5 +1,6 @@
 local editor = require("sess.editor")
 local state = require("sess.state")
+local terminals = require("sess.terminal.views")
 
 local M = {}
 
@@ -65,7 +66,7 @@ local function collect(item)
     local retained = retained_buffers(item.id)
     local buffers = {}
     for buf in pairs(view and view.buffers or {}) do
-        local record = not retained[buf] and describe(buf) or nil
+        local record = not retained[buf] and not terminals.is_managed(buf) and describe(buf) or nil
         if record then
             table.insert(buffers, record)
         end

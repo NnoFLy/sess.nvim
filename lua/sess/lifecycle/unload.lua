@@ -6,6 +6,9 @@ local target = require("sess.lifecycle.target")
 local rollback = require("sess.lifecycle.editor_rollback")
 local save = require("sess.lifecycle.save")
 local unload = require("sess.unload")
+local storage = require("sess.storage")
+local terminals = require("sess.terminal.operations")
+local terminal_views = require("sess.terminal.views")
 
 local M = {}
 
@@ -46,6 +49,10 @@ function M.run(destination, options, context)
         end
     end
 
+    local identity, identity_err = storage.session_identity(item.id)
+    if not identity then
+        return false, identity_err
+    end
     local ready, pre_err = observer.before("unload", item, callbacks)
     if not ready then
         return false, pre_err
@@ -61,9 +68,19 @@ function M.run(destination, options, context)
         return false, plan_err
     end
 
+    local terminal_plan, terminal_err =
+        terminals.prepare(item, identity, "unload", options and options.confirm)
+    if not terminal_plan then
+        return false, terminal_err
+    end
+
     item, err = target.resolve(item)
     if not item then
         return false, err
+    end
+    local same, identity_change = terminals.validate_session(item.id, identity)
+    if not same then
+        return false, identity_change
     end
 
     local saved, save_err = unload.save_buffers(plan)
@@ -102,13 +119,27 @@ function M.run(destination, options, context)
         return false, validation_err
     end
 
+    local effects = {}
     local function close()
-        if is_current then
-            editor.empty(vim.fn.getcwd())
+        local stopped, stop_err, _, lock_diagnostic = storage.with_create_lock(function()
+            local live, lookup_err = target.resolve(item)
+            if not live then
+                return false, lookup_err
+            end
+            if is_current then
+                editor.empty(vim.fn.getcwd())
+            end
+            local ok, apply_err = terminals.apply(terminal_plan, effects)
+            if not ok then
+                return false, apply_err
+            end
+            return unload.close(plan)
+        end)
+        if not stopped then
+            error(stop_err)
         end
-        local closed, close_err = unload.close(plan)
-        if not closed then
-            error(close_err)
+        if lock_diagnostic then
+            diagnostics[#diagnostics + 1] = lock_diagnostic
         end
     end
 
@@ -119,7 +150,7 @@ function M.run(destination, options, context)
         changed, change_err = editor.protected(close)
     end
     if not changed then
-        return false, change_err
+        return false, terminals.effect_failure(change_err, effects)
     end
 
     if is_current then
@@ -129,6 +160,7 @@ function M.run(destination, options, context)
     state.remove_active_session(item.id)
     state.set_view(item.id, nil)
     state.remove_agents(item.id)
+    terminal_views.cleanup(item.id, diagnostics)
 
     return observer.finish("unload", item, callbacks, diagnostics)
 end
