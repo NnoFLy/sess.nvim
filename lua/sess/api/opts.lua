@@ -263,22 +263,11 @@ function M.setup(user_opts)
 
     configured = candidate
     loaded = true
-    require("sess.autocmd").setup(candidate)
     require("sess.ui.sidebar").configure(candidate.sidebar)
     if candidate.tabline.enabled then
         require("sess.ui.tabline").install()
     end
-    if candidate.sidebar.start_open then
-        vim.schedule(function()
-            if not loaded then
-                return
-            end
-            local opened, open_err = require("sess.ui.sidebar").open()
-            if not opened then
-                require("sess.log").error(open_err or "failed to open sidebar")
-            end
-        end)
-    end
+    require("sess.autocmd").setup(candidate)
 
     return true
 end

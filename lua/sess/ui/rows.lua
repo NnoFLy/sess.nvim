@@ -183,7 +183,11 @@ local function session_parts(session, options)
 
     local marker, state_name = state_for_session(session, options)
     local marker_highlight = highlights[state_name]
-    if options.show_metadata ~= false and session.id and options.previous_id == session.id then
+    if
+        session.id
+        and options.previous_id == session.id
+        and (options.show_previous == true or options.show_metadata ~= false)
+    then
         marker = symbols.metadata.previous
         marker_highlight = highlights.metadata or marker_highlight
     end
@@ -321,6 +325,7 @@ local function active_session_row(session, view, options, widths)
         mark_width = widths.mark,
         name_width = widths.session_name,
         show_pinned = options.show_pinned == true,
+        show_previous = options.show_previous,
         name_highlight = current and (options.highlights.current or options.highlights.name)
             or options.highlights.active,
         status_highlight = stale and options.highlights.stale or nil,
@@ -494,6 +499,7 @@ function M.build_active(view, options)
                 highlights = options.highlights,
                 show_metadata = options.show_metadata,
                 show_pinned = options.show_pinned,
+                show_previous = options.show_previous,
             }, widths)
         rows[#rows + 1] = header
         if is_expanded then

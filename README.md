@@ -116,8 +116,15 @@ repair or deletion. See `:help sess-resume` for ordering and failure details.
 
 `:Sess sidebar` toggles the optional native sidebar. It shows active sessions
 and agents, refreshes while open, and preserves selection across tab changes.
-Sidebar sessions start expanded, including sessions added while it is open;
-the active picker starts collapsed. Refresh preserves manual expansion choices.
+On a clean exit, Sess.nvim remembers changes to sidebar visibility for the next
+Neovim launch using the same store. `sidebar.start_open = true` always opens it
+at startup. With `false` (the default), it restores saved visibility and keeps
+focus in the editing window.
+The attached session uses `●` and the previous session uses `◆`, as in the
+Telescope active picker. The cursor moves to the attached session on first open
+and after a session switch. Refresh preserves the cursor and manual expansion
+choices. Sidebar sessions start expanded by default, including newly listed
+sessions. The active picker starts collapsed.
 Expanded sessions without agents show only their session header.
 The cursor can move freely onto the title, separators, and footer without
 refresh snapping it back to a session or agent.
@@ -142,10 +149,11 @@ under a `▸` heading for each shared reason.
 
 Row actions require the cursor on a real session/agent row; session operations
 on agents target their parent. Title, separator and footer lines
-never act on a remembered selection. Sort is sidebar-local, survives refresh,
-and resets on close/reopen. Headers show pins and existing marks. A click
-selects and a double-click accepts when mouse reporting is enabled; Sess.nvim
-never changes the global `mouse` option. The sidebar stays open after switches,
+never act on a remembered selection. Sort, expansion, and the cursor view are
+remembered when the sidebar is reopened in the same Neovim instance. Headers
+show pins and existing marks. A click selects and a double-click accepts when
+mouse reporting is enabled; Sess.nvim never changes the global `mouse` option.
+The sidebar stays open after switches,
 unloads and deletes, including cancellation/failure. Unload uses the shared
 Save/Discard/Cancel and Stop/Cancel safety prompts. Sidebar/help resources are
 transient and excluded from session captures. The sidebar does not require

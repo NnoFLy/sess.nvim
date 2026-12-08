@@ -54,4 +54,9 @@ for _, mode in ipairs({ "all", "none", "current" }) do
     assert(sidebar.refresh())
     fixture.equal(mode ~= "none", has_agent(buf, "agent-two"))
     assert(sidebar.close())
+    assert(sidebar.open())
+    buf = vim.api.nvim_get_current_buf()
+    assert(not has_agent(buf, "agent-one"), "reopen must preserve manual collapse")
+    fixture.equal(mode ~= "none", has_agent(buf, "agent-two"))
+    assert(sidebar.close())
 end

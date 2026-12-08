@@ -16,9 +16,13 @@ end
 function M.setup(opts)
     local group = vim.api.nvim_create_augroup(GROUP, { clear = true })
 
+    local restore_sidebar
+    if opts.sidebar and opts.sidebar.enabled then
+        restore_sidebar = require("sess.ui.sidebar").setup_visibility(group)
+    end
     require("sess.startup").setup(group, opts.smart_auto_load, function(mode)
         report(require("sess.api.resume").startup(mode))
-    end)
+    end, restore_sidebar)
 
     vim.api.nvim_create_autocmd("VimLeavePre", {
         group = group,

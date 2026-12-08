@@ -1,0 +1,105 @@
+local function launch(body, sidebar_options, store, startup_mode)
+    return fixture.startup(string.format(
+        [[
+local store = vim.env.SESS_TEST_ROOT .. %q
+local startup_mode = %q
+assert(require("sess").setup({
+    store_path = store,
+    smart_auto_load = startup_mode,
+    auto_save = false,
+    sidebar = %s,
+}))
+require("sess.ui.command").setup()
+local sidebar = require("sess.ui.sidebar")
+vim.api.nvim_create_autocmd("VimEnter", {
+    once = true,
+    callback = function()
+        local deadline = vim.uv.hrtime() + 2e9
+        local function run()
+            if startup_mode ~= "none" and not sidebar.is_open() and vim.uv.hrtime() < deadline then
+                vim.defer_fn(run, 10)
+                return
+            end
+            check(function()
+%s
+            end)
+        end
+        vim.schedule(run)
+    end,
+})
+]],
+        store or "/store",
+        startup_mode or "none",
+        sidebar_options or "{}",
+        body
+    ))
+end
+
+local path = fixture.root .. "/store/sidebar.json"
+local function contents()
+    return table.concat(vim.fn.readfile(path), "\n")
+end
+
+launch([[
+assert(not sidebar.is_open())
+assert(require("sess.api").session.create(vim.fn.getcwd(), { name = "startup" }))
+vim.cmd("Sess sidebar")
+assert(sidebar.is_open())
+]])
+fixture.equal({ version = 1, open = true }, vim.json.decode(contents()))
+
+launch([[assert(not sidebar.is_open())]], "{ enabled = false, start_open = true }")
+launch([[assert(not sidebar.is_open())]], nil, "/other-store")
+launch(
+    [[
+assert(sidebar.is_open())
+assert(require("sess.api").state.current().metadata.name == "startup")
+local win = vim.fn.bufwinid("Sess Sidebar")
+assert(win ~= vim.api.nvim_get_current_win())
+local line = vim.api.nvim_win_get_cursor(win)[1]
+local header = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), line - 1, line, false)[1]
+assert(header:find("startup", 1, true))
+]],
+    "{ start_open = false }",
+    nil,
+    "current"
+)
+launch([[
+assert(sidebar.is_open())
+vim.cmd("Sess sidebar")
+assert(not sidebar.is_open())
+]])
+fixture.equal({ version = 1, open = false }, vim.json.decode(contents()))
+launch([[assert(not sidebar.is_open())]])
+
+-- A native close can immediately precede quit, before WinClosed settles.
+launch([[assert(sidebar.open())]])
+launch([[vim.api.nvim_win_close(vim.fn.bufwinid("Sess Sidebar"), false)]])
+launch([[assert(not sidebar.is_open())]])
+
+-- Preserve the prior preference if the store cannot publish the new one.
+local failure = launch(
+    [[
+assert(sidebar.is_open())
+local rename = vim.uv.fs_rename
+vim.uv.fs_rename = function(src, dst)
+    if vim.fs.basename(dst) == "sidebar.json" then
+        return nil, "injected sidebar write failure"
+    end
+    return rename(src, dst)
+end
+]],
+    "{ start_open = true }"
+)
+assert(failure.stderr:find("injected sidebar write failure", 1, true), failure.stderr)
+fixture.equal({ version = 1, open = false }, vim.json.decode(contents()))
+
+-- A malformed record is skipped and reported without replacing it on exit.
+assert(vim.fn.writefile({ '{"version":1,"open":"yes"}' }, path) == 0)
+local malformed = contents()
+local invalid = launch([[
+assert(not sidebar.is_open())
+assert(sidebar.open())
+]])
+assert(invalid.stderr:find("invalid sidebar state", 1, true), invalid.stderr)
+fixture.equal(malformed, contents())

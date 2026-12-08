@@ -519,7 +519,7 @@ local function open_storage_dir(path)
     return current
 end
 
-local function read_file(path)
+local function read_file(path, max_size)
     local fd
     local parent_fd
     local expected
@@ -595,7 +595,12 @@ local function read_file(path)
             )
     end
 
-    local content, read_err = read_all(fd, actual.size)
+    local content, read_err
+    if max_size and actual.size > max_size then
+        read_err = "file is too large: " .. path
+    else
+        content, read_err = read_all(fd, actual.size)
+    end
     local closed, close_err = close_descriptor(fd, "file")
     if closed then
         fd = nil
@@ -739,9 +744,10 @@ local function write_file_atomic(path, content)
 end
 
 ---@param path string
+---@param max_size integer?
 ---@return table?, string?
-local function read_json(path)
-    local content, err = read_file(path)
+local function read_json(path, max_size)
+    local content, err = read_file(path, max_size)
 
     if not content then
         return nil, err
@@ -1290,16 +1296,20 @@ function M.read_resume()
     return true, nil, record
 end
 
-local function write_resume_atomic(content)
-    local path = join(root_path, "resume.json")
+-- Both callers supply fixed root record names.
+local function write_root_record(name, record)
+    local encoded, content = pcall(vim.json.encode, record)
+    if not encoded then
+        return false, "failed to encode " .. name .. ": " .. tostring(content)
+    end
     if not descriptor_mode then
-        return write_file_atomic_path(path, content)
+        return write_file_atomic_path(join(root_path, name), content)
     end
 
     -- The retained root descriptor needs no fallible post-rename close. Every
     -- failure therefore precedes publication and leaves the old record intact.
-    local destination = descriptor_path(root_fd, "resume.json")
-    local fd, temporary = make_temporary(descriptor_path(root_fd, ".resume.json.tmp-XXXXXX"))
+    local destination = descriptor_path(root_fd, name)
+    local fd, temporary = make_temporary(descriptor_path(root_fd, "." .. name .. ".tmp-XXXXXX"))
     if not fd then
         return false, temporary
     end
@@ -1308,9 +1318,9 @@ local function write_resume_atomic(content)
     if written then
         synced, sync_err = vim.uv.fs_fsync(fd)
     end
-    local closed, close_err = close_descriptor(fd, "temporary resume record")
+    local closed, close_err = close_descriptor(fd, "temporary " .. name)
     if not written or not synced or not closed then
-        local err = write_err or sync_err or (not synced and "failed to sync resume record")
+        local err = write_err or sync_err or (not synced and "failed to sync " .. name)
         err = append_error(err, closed and nil or close_err)
         return false, unlink_with_error(temporary, err)
     end
@@ -1335,11 +1345,51 @@ function M.write_resume(record)
     if not ok then
         return false, err
     end
-    local encoded, content = pcall(vim.json.encode, record)
-    if not encoded then
-        return false, "failed to encode resume record: " .. tostring(content)
+    return write_root_record("resume.json", record)
+end
+
+---@return boolean?, string?
+function M.read_sidebar_open()
+    assert_initialized()
+    local trusted, trust_err = trusted_dir(root_path, "storage directory")
+    if not trusted then
+        return nil, trust_err
     end
-    return write_resume_atomic(content)
+    local path = join(root_path, "sidebar.json")
+    local stat, stat_err, code = vim.uv.fs_lstat(path)
+    if not stat then
+        if code == "ENOENT" then
+            return nil
+        end
+        return nil, "failed to access sidebar state: " .. tostring(stat_err)
+    end
+    if stat.type ~= "file" then
+        return nil, "untrusted sidebar state path (expected a regular file): " .. path
+    end
+    local record, read_err = read_json(path, 128)
+    if not record then
+        return nil, "failed to read sidebar state: " .. tostring(read_err)
+    end
+    if record.version ~= 1 or type(record.open) ~= "boolean" then
+        return nil, "invalid sidebar state in " .. path
+    end
+    return record.open
+end
+
+---@param open boolean
+---@return boolean, string?
+function M.write_sidebar_open(open)
+    if type(open) ~= "boolean" then
+        return false, "sidebar state must be a boolean"
+    end
+    local saved, err = M.read_sidebar_open()
+    if err then
+        return false, err
+    end
+    if saved == open then
+        return true
+    end
+    return write_root_record("sidebar.json", { version = 1, open = open })
 end
 
 -- Marks are a separate registry: reassignment never rewrites session records.

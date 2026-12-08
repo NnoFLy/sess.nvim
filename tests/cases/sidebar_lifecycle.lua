@@ -92,7 +92,16 @@ assert_transient_excluded()
 -- Delete cancellation leaves live resources alone; committed current deletion
 -- removes only storage/state, not modified buffers or running terminal jobs.
 assert(api.session.load(second.id))
-assert(sidebar.refresh())
+assert(
+    vim.wait(1000, function()
+        local win = vim.fn.bufwinid("Sess Sidebar")
+        local line = vim.api.nvim_win_get_cursor(win)[1]
+        local text =
+            vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), line - 1, line, false)[1]
+        return text:find("●", 1, true) and text:find("second", 1, true)
+    end),
+    "an external session load should select the attached session"
+)
 vim.api.nvim_set_current_buf(second_buf)
 vim.api.nvim_buf_set_lines(second_buf, 0, -1, false, { "delete preserves edits" })
 vim.cmd("vsplit")

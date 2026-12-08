@@ -83,11 +83,30 @@ end
 ---@param group integer Managed augroup, cleared by the event adapter on setup.
 ---@param mode "none"|"current"|"all"
 ---@param callback fun(mode: string)
-function M.setup(group, mode, callback)
+---@param after_startup function? Runs after the initial transition, if any.
+function M.setup(group, mode, callback, after_startup)
     vim.on_key(nil, input_namespace)
     registration = registration + 1
     local token = registration
     if mode == "none" or attempted or vim.v.vim_did_enter ~= 0 then
+        if after_startup then
+            local function schedule_ready()
+                vim.schedule(function()
+                    if token == registration then
+                        after_startup()
+                    end
+                end)
+            end
+            if vim.v.vim_did_enter == 0 then
+                vim.api.nvim_create_autocmd("VimEnter", {
+                    group = group,
+                    once = true,
+                    callback = schedule_ready,
+                })
+            else
+                schedule_ready()
+            end
+        end
         return
     end
     -- Only typed input carries user provenance. Buffer/window changes and
@@ -108,25 +127,35 @@ function M.setup(group, mode, callback)
         group = group,
         once = true,
         callback = function()
-            if interacted or stdin_read or not implicit_startup() or not eligible() then
+            local should_load = not interacted
+                and not stdin_read
+                and implicit_startup()
+                and eligible()
+            if not should_load then
                 stop_listening(token)
-                return
+                if not after_startup then
+                    return
+                end
             end
             vim.schedule(function()
-                if
-                    token ~= registration
-                    or attempted
-                    or interacted
-                    or stdin_read
-                    or not implicit_startup()
-                    or not eligible()
-                then
-                    stop_listening(token)
+                if token ~= registration then
                     return
                 end
                 stop_listening(token)
-                attempted = true
-                callback(mode)
+                if
+                    should_load
+                    and not attempted
+                    and not interacted
+                    and not stdin_read
+                    and implicit_startup()
+                    and eligible()
+                then
+                    attempted = true
+                    callback(mode)
+                end
+                if after_startup and token == registration then
+                    after_startup()
+                end
             end)
         end,
     })

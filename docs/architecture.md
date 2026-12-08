@@ -127,7 +127,7 @@ The agent API validates registrations and delegates focus to the editor adapter.
 
 ### Storage
 
-Storage owns the on-disk representation, including metadata, snapshots, session directories, deleted-session entries, and the atomically-written `marks.json` registry and `resume.json` selection. It is responsible for:
+Storage owns the on-disk representation, including metadata, snapshots, session directories, deleted-session entries, the `marks.json` registry, the `resume.json` selection, and the `sidebar.json` visibility preference. It is responsible for:
 
 - validating filesystem-derived identifiers;
 - creating private directories;
@@ -137,6 +137,7 @@ Storage owns the on-disk representation, including metadata, snapshots, session 
 - moving deleted records to reversible trash;
 - validating and atomically replacing the independent mark registry;
 - validating versioned data-only resume selections and atomically publishing a whole document without merging instances or repairing corrupt history;
+- validating and atomically replacing sidebar visibility per store;
 - refusing unsafe paths and malformed records.
 
 Storage failures must be visible to callers. Corrupt records are skipped with diagnostics and are not automatically repaired or removed. On Linux, Darwin, and FreeBSD with an exposed `/proc/self/fd` or `/dev/fd` namespace, reads and writes walk opened storage-directory descriptors with `O_DIRECTORY|O_NOFOLLOW`; regular-file reads add `O_NOFOLLOW`, and temporary snapshot writes use the opened file descriptor itself. Other platforms, and restricted POSIX environments without these primitives, retain compatibility through a private-store path fallback: every existing component is checked as a directory and symlinked components are rejected, but a concurrent pathname replacement can still race between checks. The fallback does not claim descriptor-level containment; users must keep the store private, and operation-specific filesystem failures remain visible as errors (or diagnostics when the operation can complete) rather than making initialization fail.
@@ -186,9 +187,12 @@ layout-replacing operations retain their close-before-transition ordering;
 non-current failures leave the picker and target visible. Refresh guards prevent
 callbacks from recursively triggering refresh/lifecycle work.
 
-The native sidebar owns its window, row selection, expansion, polling and
-sort mode for each open instance. It consumes the same active snapshots, semantic
-rows and search sorting without importing Telescope. Row actions resolve the
+The native sidebar owns its window and polling for each open instance and
+retains its sort, expansion, and cursor view across close/reopen in memory.
+The event adapter restores visibility after session startup. Once the sidebar
+has opened successfully, exit saves visibility if it differs from the stored
+preference. The sidebar consumes the same active snapshots, semantic rows and
+search sorting without importing Telescope. Row actions resolve the
 actual cursor row and revalidate live parent IDs; pending tokens span complete
 input prompts, reject competing refresh/actions, and invalidate late callbacks
 on close/reopen. Mutations remain API/lifecycle-owned. Shared mark assignment
@@ -197,8 +201,10 @@ before accepting prompt results. `ui/sidebar_help.lua` owns only the temporary
 native scrollable help window and origin-focus restoration. Sidebar transient
 suspension dismisses help and removes its split before captures/layout changes;
 resume reattaches the logically open view after committed or rolled-back
-operations. Sidebar-only pin display is an explicit row presentation option;
-Telescope's default headers are unchanged. Setup installs `ui/tabline.lua`'s
+operations. Create and load events trigger refresh after the transition, and
+the sidebar selects the attached header when the snapshot's current ID changes.
+The sidebar opts into pins and the previous-session marker on compact rows.
+Setup installs `ui/tabline.lua`'s
 native tabline integration by default (`tabline.enabled=true`), without changing
 visibility preferences. It decorates a nonempty existing format or top-level
 expression, or supplies its built-in clickable UI when the option is empty.

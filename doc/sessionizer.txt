@@ -298,16 +298,23 @@ COMMANDS                                                     *sess-commands*
 :Sess sidebar                                               *:Sess-sidebar*
     Toggle the optional native active-session sidebar. It polls only while
     open and preserves selection and expansion across refreshes and tab
-    changes. Refresh does not snap the cursor back into session/agent rows
-    when it is on the title, separators, or footer.
+    changes. The attached session uses ● and the previous session uses ◆,
+    matching the Telescope active picker. The cursor moves to the attached
+    session on first open and after a switch. Refresh preserves the cursor
+    position, including on the title, separators, or footer.
     Session actions require the cursor on a real session or agent row, never
     a remembered selection on title/separator/footer lines. Agent
     rows target their parent for session operations. Confirmations identify
     the target. View-wide actions work anywhere.
 
-    sidebar.enabled enables the command; sidebar.start_open opens it after
-    setup. position is left or right; width is clamped to min_width, max_width,
-    and available editor space. active_expand is all (default), current, or none.
+    sidebar.enabled enables the command and visibility restore. With
+    sidebar.start_open = false (default), startup restores saved visibility
+    and starts closed when there is no saved setting. Set it to true to always
+    open at startup. On exit, visibility changes are recorded in sidebar.json
+    under store_path, independently of auto_save and smart_auto_load. Invalid
+    records are reported and skipped. A disabled sidebar leaves the record intact.
+    position is left or right; width is clamped to min_width, max_width, and
+    available editor space. active_expand is all (default), current, or none.
     The selected expansion policy also applies to sessions added while open;
     refresh preserves manual expansion choices.
     Expanded sessions without agents show only their session header.
@@ -346,11 +353,12 @@ COMMANDS                                                     *sess-commands*
     mutate the old selection. Errors are reported separately from successful
     diagnostics; cancellation preserves live state and sidebar visibility.
 
-    Sort is sidebar-local: preserved while open/across refresh and reset on
-    close/reopen. The footer shows `sort: <state>`, a blank line, then
-    `? - Help`. Failed redraw retains the previous mode/view. Pins use the existing icon/ASCII fallback; Telescope
-    headers are unchanged. The sidebar does not require Telescope or provide
-    search/filter, create, restore-deleted or density controls.
+    Sort, expansion, and the cursor view are remembered when the sidebar is
+    reopened in the same Neovim instance. The footer shows `sort: <state>`, a
+    blank line, then `? - Help`. Failed redraw retains the previous mode/view.
+    Pins and the previous-session marker use the shared symbols. The sidebar
+    does not require Telescope or provide search/filter, create,
+    restore-deleted or density controls.
 
     Sidebar and help buffers/windows are transient UI. The editor adapter excludes
     them from captured and persisted session state, layout/current-window

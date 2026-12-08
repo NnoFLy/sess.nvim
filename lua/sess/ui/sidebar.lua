@@ -8,6 +8,7 @@ local search = require("sess.ui.search")
 local marks = require("sess.ui.marks")
 local help = require("sess.ui.sidebar_help")
 local tabline = require("sess.ui.tabline")
+local storage = require("sess.storage")
 
 local M = {}
 
@@ -25,12 +26,14 @@ local state = {
         mouse = true,
     },
     open = false,
+    was_opened = false,
     buf = nil,
     win = nil,
     tab = nil,
     snapshot = nil,
     rows = {},
     selected_key = nil,
+    view = nil,
     expanded = {},
     row_lines = {},
     timer = nil,
@@ -139,16 +142,22 @@ local function set_transient(buf)
     vim.bo[buf].modifiable = true
 end
 
-local function sync_selection()
-    if state.rendering or not state.open or not valid_window(state.win) then
+local function save_view()
+    if
+        state.rendering
+        or not state.open
+        or not valid_window(state.win)
+        or vim.api.nvim_win_get_buf(state.win) ~= state.buf
+    then
         return
     end
-    local ok, cursor = pcall(vim.api.nvim_win_get_cursor, state.win)
+    local ok, view = pcall(vim.api.nvim_win_call, state.win, vim.fn.winsaveview)
     if not ok then
         return
     end
+    state.view = view
     for index, line in ipairs(state.row_lines) do
-        if line == cursor[1] and state.rows[index] then
+        if line == view.lnum and state.rows[index] then
             state.selected_key = state.rows[index].key
             return
         end
@@ -163,7 +172,7 @@ local function get_buffer()
         vim.api.nvim_create_autocmd("CursorMoved", {
             group = sidebar_group,
             buffer = state.buf,
-            callback = sync_selection,
+            callback = save_view,
         })
     end
     return state.buf
@@ -233,6 +242,7 @@ local function row_options(width)
         },
         show_metadata = false,
         show_pinned = true,
+        show_previous = true,
         show_agent_summary = true,
         sort = state.sort,
     }
@@ -374,6 +384,14 @@ local function restore_highlights(marks)
     end
 end
 
+local function restore_view(view)
+    if view then
+        pcall(vim.api.nvim_win_call, state.win, function()
+            vim.fn.winrestview(view)
+        end)
+    end
+end
+
 local function render(candidate, selected, force_selection)
     if not valid_buffer(state.buf) or not valid_window(state.win) then
         return false, "sidebar window is unavailable"
@@ -381,20 +399,7 @@ local function render(candidate, selected, force_selection)
     local lines, row_lines = lines_for(candidate)
     local old_lines = vim.api.nvim_buf_get_lines(state.buf, 0, -1, false)
     local old_rows = state.row_lines
-    local saved_view
-    if not force_selection and #old_rows > 0 then
-        local cursor_line = vim.api.nvim_win_get_cursor(state.win)[1]
-        -- Keep free cursor movement outside the session/agent rows on refresh.
-        if not vim.list_contains(old_rows, cursor_line) then
-            saved_view = vim.api.nvim_win_call(state.win, vim.fn.winsaveview)
-            local buffer_heading_visible = not tabline.heading_visible()
-            if state.buffer_heading_visible ~= buffer_heading_visible then
-                local delta = buffer_heading_visible and 1 or -1
-                saved_view.lnum = math.max(1, saved_view.lnum + delta)
-                saved_view.topline = math.max(1, saved_view.topline + delta)
-            end
-        end
-    end
+    local previous_heading = state.buffer_heading_visible
     local highlights_ok, old_highlights = saved_highlights()
     if not highlights_ok then
         return false, tostring(old_highlights)
@@ -424,6 +429,7 @@ local function render(candidate, selected, force_selection)
             vim.bo[state.buf].modifiable = false
             state.row_lines = old_rows
         end)
+        restore_view(state.view)
         state.rendering = false
         return false, tostring(err)
     end
@@ -438,10 +444,23 @@ local function render(candidate, selected, force_selection)
             end
         end
     end
-    if saved_view then
-        pcall(vim.api.nvim_win_call, state.win, function()
-            vim.fn.winrestview(saved_view)
-        end)
+    if not force_selection and state.view then
+        local view = vim.deepcopy(state.view)
+        local old_heading_lines = previous_heading and 1 or 0
+        local heading_lines = state.buffer_heading_visible and 1 or 0
+        local delta = heading_lines - old_heading_lines
+        if vim.list_contains(old_rows, view.lnum) then
+            delta = cursor - view.lnum
+            if selected ~= state.selected_key then
+                view.col, view.coladd, view.curswant = 0, 0, 0
+            end
+        elseif view.lnum > old_heading_lines + 1 + #old_rows then
+            -- The bottom separator and footer follow the rows, even when empty.
+            delta = delta + #row_lines - #old_rows
+        end
+        view.lnum = math.max(1, view.lnum + delta)
+        view.topline = math.max(1, view.topline + delta)
+        restore_view(view)
     else
         pcall(vim.api.nvim_win_set_cursor, state.win, { cursor, 0 })
     end
@@ -457,7 +476,11 @@ local function build(snapshot)
     local options = row_options(width)
     -- Apply defaults to newly observed sessions, preserving explicit false values.
     options.expanded = vim.tbl_extend("keep", state.expanded, initial_expansion(snapshot))
-    local ok, candidate, metadata = pcall(rows.build_active, snapshot, options)
+    local previous = api.state.prev()
+    local view = vim.tbl_extend("force", snapshot, {
+        previous_id = previous and previous.id ~= snapshot.current_id and previous.id or nil,
+    })
+    local ok, candidate, metadata = pcall(rows.build_active, view, options)
     if not ok then
         return nil, tostring(candidate)
     end
@@ -468,10 +491,17 @@ local function build(snapshot)
     return candidate
 end
 
-local function commit(snapshot, candidate)
-    sync_selection()
+local function commit(snapshot, candidate, new_window)
+    if not new_window then
+        save_view()
+    end
     local selected = choose_selection(candidate)
-    local ok, err = render(candidate, selected)
+    local switched = snapshot.current_id ~= nil
+        and (not state.snapshot or state.snapshot.current_id ~= snapshot.current_id)
+    if switched then
+        selected = rows.session_key(snapshot.current_id)
+    end
+    local ok, err = render(candidate, selected, switched)
     if not ok then
         return false, err
     end
@@ -483,6 +513,7 @@ local function commit(snapshot, candidate)
         end
     end
     state.selected_key = selected
+    save_view()
     return true
 end
 
@@ -659,7 +690,7 @@ local function attach_current(force, operation)
                 if not candidate then
                     return false, build_err
                 end
-                local committed, render_err = commit(state.snapshot, candidate)
+                local committed, render_err = commit(state.snapshot, candidate, true)
                 if not committed then
                     return false, render_err
                 end
@@ -675,6 +706,7 @@ local function attach_current(force, operation)
     end
     local old_win, old_tab = state.win, state.tab
     if valid_window(old_win) then
+        save_view()
         local closed, close_err = close_owned_window(old_win)
         if not closed then
             -- Keep ownership when cleanup fails. Creating another split would
@@ -695,7 +727,7 @@ local function attach_current(force, operation)
     if state.snapshot then
         local candidate, build_err = build(state.snapshot)
         if candidate then
-            local committed, render_err = commit(state.snapshot, candidate)
+            local committed, render_err = commit(state.snapshot, candidate, true)
             if not committed then
                 report_error(render_err)
             end
@@ -1075,8 +1107,15 @@ local function move_header(direction)
     if not target then
         return false
     end
-    state.selected_key = state.rows[target].key
-    render(state.rows, state.selected_key, true)
+    save_view()
+    local selected = state.rows[target].key
+    local ok, err = render(state.rows, selected, true)
+    if not ok then
+        report_error(err)
+        return false
+    end
+    state.selected_key = selected
+    save_view()
     return true
 end
 
@@ -1174,7 +1213,11 @@ local function install_mappings()
 end
 
 function M.configure(options)
+    local previous_expansion = state.options.active_expand
     state.options = vim.tbl_deep_extend("force", vim.deepcopy(state.options), options or {})
+    if state.options.active_expand ~= previous_expansion then
+        state.expanded = {}
+    end
     if state.options.enabled and state.options.toggle_key ~= false then
         local key = vim.api.nvim_replace_termcodes(state.options.toggle_key, true, false, true)
         if vim.fn.maparg(key, "n") == "" then
@@ -1186,6 +1229,46 @@ function M.configure(options)
             )
         else
             log.warn("sidebar toggle key is already mapped: " .. state.options.toggle_key)
+        end
+    end
+end
+
+function M.setup_visibility(group)
+    local saved_open, err = storage.read_sidebar_open()
+    if err then
+        report_error(err)
+    end
+    vim.api.nvim_create_autocmd("VimLeavePre", {
+        group = group,
+        callback = function()
+            local open = state.open and not state.window_lost
+            -- A failed startup or an unchanged instance must not replace the saved preference.
+            if
+                not state.options.enabled
+                or not state.was_opened
+                or open == (saved_open == true)
+            then
+                return
+            end
+            local ok, write_err = storage.write_sidebar_open(open)
+            if not ok then
+                log.error("failed to save sidebar state: " .. tostring(write_err))
+            end
+        end,
+    })
+    if not state.options.start_open and not saved_open then
+        return
+    end
+    return function()
+        if not state.options.enabled or state.open then
+            return
+        end
+        local content_win = vim.api.nvim_get_current_win()
+        local opened, open_err = M.open()
+        if not opened then
+            log.error(open_err or "failed to open sidebar")
+        elseif not state.options.start_open and valid_window(content_win) then
+            pcall(vim.api.nvim_set_current_win, content_win)
         end
     end
 end
@@ -1230,8 +1313,6 @@ function M.open()
             return false, tostring(snapshot)
         end
         state.instance, state.pending_action = {}, nil
-        state.sort = "default"
-        state.expanded = initial_expansion(snapshot)
         local win, err = create_window()
         if not win then
             state.open, state.win, state.tab = false, nil, nil
@@ -1244,11 +1325,12 @@ function M.open()
             close_sidebar()
             return false, build_err
         end
-        local committed, render_err = commit(snapshot, candidate)
+        local committed, render_err = commit(snapshot, candidate, true)
         if not committed then
             close_sidebar()
             return false, render_err
         end
+        state.was_opened = true
         start_polling()
         request_refresh()
         return true
@@ -1259,7 +1341,10 @@ function M.close()
     if state.cleanup_in_progress then
         return false, "sidebar cleanup in progress"
     end
-    return run_operation("close", close_sidebar)
+    return run_operation("close", function()
+        save_view()
+        return close_sidebar()
+    end)
 end
 
 function M.toggle()
@@ -1297,7 +1382,7 @@ function M.redraw_heading()
     if not M.is_open() or state.buffer_heading_visible == buffer_heading_visible then
         return
     end
-    sync_selection()
+    save_view()
     local ok, err = render(state.rows, state.selected_key)
     if not ok then
         report_error(err)
@@ -1336,6 +1421,7 @@ local function suspend_transient()
     stop_polling()
     local old_win = state.win
     if valid_window(old_win) then
+        save_view()
         local closed, err = close_owned_window(old_win)
         if not closed then
             -- Keep the owned window attached so a failed transition does not
@@ -1373,6 +1459,7 @@ local function owned_window_closed(win)
     if state.closing_window or state.win ~= win then
         return
     end
+    save_view()
     state.win, state.tab = nil, nil
     state.window_lost = true
     stop_polling()
@@ -1388,6 +1475,22 @@ local function owned_window_closed(win)
         help.close()
     end)
 end
+
+vim.api.nvim_create_autocmd("User", {
+    group = sidebar_group,
+    pattern = { "SessCreated", "SessLoaded" },
+    callback = function()
+        if not state.open then
+            return
+        end
+        local instance = state.instance
+        vim.schedule(function()
+            if state.open and state.instance == instance then
+                M.refresh()
+            end
+        end)
+    end,
+})
 
 vim.api.nvim_create_autocmd("TabEnter", {
     group = sidebar_group,
@@ -1421,6 +1524,7 @@ vim.api.nvim_create_autocmd("BufWipeout", {
     group = sidebar_group,
     callback = function(args)
         if state.buf == args.buf then
+            save_view()
             state.cleanup_in_progress = true
             state.buf = nil
             if state.open and not state.closing_window then
