@@ -1,0 +1,96 @@
+if vim.fn.executable("tmux") ~= 1 or not vim.uv.getuid then
+    return
+end
+
+fixture.setup()
+vim.o.shell = "/bin/sh"
+local api = require("sess.api")
+local tmux = require("sess.terminal.tmux")
+local operations = require("sess.terminal.operations")
+
+local ok, err = xpcall(function()
+    local cwd = fixture.directory("cwd")
+    assert(api.session.create(cwd, { id = "owner" }))
+    local original = vim.api.nvim_get_current_win()
+    local file = vim.api.nvim_get_current_buf()
+    local created, create_err, record = operations.create("")
+    assert(created, create_err)
+    local live_win = vim.api.nvim_get_current_win()
+    local live = vim.api.nvim_get_current_buf()
+    local client = vim.b[live].terminal_job_id
+    local function in_copy_mode()
+        local result = vim.system({
+            "tmux",
+            "-L",
+            "default",
+            "display-message",
+            "-p",
+            "-t",
+            record.pane,
+            "#{pane_in_mode}",
+        }, { text = true }):wait(1000)
+        assert(result.code == 0, result.stderr)
+        return vim.trim(result.stdout) == "1"
+    end
+    vim.api.nvim_chan_send(client, "seq 100; printf 'SCROLL READY\\n'\r")
+    assert(vim.wait(1000, function()
+        return assert(tmux.capture(record)):find("SCROLL READY", 1, true)
+    end))
+    -- Replay the SGR mouse-wheel event that Neovim forwards in Terminal mode.
+    vim.api.nvim_chan_send(client, "\027[<64;6;4M")
+    assert(vim.wait(1000, in_copy_mode), "mouse wheel did not enter tmux copy mode")
+    vim.api.nvim_chan_send(client, "q")
+    assert(
+        vim.wait(1000, function()
+            return not in_copy_mode()
+        end),
+        "q did not return to live tmux input"
+    )
+    local split = vim.api.nvim_open_win(live, false, { split = "right", win = original })
+    vim.api.nvim_buf_set_lines(file, 0, -1, false, { "unsaved work" })
+    vim.api.nvim_chan_send(client, "printf 'FINAL OUTPUT\\n'; exit 0\r")
+    assert(
+        vim.wait(3000, function()
+            return not vim.api.nvim_buf_is_valid(live)
+        end),
+        "completed pane left its Neovim view open"
+    )
+    assert(not vim.api.nvim_win_is_valid(live_win) and not vim.api.nvim_win_is_valid(split))
+    fixture.equal(file, vim.api.nvim_win_get_buf(original))
+    fixture.equal({ "unsaved work" }, vim.api.nvim_buf_get_lines(file, 0, -1, false))
+    assert(vim.bo[file].modified)
+    fixture.equal(1, #vim.api.nvim_list_tabpages())
+
+    local completed = assert(operations.list())[1]
+    fixture.equal(record.id, completed.id)
+    fixture.equal(0, completed.status)
+    assert(assert(tmux.capture(completed)):find("FINAL OUTPUT", 1, true))
+    vim.bo[file].modified = false
+    assert(api.session.load("owner"))
+    fixture.equal(1, #vim.api.nvim_list_tabpages())
+    assert(operations.act("history", completed))
+    local history = vim.api.nvim_get_current_buf()
+    assert(vim.wait(500, function()
+        local lines = vim.api.nvim_buf_get_lines(history, 0, -1, false)
+        return table.concat(lines, "\n"):find("FINAL OUTPUT", 1, true)
+    end))
+
+    assert(operations.create(""))
+    local sole_win = vim.api.nvim_get_current_win()
+    local sole_buf = vim.api.nvim_get_current_buf()
+    vim.cmd.tabonly()
+    vim.api.nvim_chan_send(vim.b[sole_buf].terminal_job_id, "exit 7\r")
+    assert(
+        vim.wait(3000, function()
+            return not vim.api.nvim_buf_is_valid(sole_buf)
+        end),
+        "completed pane stayed in the last window"
+    )
+    assert(vim.api.nvim_win_is_valid(sole_win))
+    assert(vim.iter(assert(operations.list())):any(function(terminal)
+        return terminal.status == 7
+    end))
+end, debug.traceback)
+
+vim.system({ "tmux", "-L", "default", "kill-server" }):wait(1000)
+assert(ok, err)

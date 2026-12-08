@@ -5,6 +5,7 @@ vim.opt.sessionoptions = { "buffers", "curdir", "tabpages", "winsize" }
 
 local root = vim.env.SESS_TEST_ROOT
 vim.fn.chdir(root)
+vim.env.TMUX_TMPDIR = vim.fn.getcwd()
 local process_id = 0
 _G.fixture = {
     root = root,

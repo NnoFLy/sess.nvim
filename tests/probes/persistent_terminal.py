@@ -4,7 +4,6 @@
 import argparse
 import errno
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -58,6 +57,7 @@ class Fixture:
             XDG_STATE_HOME=str(path / "state"),
             XDG_CACHE_HOME=str(path / "cache"),
             TERM="xterm-256color",
+            TMUX_TMPDIR=str(path),
             SESS_PROBE_SOCKET=str(self.socket),
             SESS_PROBE_REPO=str(ROOT),
             SESS_PROBE_CWD=str(path),
@@ -520,11 +520,10 @@ def stop_workload(fixture, pipeline):
 
 
 def plugin(fixture):
-    store = fixture.path / "store"
-    socket = Path(f"/tmp/sess.nvim-{os.getuid()}") / hashlib.sha256(os.fsencode(store)).hexdigest()[:32]
+    client = ["tmux", "-L", "default"]
 
     def tmux(*args):
-        return run(["tmux", "-S", socket, *args], fixture.env).stdout
+        return run([*client, *args], fixture.env).stdout
 
     def pane():
         return tmux("list-panes", "-a", "-F", "#{pane_id}|#{pane_pid}|#{pane_dead}|#{pane_dead_signal}|#{pane_width}x#{pane_height}").strip().split("|")
@@ -580,14 +579,14 @@ def plugin(fixture):
         choose(third, 3, b"Stop this persistent terminal workload?", b"s")
         until(pane, lambda state: state[:1] == original[:1] and state[2:4] == ["1", "9"])
         assert not session_processes(leader)
-        lines_with(second, "Pane is dead")
+        for editor in (second, third):
+            until(lambda: editor.call("state"), lambda state: not state["valid"] and state["client"] != -1)
         assert "PLUGIN_READY" in tmux("capture-pane", "-p", "-e", "-S", "-", "-t", original[0])
-        choose(third, 3, b"Remove this terminal and its retained history?", b"r")
-        until(lambda: second.call("state")["client"], lambda code: code != -1)
-        assert run(["tmux", "-S", socket, "list-panes", "-a"], fixture.env, check=False).returncode
-        print("plugin: discovered before save, reconnected after SIGKILL, kept the smaller nested view and confirmed Stop/Remove across editors")
+        choose(third, 2, b"Remove this terminal and its retained history?", b"r")
+        assert run([*client, "list-panes", "-a"], fixture.env, check=False).returncode
+        print("plugin: reconnected after SIGKILL, kept the smaller nested view, and closed both views on Stop while retaining tmux history until Remove")
     finally:
-        run(["tmux", "-S", socket, "kill-server"], fixture.env, check=False)
+        run([*client, "kill-server"], fixture.env, check=False)
 
 
 def main():

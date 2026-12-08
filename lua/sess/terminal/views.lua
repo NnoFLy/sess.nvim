@@ -1,3 +1,5 @@
+local log = require("sess.log")
+local scope = require("sess.lifecycle.operation_scope")
 local tmux = require("sess.terminal.tmux")
 
 local M = {}
@@ -112,6 +114,38 @@ local function active(association)
         and vim.fn.jobwait({ association.job }, 0)[1] == -1
 end
 
+local function watch_completion(buf, association)
+    vim.defer_fn(function()
+        if views[buf] ~= association or vim.v.exiting ~= vim.NIL then
+            return
+        end
+        if scope.is_busy() then
+            watch_completion(buf, association)
+            return
+        end
+        if not active(association) then
+            return
+        end
+
+        tmux.check_completion(association.record, function(completed)
+            if views[buf] ~= association or vim.v.exiting ~= vim.NIL then
+                return
+            end
+            if not completed or scope.is_busy() then
+                watch_completion(buf, association)
+            elseif vim.bo[buf].buftype == "terminal" and not vim.bo[buf].modified then
+                -- Only the local tmux client is in this buffer. The pane retains its output.
+                local ok, err = pcall(vim.api.nvim_buf_delete, buf, { force = true })
+                if not ok then
+                    log.warn(
+                        "could not close completed persistent terminal view: " .. tostring(err)
+                    )
+                end
+            end
+        end)
+    end, 500)
+end
+
 local function existing_view(record)
     local reconnect
     for buf, association in pairs(views) do
@@ -137,8 +171,8 @@ local function attach(record, reconnect)
     if not argv then
         return false, attach_err
     end
-    return display(function(_, association)
-        local job = vim.fn.jobstart(argv, { term = true })
+    return display(function(buf, association)
+        local job = vim.fn.jobstart(argv, { term = true, env = { TMUX = "", TMUX_PANE = "" } })
         if job <= 0 then
             error("could not start the tmux client")
         end
@@ -152,36 +186,43 @@ local function attach(record, reconnect)
         if not attached then
             error(client_err or "the tmux client could not attach to the terminal")
         end
+        watch_completion(buf, association)
     end, record, "live", nil, reconnect)
 end
 
-function M.open(expected, focus)
+function M.open(expected, focus, show_history)
     local record, err = tmux.resolve(expected)
     if not record then
         return false, err
     end
-    local existing, reconnect = existing_view(record)
-    if existing then
-        local windows = vim.fn.win_findbuf(existing)
-        if #windows > 0 then
-            if focus then
-                vim.api.nvim_set_current_win(windows[1])
+    if record.running then
+        local existing, reconnect = existing_view(record)
+        if existing then
+            local windows = vim.fn.win_findbuf(existing)
+            if #windows > 0 then
+                if focus then
+                    vim.api.nvim_set_current_win(windows[1])
+                end
+                return true
             end
+            return display(nil, record, "live", existing)
+        end
+
+        local opened, open_err = attach(record, reconnect)
+        if opened then
             return true
         end
-        return display(nil, record, "live", existing)
-    end
-
-    local opened, open_err = attach(record, reconnect)
-    if not opened and record.running then
-        -- A short-lived command can finish between building the PID guard and
-        -- attaching. Retry once using the now-completed pane's exit identity.
+        -- A short-lived command can finish before the client attaches.
         local completed = tmux.resolve(record)
-        if completed and not completed.running then
-            return attach(completed, reconnect)
+        if not completed or completed.running then
+            return false, open_err
         end
+        record = completed
     end
-    return opened, open_err
+    if show_history then
+        return M.history(record)
+    end
+    return true
 end
 
 function M.history(record)
@@ -213,12 +254,14 @@ function M.reconcile(owner, diagnostics)
     local known = {}
     for _, record in ipairs(records) do
         known[record.id] = true
-        local ok, open_err = M.open(record, false)
-        if not ok then
-            diagnostics[#diagnostics + 1] = "could not open persistent terminal "
-                .. record.id
-                .. ": "
-                .. open_err
+        if record.running then
+            local ok, open_err = M.open(record, false)
+            if not ok then
+                diagnostics[#diagnostics + 1] = "could not open persistent terminal "
+                    .. record.id
+                    .. ": "
+                    .. open_err
+            end
         end
     end
     local missing = {}

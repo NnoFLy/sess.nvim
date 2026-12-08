@@ -91,7 +91,7 @@ function M.list()
         end
         local labels = { open = "Open", history = "Open history", stop = "Stop", remove = "Remove" }
         local choices = record.running and { "open", "history", "stop", "remove" }
-            or { "open", "history", "remove" }
+            or { "history", "remove" }
         vim.ui.select(choices, {
             prompt = "Terminal " .. label(record),
             format_item = function(action)

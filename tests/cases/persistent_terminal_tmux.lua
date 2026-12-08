@@ -5,10 +5,6 @@ end
 fixture.setup()
 local storage = require("sess.storage")
 local tmux = require("sess.terminal.tmux")
-local socket = "/tmp/sess.nvim-"
-    .. vim.uv.getuid()
-    .. "/"
-    .. vim.fn.sha256(assert(vim.uv.fs_realpath(storage.root()))):sub(1, 32)
 
 local ok, err = xpcall(function()
     local cwd = fixture.directory("cwd with spaces #{pane_pid};")
@@ -87,7 +83,7 @@ local ok, err = xpcall(function()
     fixture.equal(count, #vim.api.nvim_list_tabpages())
     local snapshot = assert(storage.read_session("owner"))
     assert(
-        not snapshot:find("sess%-v1")
+        not snapshot:find("sess%-v2")
             and not snapshot:find("Sess history")
             and not snapshot:find("MANAGED READY")
     )
@@ -137,7 +133,7 @@ local ok, err = xpcall(function()
     fixture.equal("window state", vim.w[file_win].persistent_snapshot)
     local mixed = assert(storage.read_session("owner"))
     assert(mixed:find("ordinary.txt", 1, true) and mixed:find("/bin/sh", 1, true))
-    assert(not mixed:find("sess%-v1") and not mixed:find("Sess history", 1, true))
+    assert(not mixed:find("sess%-v2") and not mixed:find("Sess history", 1, true))
     fixture.startup([[
 check(function()
     assert(require("sess").setup({
@@ -201,7 +197,5 @@ end)
     end
 end, debug.traceback)
 
-if vim.uv.fs_lstat(socket) then
-    vim.system({ "tmux", "-S", socket, "kill-server" }):wait(1000)
-end
+vim.system({ "tmux", "-L", "default", "kill-server" }):wait(1000)
 assert(ok, err)

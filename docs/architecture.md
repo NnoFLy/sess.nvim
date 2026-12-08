@@ -81,18 +81,25 @@ The editor layer translates between session operations and Neovim state. It capt
 ### Persistent terminals
 
 Tmux is the only durable owner of each persistent terminal. `terminal/tmux.lua`
-uses a user-owned mode-0700 socket directory and derives a socket name from the
-canonical store path. It starts tmux on explicit creation with isolated server
-settings. Each terminal occupies one tmux session, one window, and one pane.
-The session name publishes a version, random creation nonce, and Sess session
-ID atomically with creation. Discovery reports malformed records. Targeted
+uses the tmux socket name selected by `integrations.tmux.server`, defaulting to
+`default`.
+It starts tmux on explicit creation and applies options to the new tmux session
+and window. Each terminal occupies one tmux session, one window, and one pane.
+The tmux session name includes a version, a hash of the canonical store path,
+a random creation nonce, and the Sess session ID. Discovery filters by store
+on the selected server and reports malformed records in that namespace. It
+also checks the store's original private socket for terminals created by older
+versions. Targeted
 operations verify the nonce, owner, server, window and pane identity. Attachment,
 capture, and removal also check the target in the tmux command queue. The fixed
 launcher passes shell arguments and command text as data and hands the text to
 the configured shell only during explicit creation.
 
 `terminal/views.lua` owns the process-local association between terminal identities
-and Neovim buffers. A live buffer's job attaches to tmux. A history buffer replays
+and Neovim buffers. A live buffer's job attaches to tmux. While the client is
+attached, the view checks for completion asynchronously using the same pane
+identity checks as other targeted operations. It closes the local buffer when
+completion is confirmed and the lifecycle guard is idle. A history buffer replays
 one bounded, styled capture to a local terminal channel. Only the live client
 participates in tmux sizing. The editor adapter keeps both buffers in live
 captures. For disk saves it projects a layout without them, writes through the

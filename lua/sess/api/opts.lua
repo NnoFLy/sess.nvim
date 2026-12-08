@@ -13,6 +13,7 @@ local defaults = {
     exclude_filetypes = { "gitcommit" },
     store_path = vim.fn.stdpath("data") .. "/sess.nvim",
     hooks = {},
+    integrations = { tmux = {} },
     keymap = {
         prefix = "<C-q>",
         set_mark = "<C-q>",
@@ -105,6 +106,40 @@ local function validate_tabline(tabline)
     end
     if type(tabline.enabled) ~= "boolean" then
         return false, "tabline.enabled must be boolean"
+    end
+    return true
+end
+
+local function validate_integrations(integrations)
+    if type(integrations) ~= "table" then
+        return false, "integrations must be a table"
+    end
+    for name in pairs(integrations) do
+        if name ~= "tmux" then
+            return false, "unknown integration: " .. tostring(name)
+        end
+    end
+    local tmux = integrations.tmux
+    if type(tmux) ~= "table" then
+        return false, "integrations.tmux must be a table"
+    end
+    for name in pairs(tmux) do
+        if name ~= "server" then
+            return false, "unknown tmux integration option: " .. tostring(name)
+        end
+    end
+    local server = tmux.server
+    if
+        server ~= nil
+        and (
+            type(server) ~= "string"
+            or not server:match("^[a-zA-Z0-9._-]+$")
+            or server == "."
+            or server == ".."
+        )
+    then
+        return false,
+            "integrations.tmux.server must be nil or a socket name using letters, digits, ., _, or -"
     end
     return true
 end
@@ -232,6 +267,11 @@ function M.setup(user_opts)
 
     if type(candidate.auto_save) ~= "boolean" then
         return false, "auto_save must be boolean"
+    end
+
+    local valid_integrations, integrations_err = validate_integrations(candidate.integrations)
+    if not valid_integrations then
+        return false, integrations_err
     end
 
     if

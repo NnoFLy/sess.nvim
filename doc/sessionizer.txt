@@ -17,6 +17,9 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
         paths = {}, -- picker directories/glob patterns
         smart_auto_load = "current", -- current | all | none
         auto_save = true,
+        integrations = {
+            tmux = { server = nil }, -- or a tmux socket name, e.g. "sess"
+        },
         exclude_filetypes = { "gitcommit" },
         log_level = "info", -- debug | info | warn | error
         store_path = vim.fn.stdpath("data") .. "/sess.nvim",
@@ -214,14 +217,16 @@ COMMANDS                                                     *sess-commands*
     Snapshot only the current session. No arguments; no implicit creation.
 
 :Sess term [command]                                         *:Sess-term*
-    Create a persistent terminal for the current session in a new tab.
+    Create a persistent terminal for the current session and open a live tab
+    while its workload is running.
     Use the originating window's effective cwd. Without command, open 'shell'.
     With command, run the text using 'shell' and 'shellcmdflag'. Shell quoting,
     expansion, pipelines, and redirection are available. See |sess-terminals|.
 
 :Sess terms                                                  *:Sess-terms*
     List the current session's persistent terminals without Telescope.
-    Choose Open, Open history, Stop, or Remove. See |sess-terminals|.
+    Choose Open, Open history, Stop, or Remove for a running terminal.
+    Completed terminals offer Open history and Remove. See |sess-terminals|.
 
 :Sess last                                                   *:Sess-last*
     Load the previous session. When no in-memory previous session exists,
@@ -583,32 +588,44 @@ Disk snapshots follow Neovim's 'sessionoptions'.
 PERSISTENT TERMINALS                                            *sess-terminals*
 
 A current Sess session and tmux are required for |:Sess-term| and |:Sess-terms|.
-Sess starts a private tmux server for the configured store. The socket directory
-is private to the user. The server uses its own settings, with no user tmux
-configuration, status bars, or prefix bindings. Nested tmux attachment uses the
-same private server as attachment from outside tmux. The smallest live view
-determines the shared workload's terminal size.
+The integrations.tmux.server option selects a socket name as in `tmux -L name`.
+It accepts letters, digits, dots, underscores, and hyphens. The names "." and
+".." are invalid. Omitted or nil selects tmux's main server ("default"), even
+when Neovim runs inside a different tmux server. Editors must use the same
+server and store to share terminals. Terminals created on the store's earlier
+private server remain available there until removed. Sess sets options on its
+own tmux sessions and windows. It starts the selected server on terminal
+creation if needed. Keep tmux's global exit-unattached option off so workloads
+survive the last client detaching. The smallest live view determines the
+shared workload's terminal size.
 
 Neovim's local terminal job is a tmux client. Hiding or deleting its buffer,
 switching sessions, closing Neovim, and editor crashes leave the tmux workload
 and its output intact. Loading a session, including startup resume or a load of
 the current session, discovers terminals in tmux by the Sess session ID.
-It opens missing views and keeps existing live views. Discovery and attachment
-failures are diagnostics. Loading continues with the available editor state.
-A creation error that identifies a created terminal can be recovered with
-Open in |:Sess-terms|.
+It opens missing views of running workloads and keeps existing live views.
+When a workload exits, Sess automatically closes its live windows. If the
+terminal is in Neovim's last window, Sess closes the buffer and keeps the editor
+open. Discovery and attachment failures are diagnostics. Loading continues
+with the available editor state.
+After an attachment error, use |:Sess-terms| to open the running workload or
+view its retained output.
+
+With 'mouse' enabled for Terminal mode, scroll up in the live pane to enter
+tmux copy mode and browse its scrollback. Press q to return to live input
+with the default tmux bindings.
 
 Open history captures the pane and up to 2,000 tmux scrollback lines at that
 moment. It preserves colors, text attributes, and native search and yank.
 It has no input connection to tmux and leaves the shared terminal size alone.
-Open it again to refresh the capture. Completed terminal views and history are
-available until removal. Sess snapshots omit managed terminal and history views
-and collapse their windows and tabs. Saving preserves ordinary window handles
-and reuses the live terminal windows. Tabs containing only managed windows are
-recreated locally after writing. Live captures used for switching and editor
-rollback keep those buffers. Tmux alone owns terminal identity, status,
-and retained output. The workload and history are lost when its server stops
-or the machine reboots.
+Open it again to refresh the capture. The exit result and history of completed
+terminals are available until removal. Sess snapshots omit managed terminal and
+history views and collapse their windows and tabs. Saving preserves ordinary
+window handles and reuses the live terminal windows. Tabs containing only
+managed windows are recreated locally after writing. Live captures used for
+switching and editor rollback keep those buffers. Tmux alone owns terminal
+identity, status, and retained output. The workload and history are lost
+when its server stops or the machine reboots.
 
 Stop and Remove ask for confirmation. Stop retains terminal identity, the
 completion result, and history. Removing a running terminal stops its workload

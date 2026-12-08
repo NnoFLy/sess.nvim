@@ -1,8 +1,10 @@
+local opts = require("sess.api.opts")
 local storage = require("sess.storage")
 
 local M = { history_limit = 2000 }
 local uv = vim.uv
-local prefix = "sess-v1-"
+local legacy_prefix = "sess-v1-"
+local bootstrap_window = "sess-bootstrap"
 local fields = table.concat({
     "session_name",
     "session_id",
@@ -18,48 +20,53 @@ local fields = table.concat({
     "pane_dead_time",
     "pid",
     "s/[^a-zA-Z0-9._+-]/?/g:pane_current_command",
+    "==:#{window_name}," .. bootstrap_window,
 }, "}|#{")
 local format = "#{" .. fields .. "}"
 
-local function socket(create)
-    local uid = uv.getuid and uv.getuid()
-    if not uid then
-        return nil, create and "persistent terminals require a local Unix session store" or nil
-    end
-    local root = uv.fs_realpath(storage.root())
+local function store_namespace()
+    local path = storage.root()
+    local root = path and uv.fs_realpath(path)
     if not root then
         return nil, "cannot resolve the persistent terminal store path"
     end
-
-    local dir = "/tmp/sess.nvim-" .. uid
-    local stat, err, code = uv.fs_lstat(dir)
-    if not stat and code == "ENOENT" and create then
-        local _, mkdir_err, mkdir_code = uv.fs_mkdir(dir, 448)
-        if mkdir_err and mkdir_code ~= "EEXIST" then
-            return nil, mkdir_err
-        end
-        stat, err, code = uv.fs_lstat(dir)
-    end
-    if not stat then
-        return nil, code ~= "ENOENT" and err or nil
-    end
-    if stat.type ~= "directory" or stat.uid ~= uid or bit.band(stat.mode, 511) ~= 448 then
-        return nil, "untrusted persistent terminal socket directory: " .. dir
-    end
-
-    local path = dir .. "/" .. vim.fn.sha256(root):sub(1, 32)
-    stat, err, code = uv.fs_lstat(path)
-    if stat and (stat.type ~= "socket" or stat.uid ~= uid) then
-        return nil, "untrusted persistent terminal socket: " .. path
-    end
-    if not stat and code ~= "ENOENT" then
-        return nil, err
-    end
-    return (stat or create) and path or nil
+    return vim.fn.sha256(root):sub(1, 32)
 end
 
-local function argv(path, args)
-    return vim.list_extend({ "tmux", "-S", path, "-f", "/dev/null", "-u" }, args)
+local function legacy_socket(uid, namespace)
+    local dir = "/tmp/sess.nvim-" .. uid
+    local path = dir .. "/" .. namespace
+    local socket, err, code = uv.fs_lstat(path)
+    if not socket then
+        return nil, code ~= "ENOENT" and err or nil
+    end
+    local parent = uv.fs_lstat(dir)
+    if
+        not parent
+        or parent.type ~= "directory"
+        or parent.uid ~= uid
+        or bit.band(parent.mode, 511) ~= 448
+        or socket.type ~= "socket"
+        or socket.uid ~= uid
+    then
+        return nil, "untrusted legacy persistent terminal socket: " .. path
+    end
+    return path
+end
+
+local function server_name()
+    return opts.get().integrations.tmux.server or "default"
+end
+
+local function server_missing(name, uid)
+    local tmpdir = vim.env.TMUX_TMPDIR
+    local root = tmpdir and uv.fs_realpath(tmpdir) or "/tmp"
+    local _, _, code = uv.fs_lstat(root .. "/tmux-" .. uid .. "/" .. name)
+    return code == "ENOENT"
+end
+
+local function argv(args, socket)
+    return vim.list_extend({ "tmux", socket and "-S" or "-L", socket or server_name(), "-u" }, args)
 end
 
 local function invoke(args, options)
@@ -79,27 +86,28 @@ local function invoke(args, options)
     return result.stdout
 end
 
-local function run(path, args)
-    return invoke(argv(path, args), args[1] == "-N" and { env = { LC_ALL = "C" } } or {})
+local function run(args, socket)
+    return invoke(argv(args, socket), args[1] == "-N" and { env = { LC_ALL = "C" } } or {})
 end
 
-local function ownership(name)
+local function ownership(name, prefix)
     local token, owner = name:match("^" .. vim.pesc(prefix) .. "([0-9a-f]+)%-([%w_-]+)$")
     if token and #token == 32 and storage.validate_id(owner) then
         return token, owner
     end
 end
 
-local function record(line)
+local function record(line, prefix)
     local values = vim.split(line, "|", { plain = true })
-    local name, session, windows, window, panes, linked, pane, pid, dead, status, signal, finished, server, command =
-        unpack(values, 1, 14)
-    local token, owner = ownership(name)
-    if #values ~= 14 or not token then
+    local name, session, windows, window, panes, linked, pane, pid, dead, status, signal, finished, server, command, bootstrap =
+        unpack(values, 1, 15)
+    local token, owner = ownership(name, prefix)
+    if #values ~= 15 or not token then
         return nil, owner
     end
     if
-        windows ~= "1"
+        (prefix ~= legacy_prefix and bootstrap ~= "0")
+        or windows ~= "1"
         or panes ~= "1"
         or linked ~= "0"
         or not session:match("^%$%d+$")
@@ -118,6 +126,7 @@ local function record(line)
         id = token,
         owner = owner,
         name = name,
+        legacy = prefix == legacy_prefix,
         session = session,
         window = window,
         pane = pane,
@@ -135,6 +144,7 @@ function M.same(a, b)
     return a.name == b.name
         and a.id == b.id
         and a.owner == b.owner
+        and a.legacy == b.legacy
         and a.session == b.session
         and a.window == b.window
         and a.pane == b.pane
@@ -147,31 +157,29 @@ function M.same(a, b)
         )
 end
 
-function M.discover(owner, explicit)
-    if explicit and not (uv.getuid and uv.getuid()) then
-        return nil, "persistent terminals require a local Unix session store"
-    end
-    local path, socket_err = socket(false)
-    if socket_err then
-        return nil, socket_err
-    end
-    if explicit and vim.fn.executable("tmux") ~= 1 then
-        return nil, "tmux is required for persistent terminals"
-    end
-    if not path then
-        return {}, nil, {}
-    end
-    local output, err = run(path, { "-N", "list-panes", "-a", "-F", format })
+local function discover(owner, prefix, socket, found, diagnostics)
+    local output, err = run({
+        "-N",
+        "list-panes",
+        "-a",
+        "-F",
+        format,
+        "-f",
+        "#{m:" .. prefix .. "*,#{session_name}}",
+    }, socket)
     if not output then
-        if err == "tmux: no server running on " .. path or err == "tmux: no sessions" then
-            return {}, nil, {}
+        if
+            err == "tmux: no sessions"
+            or err:match("^tmux: no server running on ")
+            or err:match("^tmux: error connecting to .* %(No such file or directory%)$")
+        then
+            return true
         end
         return nil, err
     end
 
-    local found, diagnostics = {}, {}
     for line in output:gmatch("[^\n]+") do
-        local value, claimed_owner = record(line)
+        local value, claimed_owner = record(line, prefix)
         if not value and (not claimed_owner or claimed_owner == owner) then
             diagnostics[#diagnostics + 1] =
                 "skipped a malformed or unowned terminal in the managed tmux server"
@@ -179,24 +187,114 @@ function M.discover(owner, explicit)
             found[#found + 1] = value
         end
     end
+    return true
+end
+
+function M.discover(owner, explicit)
+    local uid = uv.getuid and uv.getuid()
+    if not uid then
+        if explicit then
+            return nil, "persistent terminals require a local Unix session store"
+        end
+        return {}, nil, {}
+    end
+    local namespace, namespace_err = store_namespace()
+    if not namespace then
+        return nil, namespace_err
+    end
+    local found, diagnostics = {}, {}
+    if explicit or not server_missing(server_name(), uid) then
+        local ok, err = discover(owner, "sess-v2-" .. namespace .. "-", nil, found, diagnostics)
+        if not ok then
+            return nil, err
+        end
+    end
+    local socket, err = legacy_socket(uid, namespace)
+    if socket then
+        local ok
+        ok, err = discover(owner, legacy_prefix, socket, found, diagnostics)
+        if not ok then
+            diagnostics[#diagnostics + 1] = "could not read legacy persistent terminals: " .. err
+        end
+    elseif err then
+        diagnostics[#diagnostics + 1] = err
+    end
     return found, nil, diagnostics
 end
 
-function M.resolve(expected)
-    local path, socket_err = socket(false)
-    if path and type(expected.pane) == "string" and expected.pane:match("^%%%d+$") then
-        local output, err =
-            run(path, { "-N", "display-message", "-p", "-t", expected.pane, format })
-        if not output then
-            return nil, err
-        end
-        local line = output:match("^([^\n]+)\n$")
-        local value = line and record(line)
-        if value and M.same(expected, value) and (expected.running or not value.running) then
-            return value
-        end
+local function resolve_query(expected)
+    local namespace, err = store_namespace()
+    if not namespace then
+        return nil, err
     end
-    return nil, socket_err or ("persistent terminal is missing or changed: " .. expected.id)
+    local changed = "persistent terminal is missing or changed: " .. expected.id
+    if type(expected.pane) ~= "string" or not expected.pane:match("^%%%d+$") then
+        return nil, changed
+    end
+    local args = { "-N", "display-message", "-p", "-t", expected.pane, format }
+    if expected.legacy then
+        local uid = uv.getuid and uv.getuid()
+        local socket
+        if uid then
+            socket, err = legacy_socket(uid, namespace)
+        end
+        if not socket then
+            return nil, err or changed
+        end
+        return args, legacy_prefix, socket
+    end
+    return args, "sess-v2-" .. namespace .. "-"
+end
+
+local function resolve_output(expected, output, prefix)
+    local line = output:match("^([^\n]+)\n$")
+    local value = line and record(line, prefix)
+    if value and M.same(expected, value) and (expected.running or not value.running) then
+        return value
+    end
+end
+
+local function resolve(expected)
+    local args, prefix, socket = resolve_query(expected)
+    if not args then
+        return nil, prefix
+    end
+    local output, err = run(args, socket)
+    if not output then
+        return nil, err
+    end
+    local value = resolve_output(expected, output, prefix)
+    if value then
+        return value, nil, socket
+    end
+    return nil, "persistent terminal is missing or changed: " .. expected.id
+end
+
+function M.resolve(expected)
+    local record, err = resolve(expected)
+    return record, err
+end
+
+function M.check_completion(expected, callback)
+    local args, prefix, socket = resolve_query(expected)
+    if not args then
+        callback(false)
+        return
+    end
+    local on_exit = vim.schedule_wrap(function(result)
+        local value = result.code == 0
+            and result.stdout
+            and resolve_output(expected, result.stdout, prefix)
+        if not value or value.running then
+            callback(false)
+            return
+        end
+        callback(not value.pid or value.pid == expected.pid)
+    end)
+    local started = pcall(vim.system, argv(args, socket), { timeout = 3000 }, on_exit)
+    if not started then
+        callback(false)
+    end
 end
 
 -- tmux's argv parser treats a trailing semicolon as a command separator.
@@ -246,6 +344,9 @@ local function shell_words(option)
 end
 
 function M.create(owner, cwd, shell, command, command_flags)
+    if not (uv.getuid and uv.getuid()) then
+        return nil, "persistent terminals require a local Unix session store"
+    end
     if vim.fn.executable("tmux") ~= 1 then
         return nil, "tmux is required for persistent terminals"
     end
@@ -268,10 +369,11 @@ function M.create(owner, cwd, shell, command, command_flags)
         vim.list_extend(shell_args, shell_words(command_flags or "-c"))
         shell_args[#shell_args + 1] = command
     end
-    local path, err = socket(true)
-    if not path then
+    local namespace, err = store_namespace()
+    if not namespace then
         return nil, err
     end
+    local prefix = "sess-v2-" .. namespace .. "-"
     local random, random_err = uv.random(16)
     if not random then
         return nil, "cannot generate terminal identity: " .. tostring(random_err)
@@ -280,62 +382,72 @@ function M.create(owner, cwd, shell, command, command_flags)
         return ("%02x"):format(byte:byte())
     end)
     local name = prefix .. id .. "-" .. owner
+    local target = "=" .. name .. ":"
+    -- Set the session's history limit before creating the workload pane.
+    -- Keep the initial window alive until the same command queue replaces it.
     local args = {
-        "set-option",
-        "-g",
-        "status",
-        "off",
-        ";",
-        "set-option",
-        "-g",
-        "prefix",
-        "None",
-        ";",
-        "set-option",
-        "-g",
-        "prefix2",
-        "None",
-        ";",
-        "set-option",
-        "-g",
-        "default-terminal",
-        "screen-256color",
-        ";",
-        "set-option",
-        "-gw",
-        "window-size",
-        "smallest",
-        ";",
-        "set-option",
-        "-gw",
-        "history-limit",
-        tostring(M.history_limit),
-        ";",
-        "set-option",
-        "-gw",
-        "remain-on-exit",
-        "on",
-        ";",
         "new-session",
-        "-dEP",
-        "-F",
-        format,
+        "-dE",
         "-s",
         name,
+        "-n",
+        bootstrap_window,
+        "/bin/sh",
+        "-c",
+        "exec sleep 60",
+    }
+    for _, option in ipairs({
+        { "status", "off" },
+        { "prefix", "None" },
+        { "prefix2", "None" },
+        { "destroy-unattached", "off" },
+        { "detach-on-destroy", "on" },
+        { "history-limit", tostring(M.history_limit) },
+    }) do
+        vim.list_extend(args, { ";", "set-option", "-t", target, option[1], option[2] })
+    end
+    vim.list_extend(args, {
+        ";",
+        "new-window",
+        "-k",
+        "-t",
+        target .. "{start}",
         "/bin/sh",
         "-c",
         launch,
         "sess-terminal",
         cwd .. "x",
-    }
+    })
     vim.list_extend(
         args,
         vim.tbl_map(function(arg)
             return arg .. "x"
         end, shell_args)
     )
-    local output, create_err = run(path, args)
-    local value = output and record(vim.trim(output))
+    vim.list_extend(args, {
+        ";",
+        "set-option",
+        "-w",
+        "-t",
+        target,
+        "remain-on-exit",
+        "on",
+        ";",
+        "set-option",
+        "-w",
+        "-t",
+        target,
+        "window-size",
+        "smallest",
+        ";",
+        "display-message",
+        "-p",
+        "-t",
+        target,
+        format,
+    })
+    local output, create_err = run(args)
+    local value = output and record(vim.trim(output), prefix)
     if value and value.id == id and value.owner == owner then
         return value
     end
@@ -349,14 +461,10 @@ end
 
 -- Recheck inside tmux in the same command sequence as the action. Pane IDs
 -- alone are reused on restart. The session name includes the creation nonce.
-local function guarded(expected, action, completed)
-    local actual, err = M.resolve(expected)
+local function guarded(expected, action, required_state)
+    local actual, err, socket = resolve(expected)
     if not actual then
         return nil, err
-    end
-    local path, socket_err = socket(false)
-    if not path then
-        return nil, socket_err or "managed tmux server disappeared"
     end
     local condition = "#{==:#{session_name}," .. actual.name .. "}"
     for _, field in ipairs({
@@ -369,11 +477,16 @@ local function guarded(expected, action, completed)
     }) do
         condition = "#{&&:" .. condition .. ",#{==:#{" .. field[1] .. "}," .. field[2] .. "}}"
     end
-    if completed and actual.running then
+    if required_state == "running" and not actual.running then
+        return nil, "persistent terminal has completed: " .. actual.id
+    elseif required_state == "completed" and actual.running then
         return nil, "persistent terminal is still running: " .. actual.id
     end
     if actual.running then
         condition = "#{&&:#{==:#{pane_pid}," .. actual.pid .. "}," .. condition .. "}"
+        if required_state == "running" then
+            condition = "#{&&:#{==:#{pane_dead},0}," .. condition .. "}"
+        end
     else
         local expected_exit =
             table.concat({ actual.finished, actual.status or "", actual.signal or "" }, "|")
@@ -381,7 +494,7 @@ local function guarded(expected, action, completed)
         condition = "#{&&:#{==:" .. exit_fields .. "," .. expected_exit .. "}," .. condition .. "}"
     end
     local marker = "SESS_TARGET_CHANGED_" .. actual.id
-    local args = argv(path, {
+    local args = argv({
         "-N",
         "if-shell",
         "-F",
@@ -390,31 +503,39 @@ local function guarded(expected, action, completed)
         condition,
         action,
         "display-message -p " .. marker,
-    })
+    }, socket)
     return args, nil, marker
 end
 
 function M.attach(expected)
-    local args, err = guarded(expected, "attach-session -E -t =" .. expected.name)
+    local target = "=" .. expected.name .. ":"
+    -- Apply these on attach so existing managed sessions also gain live scrolling.
+    local action = "set-option -t "
+        .. target
+        .. " key-table root; set-option -t "
+        .. target
+        .. " mouse on; attach-session -E -t ="
+        .. expected.name
+    local args, err = guarded(expected, action, "running")
     return args, err
 end
 
 function M.attached(expected, pid)
-    local path, socket_err = socket(false)
-    if not path then
-        return false, socket_err or "managed tmux server disappeared"
-    end
-    local output, err =
-        run(path, { "-N", "list-clients", "-F", "#{client_pid}|#{session_name}|#{pid}" })
-    if not output then
+    local args, err, socket = resolve_query(expected)
+    if not args then
         return false, err
+    end
+    local output, run_err =
+        run({ "-N", "list-clients", "-F", "#{client_pid}|#{session_name}|#{pid}" }, socket)
+    if not output then
+        return false, run_err
     end
     local target = table.concat({ pid, expected.name, expected.server }, "|")
     return vim.list_contains(vim.split(output, "\n", { plain = true }), target)
 end
 
-local function execute(expected, action, completed)
-    local args, err, marker = guarded(expected, action, completed)
+local function execute(expected, action, required_state)
+    local args, err, marker = guarded(expected, action, required_state)
     if not args then
         return nil, err
     end
@@ -433,7 +554,7 @@ function M.capture(expected)
 end
 
 function M.remove(expected)
-    return execute(expected, "kill-session -t =" .. expected.name, true)
+    return execute(expected, "kill-session -t =" .. expected.name, "completed")
 end
 
 return M

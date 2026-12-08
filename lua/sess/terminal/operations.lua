@@ -64,7 +64,7 @@ M.act = scope.wrap(function(action, record, confirm)
         return false, err
     end
     if action == "open" then
-        return views.open(record, true)
+        return views.open(record, true, true)
     end
     if action == "history" then
         return views.history(record)

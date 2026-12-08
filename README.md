@@ -59,6 +59,9 @@ require("sess").setup({
     },
     smart_auto_load = "current", -- current | all | none
     auto_save = true,
+    integrations = {
+        tmux = { server = nil }, -- or a socket name such as "sess"
+    },
     exclude_filetypes = { "gitcommit" },
     keymap = {
         prefix = "<C-q>",
@@ -204,7 +207,7 @@ for your own autocommands.
 | `:Sess create [path]` | Create or load the session for a path. |
 | `:Sess load [name/id/path/@mark]` | Load a session. Defaults to the current directory. |
 | `:Sess save` | Save the current session. |
-| `:Sess term [command]` | Start a persistent terminal in a new tab. |
+| `:Sess term [command]` | Start a persistent terminal and open its live view. |
 | `:Sess terms` | Open, inspect, stop, or remove persistent terminals in the current session. |
 | `:Sess last` | Return to the previous or most recently used session. |
 | `:Sess unload [target]` | Close resources owned exclusively by a session. |
@@ -243,20 +246,30 @@ It requires a current Sess session and uses your originating window's working
 directory. Commands support shell quoting, expansion, pipelines, and redirection.
 
 `:Sess terms` opens a native list without Telescope and shows each terminal's
-process name when available. **Open** focuses or opens a live view.
+process name when available. **Open** focuses or opens a running terminal.
 **Open history** takes a separate styled snapshot of retained output
-with normal-mode search and yank. Reopen it for newer output. Completed
-terminals retain their exit result and history. **Stop** ends a running workload
+with normal-mode search and yank. Reopen it for newer output. When a workload
+exits, Sess closes its live windows automatically. Its exit result and history
+remain available in `:Sess terms`. **Stop** ends a running workload
 after confirmation and keeps its output. **Remove** confirms before discarding
 the terminal and its history, including stopping the workload if it is running.
 
-Sess starts a private tmux server for the configured store on first use.
-Editors sharing that store can attach to the same workload. The smallest
-attached view determines the terminal size. Switching sessions, closing a view,
-and exiting Neovim leave the workload running. A load reconnects to terminals
-found in tmux, and repeated loads reuse existing views. Sess snapshots omit the
-terminal and history views. Normal files and ordinary Neovim terminals follow
-the usual session behavior.
+With Neovim mouse reporting enabled, scroll up in Terminal mode to enter tmux
+copy mode and browse the live workload's scrollback. Press `q` to return to live
+input with the default tmux bindings.
+
+Set `integrations.tmux.server` to `"sess"` to use the server selected by `tmux -L sess`.
+Omit it or set it to `nil` to use tmux's main server (`default`), even when
+Neovim runs inside a different tmux server. Use the same server name and store
+in each editor that should reconnect to those terminals. Keep tmux's global
+`exit-unattached` option off so workloads survive the last client detaching.
+Terminals created on the store's earlier private server remain available there
+until removed. The smallest attached view determines the
+terminal size. Switching sessions, closing a view, and exiting Neovim leave
+the workload running. A load reconnects to running
+terminals found in tmux, and repeated loads reuse existing views. Sess snapshots
+omit the terminal and history views. Normal files and ordinary Neovim terminals
+follow the usual session behavior.
 
 Persistent terminals require tmux with the options used by tmux 3.8. Safe Stop
 of running workloads requires Linux and pidfd support in the kernel and system

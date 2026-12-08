@@ -1,0 +1,153 @@
+if vim.fn.executable("tmux") ~= 1 or not vim.uv.getuid then
+    return
+end
+
+local function tmux(server, ...)
+    local result = vim.system({ "tmux", "-L", server, ... }, { text = true }):wait(1000)
+    assert(result.code == 0, result.stderr)
+    return vim.trim(result.stdout)
+end
+
+local ok, err = xpcall(function()
+    local opts = require("sess.api.opts")
+    for _, invalid in ipairs({ false, "", ".", "..", "../other", "x/y", "x\0y" }) do
+        local configured, setup_err = opts.setup({ integrations = { tmux = { server = invalid } } })
+        assert(not configured and setup_err:match("integrations%.tmux%.server"), setup_err)
+    end
+    fixture.setup()
+    local backend = require("sess.terminal.tmux")
+
+    tmux("named", "new-session", "-ds", "other", "/bin/sleep", "60")
+    local named_socket = tmux("named", "display-message", "-p", "#{socket_path}")
+    vim.env.TMUX = named_socket .. ",0,0"
+    local empty, discovery_err, warnings = backend.discover("owner", true)
+    assert(empty, discovery_err)
+    fixture.equal({}, empty)
+    fixture.equal({}, warnings)
+
+    tmux("default", "new-session", "-ds", "ordinary", "/bin/sleep", "60")
+    tmux("default", "set-option", "-g", "status", "on")
+    tmux("default", "set-option", "-g", "history-limit", "1")
+    local terminal = assert(backend.create("owner", fixture.root, "/bin/sh", "exit 37"))
+    assert(vim.wait(1000, function()
+        return assert(backend.resolve(terminal)).status == 37
+    end))
+    local records, _, diagnostics = backend.discover("owner", true)
+    fixture.equal(terminal.id, records[1].id)
+    fixture.equal({}, diagnostics)
+    fixture.equal("on", tmux("default", "show-option", "-gv", "status"))
+    fixture.equal("1", tmux("default", "show-option", "-gv", "history-limit"))
+    fixture.equal(
+        "2000",
+        tmux("default", "display-message", "-p", "-t", terminal.pane, "#{history_limit}")
+    )
+    fixture.equal("other", tmux("named", "list-sessions", "-F", "#{session_name}"))
+
+    fixture.startup([[
+check(function()
+    local backend = require("sess.terminal.tmux")
+    assert(require("sess").setup({
+        integrations = { tmux = { server = "named" } },
+        store_path = vim.env.SESS_TEST_ROOT .. "/store",
+        smart_auto_load = "none",
+    }))
+    local records, err, warnings = backend.discover("owner", true)
+    assert(records, err)
+    assert(#records == 0 and #warnings == 0)
+    local terminal = assert(backend.create("owner", vim.fn.getcwd(), "/bin/sh", "printf named; exit 42"))
+    assert(vim.wait(1000, function()
+        return assert(backend.resolve(terminal)).status == 42
+    end))
+    assert(assert(backend.capture(terminal)):find("named", 1, true))
+end)
+    ]])
+    assert(tmux("named", "list-sessions", "-F", "#{session_name}"):match("sess%-v2%-"))
+    local original_lstat = vim.uv.fs_lstat
+    vim.uv.fs_lstat = function(path, ...)
+        if path == "/tmp/sess.nvim-" .. vim.uv.getuid() then
+            return nil, "inaccessible private socket directory", "EACCES"
+        end
+        return original_lstat(path, ...)
+    end
+    local selected, selected_err = backend.discover("owner", true)
+    vim.uv.fs_lstat = original_lstat
+    assert(selected, selected_err)
+    fixture.equal(1, #selected)
+    fixture.equal(terminal.id, selected[1].id)
+
+    fixture.startup([[
+check(function()
+    assert(require("sess").setup({
+        store_path = vim.env.SESS_TEST_ROOT .. "/another-store",
+        smart_auto_load = "none",
+    }))
+    local records, err, warnings = require("sess.terminal.tmux").discover("owner", true)
+    assert(records, err)
+    assert(#records == 0 and #warnings == 0)
+end)
+    ]])
+    assert(backend.remove(assert(backend.resolve(terminal))))
+    fixture.equal("ordinary", tmux("default", "list-sessions", "-F", "#{session_name}"))
+
+    local api = require("sess.api")
+    assert(api.session.create(fixture.directory("project"), { id = "owner" }))
+    local legacy_name = "sess-v1-" .. string.rep("a", 32) .. "-owner"
+    tmux(
+        "legacy",
+        "new-session",
+        "-ds",
+        legacy_name,
+        "sleep 0.1; printf 'legacy output'; exit 19",
+        ";",
+        "set-option",
+        "-w",
+        "-t",
+        "=" .. legacy_name .. ":",
+        "remain-on-exit",
+        "on"
+    )
+    local uid = vim.uv.getuid()
+    local dir = "/tmp/sess.nvim-" .. uid
+    local store = assert(vim.uv.fs_realpath(require("sess.storage").root()))
+    local socket = dir .. "/" .. vim.fn.sha256(store):sub(1, 32)
+    local test_dir = vim.env.TMUX_TMPDIR .. "/tmux-" .. uid
+    local system = vim.system
+    vim.uv.fs_lstat = function(path, ...)
+        if path == socket then
+            path = test_dir .. "/legacy"
+        elseif path == dir then
+            path = test_dir
+        end
+        return original_lstat(path, ...)
+    end
+    vim.system = function(args, ...)
+        if args[1] == "tmux" and args[2] == "-S" and args[3] == socket then
+            args = vim.list_extend({ "tmux", "-S", test_dir .. "/legacy" }, vim.list_slice(args, 4))
+        end
+        return system(args, ...)
+    end
+    local legacy_ok, legacy_err = xpcall(function()
+        local legacy = assert(assert(backend.discover("owner"))[1])
+        fixture.equal(legacy_name, legacy.name)
+        assert(vim.wait(1000, function()
+            return assert(backend.resolve(legacy)).status == 19
+        end))
+        assert(assert(backend.capture(legacy)):find("legacy output", 1, true))
+        local deleted, delete_err = api.session.delete("owner")
+        assert(not deleted and delete_err:match("confirmation required"), delete_err)
+        assert(api.session.delete("owner", {
+            confirm = function(request)
+                fixture.equal(legacy.id, request.terminals[1].id)
+                return "stop"
+            end,
+        }))
+        fixture.equal({}, backend.discover("owner"))
+    end, debug.traceback)
+    vim.uv.fs_lstat, vim.system = original_lstat, system
+    assert(legacy_ok, legacy_err)
+end, debug.traceback)
+
+for _, server in ipairs({ "default", "named", "legacy" }) do
+    vim.system({ "tmux", "-L", server, "kill-server" }):wait(1000)
+end
+assert(ok, err)

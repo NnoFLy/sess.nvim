@@ -7,8 +7,6 @@ local api = require("sess.api")
 local storage = require("sess.storage")
 local tmux = require("sess.terminal.tmux")
 local operations = require("sess.terminal.operations")
-local root = assert(vim.uv.fs_realpath(storage.root()))
-local socket = "/tmp/sess.nvim-" .. vim.uv.getuid() .. "/" .. vim.fn.sha256(root):sub(1, 32)
 local start, system, executable = vim.fn.jobstart, vim.system, vim.fn.executable
 
 local function fail_tmux_when(predicate)
@@ -45,21 +43,44 @@ local ok, err = xpcall(function()
     fixture.equal({}, tmux.discover("owner"))
     vim.system = system
 
+    vim.system = function(args, ...)
+        if args[1] == "tmux" and vim.list_contains(args, "new-session") then
+            args = vim.deepcopy(args)
+            for index, value in ipairs(args) do
+                if value == "history-limit" then
+                    args[index] = "invalid-sess-option"
+                    break
+                end
+            end
+        end
+        return system(args, ...)
+    end
+    created, create_err = operations.create("echo should-not-run > partial-workload")
+    vim.system = system
+    assert(not created and create_err:match("invalid%-sess%-option"), create_err)
+    local records, _, diagnostics = tmux.discover("owner")
+    fixture.equal({}, records)
+    fixture.equal(1, #diagnostics)
+    assert(vim.fn.filereadable(cwd .. "/partial-workload") == 0)
+    fixture.equal(0, system({ "tmux", "-L", "default", "kill-server" }):wait(1000).code)
+
     vim.fn.jobstart = function(args, ...)
         return args[1] == "tmux" and -1 or start(args, ...)
     end
     local original = vim.api.nvim_get_current_buf()
     local record
-    created, create_err, record = operations.create("exit 23")
+    created, create_err, record =
+        operations.create("while [ ! -f exit-trigger ]; do sleep 0.02; done; exit 23")
     assert(not created and record and create_err:match("reopen it"), create_err)
     fixture.equal(original, vim.api.nvim_get_current_buf())
     fixture.equal(1, #vim.api.nvim_list_tabpages())
+    vim.fn.writefile({}, cwd .. "/exit-trigger")
     assert(vim.wait(1000, function()
         return assert(tmux.resolve(record)).status == 23
     end))
     vim.fn.jobstart = start
     assert(api.session.load("owner"))
-    fixture.equal(2, #vim.api.nvim_list_tabpages())
+    fixture.equal(1, #vim.api.nvim_list_tabpages())
     fixture.equal(record.id, assert(operations.list())[1].id)
 
     fail_tmux_when(function(arg)
@@ -67,7 +88,7 @@ local ok, err = xpcall(function()
     end)
     local captured, capture_err = operations.act("history", record)
     assert(not captured and capture_err:match("injected tmux failure"), capture_err)
-    fixture.equal(2, #vim.api.nvim_list_tabpages())
+    fixture.equal(1, #vim.api.nvim_list_tabpages())
     vim.system = system
 
     fail_tmux_when(function(arg)
@@ -167,7 +188,10 @@ end)
     end
     assert(require("sess.terminal.views").open(ending, true))
     vim.fn.jobstart = start
-    fixture.equal(tabs_before + 1, #vim.api.nvim_list_tabpages())
+    assert(ended)
+    assert(vim.wait(3000, function()
+        return #vim.api.nvim_list_tabpages() == tabs_before
+    end))
     assert(tmux.remove(ending))
 
     local original_pane = assert(tmux.create("foreign", cwd, "/bin/sh", "exec sleep 60"))
@@ -175,8 +199,8 @@ end)
         if args[1] == "tmux" and vim.list_contains(args, "if-shell") then
             local replacement = system({
                 "tmux",
-                "-S",
-                socket,
+                "-L",
+                "default",
                 "respawn-pane",
                 "-k",
                 "-t",
@@ -193,8 +217,8 @@ end)
 
     local split = system({
         "tmux",
-        "-S",
-        socket,
+        "-L",
+        "default",
         "split-window",
         "-d",
         "-t",
@@ -221,7 +245,5 @@ end)
 end, debug.traceback)
 
 vim.fn.jobstart, vim.system, vim.fn.executable = start, system, executable
-if vim.uv.fs_lstat(socket) then
-    system({ "tmux", "-S", socket, "kill-server" }):wait(1000)
-end
+system({ "tmux", "-L", "default", "kill-server" }):wait(1000)
 assert(ok, err)
