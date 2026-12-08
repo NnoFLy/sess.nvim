@@ -153,10 +153,13 @@ never act on a remembered selection. Sort, expansion, and the cursor view are
 remembered when the sidebar is reopened in the same Neovim instance. Headers
 show pins and existing marks. A click selects and a double-click accepts when
 mouse reporting is enabled; Sess.nvim never changes the global `mouse` option.
-The sidebar stays open after switches,
-unloads and deletes, including cancellation/failure. Unload uses the shared
-Save/Discard/Cancel and Stop/Cancel safety prompts. Sidebar/help resources are
-transient and excluded from session captures. The sidebar does not require
+The sidebar follows the current tab. Closing the last editing window closes
+a sidebar-only tab, including when display-only floating windows can be
+hidden with their buffers intact. In the final tab, Sess opens a blank editing
+window. The sidebar stays open after switches, unloads and deletes, including
+cancellation or failure. Unload uses the shared Save/Discard/Cancel and
+Stop/Cancel safety prompts. Sidebar/help resources are transient and excluded
+from session captures. The sidebar does not require
 Telescope or provide search, create, restore-deleted, density control or
 configurable action keys.
 

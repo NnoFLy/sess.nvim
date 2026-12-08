@@ -1476,6 +1476,48 @@ local function owned_window_closed(win)
     end)
 end
 
+local function close_sidebar_only_tab(tab, sidebar_win)
+    if
+        not state.open
+        or state.tab ~= tab
+        or state.win ~= sidebar_win
+        or editor.is_transient_ui_suspended()
+        or not vim.api.nvim_tabpage_is_valid(tab)
+        or not valid_window(sidebar_win)
+        or vim.api.nvim_win_get_buf(sidebar_win) ~= state.buf
+    then
+        return
+    end
+
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+        if win ~= sidebar_win then
+            local config = vim.api.nvim_win_get_config(win)
+            local buffer = vim.bo[vim.api.nvim_win_get_buf(win)]
+            -- Ignore display-only overlays whose buffers stay loaded on close.
+            if
+                config.relative == ""
+                or config.focusable ~= false
+                or buffer.buftype ~= "nofile"
+                or buffer.bufhidden ~= "hide"
+            then
+                return
+            end
+        end
+    end
+
+    local ok, err
+    if #vim.api.nvim_list_tabpages() > 1 then
+        ok, err = pcall(vim.api.nvim_win_close, sidebar_win, false)
+    else
+        -- Leave an editing window in the final tab without exiting Neovim.
+        local command = state.options.position == "left" and "rightbelow vnew" or "leftabove vnew"
+        ok, err = pcall(vim.cmd, command)
+    end
+    if not ok then
+        report_error(err)
+    end
+end
+
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
     pattern = { "SessCreated", "SessLoaded" },
@@ -1515,8 +1557,23 @@ vim.api.nvim_create_autocmd("WinClosed", {
     group = sidebar_group,
     callback = function(args)
         local win = tonumber(args.match)
-        if win then
+        if not win then
+            return
+        end
+        if win == state.win then
             owned_window_closed(win)
+        elseif
+            state.open
+            and state.tab
+            and valid_window(win)
+            and not editor.is_transient_ui_suspended()
+            and vim.api.nvim_win_get_tabpage(win) == state.tab
+        then
+            local tab, sidebar_win = state.tab, state.win
+            -- WinClosed runs before Neovim removes the closing window.
+            vim.schedule(function()
+                close_sidebar_only_tab(tab, sidebar_win)
+            end)
         end
     end,
 })

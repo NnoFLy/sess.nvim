@@ -363,9 +363,12 @@ COMMANDS                                                     *sess-commands*
     Sidebar and help buffers/windows are transient UI. The editor adapter excludes
     them from captured and persisted session state, layout/current-window
     restore, and resource cleanup. The logical sidebar follows the current
-    tab without leaving a background-tab window. Session transitions retain
-    it across committed or rolled-back editor changes; refresh failures do
-    not discard live buffers or jobs.
+    tab without leaving a background-tab window. Closing the last editing window
+    closes a sidebar-only tab, including when display-only floating windows can
+    be hidden with their buffers intact. In the final tab, Sess opens a blank
+    editing window. Session transitions retain the sidebar across committed or
+    rolled-back editor changes; refresh failures do not discard live buffers
+    or jobs.
 
 NATIVE TABLINE                                               *sess-tabline*
 

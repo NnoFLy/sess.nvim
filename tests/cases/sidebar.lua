@@ -57,7 +57,9 @@ local editor = require("sess.editor")
 local suspend_window = vim.api.nvim_get_current_win()
 local original_win_close = vim.api.nvim_win_close
 vim.api.nvim_win_close = function(win, force)
-    if win == suspend_window then error("injected sidebar close failure") end
+    if win == suspend_window then
+        error("injected sidebar close failure")
+    end
     return original_win_close(win, force)
 end
 local suspend_path = vim.fn.tempname()
@@ -130,6 +132,62 @@ end
 vim.cmd("tabclose")
 assert(sidebar.is_open())
 
+local original_tab = vim.api.nvim_get_current_tabpage()
+local original_content = vim.api.nvim_get_current_win()
+local file = fixture.root .. "/sidebar-file.txt"
+vim.fn.writefile({ "file window" }, file)
+vim.cmd.tabedit(file)
+local closing_tab = vim.api.nvim_get_current_tabpage()
+vim.cmd("split")
+vim.cmd("close")
+vim.wait(20)
+assert(vim.api.nvim_tabpage_is_valid(closing_tab))
+vim.cmd("quit")
+assert(
+    vim.wait(1000, function()
+        return not vim.api.nvim_tabpage_is_valid(closing_tab)
+    end),
+    "closing the last editing window should close its tab"
+)
+assert(sidebar.is_open())
+fixture.equal(original_tab, vim.api.nvim_get_current_tabpage())
+fixture.equal(original_content, vim.api.nvim_get_current_win())
+
+vim.cmd.tabedit(file)
+local overlay_tab = vim.api.nvim_get_current_tabpage()
+local overlay_buf = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_lines(overlay_buf, 0, -1, false, { "overlay" })
+vim.api.nvim_open_win(overlay_buf, false, {
+    relative = "editor",
+    row = 0,
+    col = 0,
+    width = 8,
+    height = 1,
+    focusable = false,
+})
+vim.cmd("quit")
+assert(
+    vim.wait(1000, function()
+        return not vim.api.nvim_tabpage_is_valid(overlay_tab)
+    end),
+    "closing the last editing window should close its tab even with a display overlay"
+)
+assert(vim.api.nvim_buf_is_loaded(overlay_buf))
+fixture.equal({ "overlay" }, vim.api.nvim_buf_get_lines(overlay_buf, 0, -1, false))
+assert(sidebar.is_open())
+fixture.equal(original_content, vim.api.nvim_get_current_win())
+
+vim.api.nvim_win_close(original_content, false)
+assert(
+    vim.wait(1000, function()
+        return #vim.api.nvim_tabpage_list_wins(original_tab) == 2
+    end),
+    "the last tab should have a new editing window"
+)
+assert(sidebar.is_open())
+local new_content = vim.api.nvim_get_current_buf()
+assert(new_content ~= sidebar_buf and vim.api.nvim_buf_get_name(new_content) == "")
+
 assert(sidebar.close())
 assert(not sidebar.is_open())
 
@@ -150,7 +208,9 @@ vim.notify = original_notify
 assert(not failed_command)
 local failure_count = 0
 for _, notification in ipairs(notifications) do
-    if notification.message:find("missing%-session", 1, false) then failure_count = failure_count + 1 end
+    if notification.message:find("missing%-session", 1, false) then
+        failure_count = failure_count + 1
+    end
 end
 assert(failure_count == 1, "command failure should be reported exactly once")
 vim.cmd("Sess sidebar")
@@ -186,7 +246,9 @@ local original_win_close = vim.api.nvim_win_close
 local replacement_buf = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_win_set_buf(wiped_win, replacement_buf)
 vim.api.nvim_win_close = function(win, force)
-    if win == wiped_win then error("injected buffer-wipe close failure") end
+    if win == wiped_win then
+        error("injected buffer-wipe close failure")
+    end
     return original_win_close(win, force)
 end
 local notifications = {}
@@ -202,7 +264,9 @@ assert(sidebar.is_open())
 assert(vim.api.nvim_win_is_valid(wiped_win))
 local wipe_diagnostic = false
 for _, notification in ipairs(notifications) do
-    if notification.message:find("after buffer wipe", 1, true) then wipe_diagnostic = true end
+    if notification.message:find("after buffer wipe", 1, true) then
+        wipe_diagnostic = true
+    end
 end
 assert(wipe_diagnostic, "buffer-wipe close failure should be reported")
 assert(sidebar.refresh())
@@ -239,7 +303,9 @@ local transient_windows = {}
 for _, tabpage in ipairs(vim.api.nvim_list_tabpages()) do
     for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
         local buf = vim.api.nvim_win_get_buf(win)
-        if vim.b[buf].sess_transient_ui then transient_windows[#transient_windows + 1] = win end
+        if vim.b[buf].sess_transient_ui then
+            transient_windows[#transient_windows + 1] = win
+        end
     end
 end
 assert(#transient_windows == 0, "buffer wipe must not leave an orphan sidebar window")
