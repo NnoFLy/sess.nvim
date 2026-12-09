@@ -26,8 +26,7 @@ local defaults = {
         start_open = false,
         position = "left",
         width = 32,
-        min_width = 24,
-        max_width = 48,
+        show_all_tabs = true,
         active_expand = "all",
         toggle_key = false,
         refresh_interval = 1000,
@@ -48,6 +47,8 @@ local function validate_sidebar(sidebar)
         start_open = true,
         position = true,
         width = true,
+        show_all_tabs = true,
+        -- Accept legacy bounds so existing configurations can still open the sidebar.
         min_width = true,
         max_width = true,
         active_expand = true,
@@ -60,7 +61,7 @@ local function validate_sidebar(sidebar)
             return false, "unknown sidebar option: " .. tostring(name)
         end
     end
-    for _, name in ipairs({ "enabled", "start_open", "mouse" }) do
+    for _, name in ipairs({ "enabled", "start_open", "show_all_tabs", "mouse" }) do
         if type(sidebar[name]) ~= "boolean" then
             return false, "sidebar." .. name .. " must be boolean"
         end
@@ -75,14 +76,11 @@ local function validate_sidebar(sidebar)
     then
         return false, "sidebar.active_expand must be all, current or none"
     end
-    for _, name in ipairs({ "width", "min_width", "max_width", "refresh_interval" }) do
+    for _, name in ipairs({ "width", "refresh_interval" }) do
         local value = sidebar[name]
         if type(value) ~= "number" or value % 1 ~= 0 or value <= 0 then
             return false, "sidebar." .. name .. " must be a positive integer"
         end
-    end
-    if sidebar.min_width > sidebar.max_width then
-        return false, "sidebar.min_width must not exceed sidebar.max_width"
     end
     if sidebar.toggle_key ~= false then
         local key = sidebar.toggle_key
@@ -227,6 +225,7 @@ function M.setup(user_opts)
     if not valid_sidebar then
         return false, sidebar_err
     end
+    candidate.sidebar.min_width, candidate.sidebar.max_width = nil, nil
 
     local valid_tabline, tabline_err = validate_tabline(candidate.tabline)
     if not valid_tabline then

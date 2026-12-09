@@ -103,3 +103,26 @@ assert(sidebar.open())
 ]])
 assert(invalid.stderr:find("invalid sidebar state", 1, true), invalid.stderr)
 fixture.equal(malformed, contents())
+
+-- An older visibility-only record gains a width, even if the sidebar was
+-- closed before exit. A narrower viewport does not replace the chosen width.
+assert(vim.fn.writefile({ '{"version":1,"open":true}' }, path) == 0)
+launch([[
+local win = vim.fn.bufwinid("Sess Sidebar")
+assert(vim.api.nvim_win_get_width(win) == 32)
+vim.api.nvim_win_set_width(win, 55)
+assert(sidebar.close())
+]])
+fixture.equal({ version = 1, open = false, width = 55 }, vim.json.decode(contents()))
+
+launch(
+    [[
+assert(sidebar.open())
+local win = vim.fn.bufwinid("Sess Sidebar")
+assert(vim.api.nvim_win_get_width(win) == 55)
+vim.o.columns = 40
+assert(vim.api.nvim_win_get_width(win) < 55)
+]],
+    "{ width = 20 }"
+)
+fixture.equal({ version = 1, open = true, width = 55 }, vim.json.decode(contents()))

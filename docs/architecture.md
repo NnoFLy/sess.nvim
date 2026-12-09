@@ -134,7 +134,7 @@ The agent API validates registrations and delegates focus to the editor adapter.
 
 ### Storage
 
-Storage owns the on-disk representation, including metadata, snapshots, session directories, deleted-session entries, the `marks.json` registry, the `resume.json` selection, and the `sidebar.json` visibility preference. It is responsible for:
+Storage owns the on-disk representation, including metadata, snapshots, session directories, deleted-session entries, the `marks.json` registry, the `resume.json` selection, and the `sidebar.json` preferences. It is responsible for:
 
 - validating filesystem-derived identifiers;
 - creating private directories;
@@ -144,7 +144,7 @@ Storage owns the on-disk representation, including metadata, snapshots, session 
 - moving deleted records to reversible trash;
 - validating and atomically replacing the independent mark registry;
 - validating versioned data-only resume selections and atomically publishing a whole document without merging instances or repairing corrupt history;
-- validating and atomically replacing sidebar visibility per store;
+- validating and atomically replacing sidebar visibility and width per store;
 - refusing unsafe paths and malformed records.
 
 Storage failures must be visible to callers. Corrupt records are skipped with diagnostics and are not automatically repaired or removed. On Linux, Darwin, and FreeBSD with an exposed `/proc/self/fd` or `/dev/fd` namespace, reads and writes walk opened storage-directory descriptors with `O_DIRECTORY|O_NOFOLLOW`; regular-file reads add `O_NOFOLLOW`, and temporary snapshot writes use the opened file descriptor itself. Other platforms, and restricted POSIX environments without these primitives, retain compatibility through a private-store path fallback: every existing component is checked as a directory and symlinked components are rejected, but a concurrent pathname replacement can still race between checks. The fallback does not claim descriptor-level containment; users must keep the store private, and operation-specific filesystem failures remain visible as errors (or diagnostics when the operation can complete) rather than making initialization fail.
@@ -196,9 +196,9 @@ callbacks from recursively triggering refresh/lifecycle work.
 
 The native sidebar owns its window and polling for each open instance and
 retains its sort, expansion, and cursor view across close/reopen in memory.
-The event adapter restores visibility after session startup. Once the sidebar
-has opened successfully, exit saves visibility if it differs from the stored
-preference. The sidebar consumes the same active snapshots, semantic rows and
+The event adapter restores width at setup and visibility after session startup.
+Once the sidebar has opened successfully, exit saves changed preferences. The
+sidebar consumes the same active snapshots, semantic rows and
 search sorting without importing Telescope. Row actions resolve the
 actual cursor row and revalidate live parent IDs; pending tokens span complete
 input prompts, reject competing refresh/actions, and invalidate late callbacks
@@ -208,8 +208,16 @@ before accepting prompt results. `ui/sidebar_help.lua` owns only the temporary
 native scrollable help window and origin-focus restoration. Sidebar transient
 suspension dismisses help and removes its split before captures/layout changes;
 resume reattaches the logically open view after committed or rolled-back
-operations. Create and load events trigger refresh after the transition, and
-the sidebar selects the attached header when the snapshot's current ID changes.
+operations. Lifecycle events refresh current session rows after commit. The
+sidebar selects the attached header when the current ID changes. With
+`show_all_tabs`, editor events rebuild the attached session's tab rows from
+live tabpage handles. Other active sessions use tabs from their captured
+runtime views. Shared rows match agents to the editing window and fall back to
+the editing buffer. The editor remembers the last editing window while
+transient UI has focus. Opening a captured tab restores its session through
+the lifecycle with that tab selected, before terminals are reconciled and
+post-load observers run. Tab names are tab-local and are captured in runtime
+views and for tabs included in the saved snapshot.
 The sidebar opts into pins and the previous-session marker on compact rows.
 Setup installs `ui/tabline.lua`'s
 native tabline integration by default (`tabline.enabled=true`), without changing
@@ -224,10 +232,10 @@ Deferred reconciliation restores sandboxed options with one warning. A direct
 `SafeState` check also handles first renders delayed until after setup's scheduled
 work; idle checks do not schedule recurring work. Raw script-local expression
 references fall back unchanged with a warning; explicit `<SNR>` references remain
-supported. Later provider replacements are never adopted. The adapter remembers
-editing focus per tab and wraps native tabline text using the sidebar's displayed
-edge geometry. The sidebar owns buffer rendering and row, cursor and highlight
-mapping. Heading reconciliation is
+supported. Later provider replacements are never adopted. The tabline uses
+the editor's remembered focus and wraps native tabline text using the sidebar's
+displayed edge geometry. The sidebar owns buffer rendering and row, cursor and
+highlight mapping. Heading reconciliation is
 scheduled outside tabline evaluation. Once confirmed, heading ownership does not
 depend on cached render geometry, so reattaching the sidebar does not briefly
 restore the in-buffer heading. Neither adapter changes editor visibility

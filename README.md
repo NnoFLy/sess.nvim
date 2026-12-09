@@ -73,9 +73,8 @@ require("sess").setup({
         enabled = true,
         start_open = false,
         position = "left", -- left | right
-        width = 32,
-        min_width = 24,
-        max_width = 48,
+        width = 32, -- initial width in columns
+        show_all_tabs = true,
         active_expand = "all", -- all | current | none
         toggle_key = false,
         refresh_interval = 1000, -- positive integer milliseconds
@@ -119,16 +118,29 @@ repair or deletion. See `:help sess-resume` for ordering and failure details.
 
 `:Sess sidebar` toggles the optional native sidebar. It shows active sessions
 and agents, refreshes while open, and preserves selection across tab changes.
-On a clean exit, Sess.nvim remembers changes to sidebar visibility for the next
-Neovim launch using the same store. `sidebar.start_open = true` always opens it
+Resize the sidebar by dragging its split separator or running
+`:vertical resize <columns>` from the sidebar. On a clean exit, Sess.nvim saves
+visibility and the chosen width for the next Neovim launch using the same store.
+`sidebar.width` sets the initial width. Legacy `min_width` and `max_width`
+settings are ignored. `sidebar.start_open = true` always opens it
 at startup. With `false` (the default), it restores saved visibility and keeps
 focus in the editing window.
 The attached session uses `●` and the previous session uses `◆`, as in the
 Telescope active picker. The cursor moves to the attached session on first open
 and after a session switch. Refresh preserves the cursor and manual expansion
 choices. Sidebar sessions start expanded by default, including newly listed
-sessions. The active picker starts collapsed.
-Expanded sessions without agents show only their session header.
+sessions. With `active_expand = "current"`, expansion follows the current
+session unless you have toggled it manually. The active picker starts collapsed.
+Expanded sessions show their tabs in order by default. The sidebar highlights
+the current tab and shows the layout captured when you left each other active
+session. If a tab's editing window shows an agent, its tab row displays the
+agent's status and uses the agent's name unless the tab has a custom name. Other
+tabs use a custom name or the editing window's filename. Press `rr` on a tab in
+the current session to name it, or submit an empty name to restore its default
+label. Custom names appear in the built-in native tabline and are saved for
+tabs included in the editor snapshot. A tab containing only persistent
+terminal or history views keeps its name during in-process session switches.
+Set `sidebar.show_all_tabs = false` to show only agents under expanded sessions.
 The cursor can move freely onto the title, separators, and footer without
 refresh snapping it back to a session or agent.
 The footer shows `sort: <state>`, a blank line, then `? - Help`.
@@ -136,11 +148,11 @@ All mappings are fixed, buffer-local normal-mode keys:
 
 | Keys | Action |
 | --- | --- |
-| `<CR>` | Load session, then focus the selected agent (or remembered agent on a header). |
+| `<CR>` | Open the selected tab, switching sessions if needed, or load a session and focus its selected or remembered agent. |
 | `<Tab>` / `<S-Tab>` | Toggle parent expansion / collapse all if any expanded, else expand all. |
 | `<C-j>` / `<C-k>` | Next / previous session header. |
 | `r` / `<C-r>` | Refresh. |
-| `rr` / `uu` / `dd` | Rename / safely unload / confirm deletion. |
+| `rr` / `uu` / `dd` | Rename the selected session or a tab in the current session / safely unload the session / confirm session deletion. |
 | `<C-b>` / `um` | Assign / clear mark. |
 | `p` / `<C-y>` | Toggle pin / copy full cwd to the `+` register. |
 | `<C-o>` | Focus selected agent without switching (current session only). |
@@ -150,8 +162,8 @@ All mappings are fixed, buffer-local normal-mode keys:
 Help lists available actions first, followed by dimmed unavailable actions grouped
 under a `▸` heading for each shared reason.
 
-Row actions require the cursor on a real session/agent row; session operations
-on agents target their parent. Title, separator and footer lines
+Row actions require the cursor on a session, tab, or agent row. Session
+operations on child rows target their parent. Title, separator and footer lines
 never act on a remembered selection. Sort, expansion, and the cursor view are
 remembered when the sidebar is reopened in the same Neovim instance. Headers
 show pins and existing marks. A click selects and a double-click accepts when
@@ -187,8 +199,9 @@ with multiple tabs, and `2` always shows it.
 When the native tabline is visible, `ACTIVE SESSIONS` moves above the sidebar,
 matching its displayed width and edge. It stays there across tab switches and
 resizing without flashing inside the sidebar. Tabs retain native click targets
-and selected-tab highlights. Sess's labels safely display filenames from each
-tab's focused editing window, remembering it while Sess transient UI is focused.
+and selected-tab highlights. Sess's labels use custom names or filenames
+from each tab's focused editing window, remembering it while Sess transient
+UI is focused.
 Closing the sidebar leaves the tab list in place. Hidden, replaced, or externally
 drawn tablines keep the in-buffer heading instead. No tabline plugin is required;
 third-party provider configuration is unchanged.

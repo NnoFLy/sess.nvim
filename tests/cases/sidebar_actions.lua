@@ -168,11 +168,11 @@ fixture.equal(prompt_count, #prompts)
 -- Tab on an agent toggles the parent; mixed expansion collapses all.
 cursor(4)
 key("<Tab>")
-fixture.equal(8, vim.api.nvim_buf_line_count(buf))
+fixture.equal(9, vim.api.nvim_buf_line_count(buf)) -- the current session still shows its tab
 key("<S-Tab>")
 fixture.equal(8, vim.api.nvim_buf_line_count(buf)) -- both collapsed
 key("<S-Tab>")
-fixture.equal(9, vim.api.nvim_buf_line_count(buf)) -- both expanded; no empty child
+fixture.equal(10, vim.api.nvim_buf_line_count(buf)) -- both expanded
 local before = refreshes
 cursor(1)
 key("r")

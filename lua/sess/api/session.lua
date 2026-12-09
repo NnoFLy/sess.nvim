@@ -67,6 +67,12 @@ end
 
 M.create = invoke(create.run, true, option_builder(2, { name = true, id = true }), 3)
 M.load = invoke(load.run, true, option_builder(2), 3)
+M._load_tab = invoke(function(destination, tab_id, context)
+    if type(tab_id) ~= "number" then
+        return false, "selected tab is no longer available"
+    end
+    return load.run(destination, nil, context, tab_id)
+end, true, default_context, 3)
 M.last = invoke(load.last, true, option_builder(1), 2)
 M.save = function(...)
     if select("#", ...) > 0 then

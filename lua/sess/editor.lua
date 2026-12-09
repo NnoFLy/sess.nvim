@@ -1,7 +1,10 @@
 local M = {}
 
+local tab_name = require("sess.tab_name")
+
 local parking
 local buffer_protectors = {}
+local editing_windows = {}
 
 local function protect_buffers()
     for _, protect in ipairs(buffer_protectors) do
@@ -184,6 +187,73 @@ local function is_session_excluded_window(win, buf)
         or M.is_transient_window(win)
 end
 
+local function is_editing_window(win, tab)
+    if
+        not win
+        or not vim.api.nvim_win_is_valid(win)
+        or vim.api.nvim_win_get_tabpage(win) ~= tab
+    then
+        return false
+    end
+    local config = vim.api.nvim_win_get_config(win)
+    return config.relative == ""
+        and not config.external
+        and not is_session_excluded_window(win, vim.api.nvim_win_get_buf(win))
+end
+
+local function remember_editing_window(tab, win)
+    editing_windows[tab] = { win = win, buf = vim.api.nvim_win_get_buf(win) }
+end
+
+function M.editing_window(tab)
+    tab = tab or vim.api.nvim_get_current_tabpage()
+    if type(tab) ~= "number" or not vim.api.nvim_tabpage_is_valid(tab) then
+        return nil
+    end
+    if tab == 0 then
+        tab = vim.api.nvim_get_current_tabpage()
+    end
+    local win = vim.api.nvim_tabpage_get_win(tab)
+    if is_editing_window(win, tab) then
+        remember_editing_window(tab, win)
+        return win
+    end
+    local previous = editing_windows[tab]
+    if
+        previous
+        and is_editing_window(previous.win, tab)
+        and vim.api.nvim_win_get_buf(previous.win) == previous.buf
+    then
+        return previous.win
+    end
+    for _, candidate in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+        if is_editing_window(candidate, tab) then
+            return candidate
+        end
+    end
+end
+
+local editing_group = vim.api.nvim_create_augroup("sess-editor-windows", { clear = true })
+vim.api.nvim_create_autocmd({ "WinLeave", "BufEnter" }, {
+    group = editing_group,
+    callback = function()
+        local tab, win = vim.api.nvim_get_current_tabpage(), vim.api.nvim_get_current_win()
+        if is_editing_window(win, tab) then
+            remember_editing_window(tab, win)
+        end
+    end,
+})
+vim.api.nvim_create_autocmd("TabClosed", {
+    group = editing_group,
+    callback = function()
+        for tab in pairs(editing_windows) do
+            if not vim.api.nvim_tabpage_is_valid(tab) then
+                editing_windows[tab] = nil
+            end
+        end
+    end,
+})
+
 local function prune_layout(node)
     if type(node) ~= "table" then
         return nil
@@ -240,6 +310,7 @@ function M.capture()
             windows = {},
             floats = {},
             current = vim.api.nvim_tabpage_get_win(tab),
+            name = tab_name.get(tab),
         }
 
         entry.cwd = vim.fn.haslocaldir(-1, index) == 2 and vim.fn.getcwd(-1, index) or nil
@@ -266,13 +337,7 @@ function M.capture()
                     table.insert(entry.floats, { id = win, config = config, saved = saved })
                 end
             elseif entry.current == win then
-                for _, candidate in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-                    local candidate_buf = vim.api.nvim_win_get_buf(candidate)
-                    if not is_session_excluded_window(candidate, candidate_buf) then
-                        entry.current = candidate
-                        break
-                    end
-                end
+                entry.current = M.editing_window(tab)
             end
         end
 
@@ -283,6 +348,17 @@ function M.capture()
     end
 
     return view
+end
+
+function M.view_tab_editing_window(tab)
+    if tab.windows[tab.current] then
+        return tab.current
+    end
+    local layout = tab.layout
+    while layout[1] ~= "leaf" do
+        layout = layout[2][1]
+    end
+    return layout[2]
 end
 
 -- Creation is intentionally stricter than restoration: never turn meaningful
@@ -546,6 +622,7 @@ local function empty_impl(cwd, options)
         pcall(vim.api.nvim_buf_delete, empty, { force = true })
         error(tostring(change_err))
     end
+    tab_name.set(0)
     vim.v.this_session = ""
 end
 
@@ -647,6 +724,7 @@ local function restore_impl(view, rollback)
         if tab.cwd then
             command("tcd", tab.cwd)
         end
+        tab_name.set(0, tab.name)
 
         local mapping = {}
         local laid_out, layout_err =
@@ -1059,6 +1137,52 @@ local function write_filtered_snapshot(write)
     return ok, not ok and err or nil
 end
 
+local function write_tab_names(destination)
+    local tabs = vim.opt.sessionoptions:get()
+    local tabpages = vim.tbl_contains(tabs, "tabpages") and vim.api.nvim_list_tabpages()
+        or { vim.api.nvim_get_current_tabpage() }
+    local lines = {}
+    for number, tab in ipairs(tabpages) do
+        local name = tab_name.get(tab)
+        if name then
+            -- The tab number and variable are fixed metadata. Serialize user
+            -- text as a single-quoted Vimscript value before appending it.
+            lines[#lines + 1] = ("call settabvar(%d, '%s', %s)"):format(
+                number,
+                tab_name.variable,
+                vim.fn.string(name)
+            )
+        end
+    end
+    if #lines == 0 then
+        return true
+    end
+
+    -- Restore names before the optional companion script and SessionLoadPost
+    -- can observe or reorder the tabs. The destination is still temporary.
+    local ok, result = pcall(function()
+        local snapshot = vim.fn.readfile(destination)
+        local index
+        for i, line in ipairs(snapshot) do
+            if line:match("^let s:sx = ") or line == "doautoall SessionLoadPost" then
+                index = i
+                break
+            end
+        end
+        if not index then
+            error("Neovim session footer is missing")
+        end
+        for i = #lines, 1, -1 do
+            table.insert(snapshot, index, lines[i])
+        end
+        return vim.fn.writefile(snapshot, destination)
+    end)
+    if not ok or result ~= 0 then
+        return false, "failed to write tab names to session snapshot: " .. tostring(result)
+    end
+    return true
+end
+
 -- Write a snapshot to the caller-provided temporary path. Storage owns the
 -- replacement policy and supplies this path. When a descriptor is supplied,
 -- pass the descriptor itself to :mksession so Vim cannot redirect the write
@@ -1089,7 +1213,7 @@ function M.write_snapshot(snapshot_path, legacy_item, fd)
             if not ok then
                 return false, tostring(err)
             end
-            return true
+            return write_tab_names(destination)
         end)
     end)
 end

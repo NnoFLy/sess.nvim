@@ -315,6 +315,10 @@ local function active_session_row(session, view, options, widths)
         agents = agents,
     })
     local group_ordinal = search.ordinal(fields)
+    local summary
+    if options.show_agent_summary ~= false then
+        summary = agent_summary(agents, loaded, stale, options.symbols.separator)
+    end
     local parts = session_parts(session, {
         expandable = true,
         expanded = options.expanded,
@@ -329,9 +333,7 @@ local function active_session_row(session, view, options, widths)
         name_highlight = current and (options.highlights.current or options.highlights.name)
             or options.highlights.active,
         status_highlight = stale and options.highlights.stale or nil,
-        agent_status = options.show_agent_summary == false and nil
-            or agent_summary(agents, loaded, stale, options.symbols.separator),
-        show_agent_summary = options.show_agent_summary,
+        agent_status = summary,
         show_metadata = options.show_metadata,
         available_width = options.available_width,
         symbols = options.symbols,
@@ -443,16 +445,59 @@ local function active_agent_row(
     return row
 end
 
---- Build active session headers and conditional agent children.
+local function active_tab_row(tab, agent, parent, options, last)
+    local branch = last and options.symbols.tree.last_branch or options.symbols.tree.branch
+    local name = tab.name or (agent and agent.name) or tab.filename
+    local highlight = tab.selected and options.highlights.focused or options.highlights.name
+    local parts = {
+        {
+            text = branch .. " " .. (tab.selected and options.symbols.focus or " ") .. " ",
+            highlight = highlight,
+        },
+        {
+            text = ("%d: %s"):format(tab.number, name),
+            highlight = highlight,
+            shrink_priority = 1,
+            min_width = 1,
+        },
+    }
+    if agent then
+        local state = status(agent.status)
+        parts[#parts + 1] = {
+            text = "  " .. options.symbols.status[state] .. " " .. state,
+            highlight = options.highlights[state] or options.highlights.agent,
+        }
+        if agent.info and agent.info ~= "" then
+            parts[#parts + 1] = {
+                text = "  " .. text(agent.info),
+                highlight = options.highlights.agent,
+                omit_priority = 1,
+            }
+        end
+    end
+    local row = row_base("tab", tab, {
+        key = M.key(
+            "tab",
+            parent.session_id .. "\0" .. (tab.handle or tab.view_tab_id or tab.number)
+        ),
+        parent_key = parent.key,
+        depth = 1,
+        actions = { focus = true },
+    })
+    row.session_id = parent.session_id
+    row.agent_id = agent and agent.id
+    row.display_parts = display.fit_parts(parts, options.available_width)
+    row.display = parts_text(row.display_parts)
+    return row
+end
+
+--- Build active session headers and conditional tab and agent children.
 ---@param view table
 ---@param options table?
 ---@return table[], table
 function M.build_active(view, options)
     view = type(view) == "table" and view or {}
     options = display_options(options)
-    if options.mode == "compact" then
-        options.show_agent_summary = false
-    end
     local sessions = type(view.sessions) == "table" and view.sessions or {}
     local agents_by_id = type(view.agents_by_id) == "table" and view.agents_by_id or {}
     local marks = type(view.marks_by_id) == "table" and view.marks_by_id or {}
@@ -500,21 +545,53 @@ function M.build_active(view, options)
                 show_metadata = options.show_metadata,
                 show_pinned = options.show_pinned,
                 show_previous = options.show_previous,
+                show_agent_summary = options.show_agent_summary,
             }, widths)
         rows[#rows + 1] = header
         if is_expanded then
-            local valid_agents = {}
-            for _, agent in ipairs(agents) do
-                if type(agent) == "table" then
-                    valid_agents[#valid_agents + 1] = agent
+            local tabs = options.tabs_by_id and options.tabs_by_id[session.id] or {}
+            local tab_by_buffer, tab_by_window = {}, {}
+            for index, tab in ipairs(tabs) do
+                if tab.bufnr and not tab_by_buffer[tab.bufnr] then
+                    tab_by_buffer[tab.bufnr] = index
+                end
+                if tab.winid then
+                    tab_by_window[tab.winid] = index
                 end
             end
-            for index, agent in ipairs(valid_agents) do
+            local tab_agents, standalone_agents = {}, {}
+            for _, agent in ipairs(agents) do
+                if type(agent) == "table" then
+                    local target = agent.target
+                    local index
+                    if type(target) == "table" then
+                        index = tab_by_window[target.winid]
+                        if not index or tabs[index].bufnr ~= target.bufnr then
+                            index = tab_by_buffer[target.bufnr]
+                        end
+                    end
+                    if index and not tab_agents[index] then
+                        tab_agents[index] = agent
+                    else
+                        standalone_agents[#standalone_agents + 1] = agent
+                    end
+                end
+            end
+            for index, tab in ipairs(tabs) do
+                rows[#rows + 1] = active_tab_row(
+                    tab,
+                    tab_agents[index],
+                    header,
+                    options,
+                    index == #tabs and #standalone_agents == 0
+                )
+            end
+            for index, agent in ipairs(standalone_agents) do
                 rows[#rows + 1] = active_agent_row(
                     session,
                     agent,
                     index,
-                    #valid_agents,
+                    #standalone_agents,
                     header,
                     view,
                     options,

@@ -20,7 +20,7 @@ local function reconcile(item, diagnostics)
     return diagnostics
 end
 
-function M.run(destination, options, context)
+function M.run(destination, options, context, tab_id)
     local callbacks = context.hooks
 
     local item, err, lookup_diagnostics
@@ -39,7 +39,29 @@ function M.run(destination, options, context)
     -- snapshot merely to make an idempotent load succeed.
     local current = state.get_current_session()
     if current and current.id == item.id then
+        if tab_id then
+            return false, "selected tab is no longer available"
+        end
         return true, nil, current, reconcile(current, lookup_diagnostics or {})
+    end
+
+    local selected_view
+    if tab_id then
+        selected_view = state.get_view(item.id)
+        local selected
+        for _, tab in ipairs(selected_view and selected_view.tabs or {}) do
+            if tab.id == tab_id then
+                selected = tab
+                break
+            end
+        end
+        if not selected then
+            return false, "selected tab is no longer available"
+        end
+        -- Pick the tab as part of restoring the layout. Reconnecting a terminal
+        -- or running a post-load hook can change the order of the new tabs.
+        selected_view.current = selected.id
+        selected.current = editor.view_tab_editing_window(selected)
     end
 
     local valid, validation_err = M.validate(item)
@@ -80,7 +102,7 @@ function M.run(destination, options, context)
     end
 
     local changed, change_err, restore_diagnostics = rollback.change(function()
-        local view = state.get_view(item.id)
+        local view = selected_view or state.get_view(item.id)
         if editor.load ~= editor._legacy_load then
             return editor.load(item, view)
         end

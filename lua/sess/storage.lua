@@ -1348,8 +1348,12 @@ function M.write_resume(record)
     return write_root_record("resume.json", record)
 end
 
----@return boolean?, string?
-function M.read_sidebar_open()
+local function valid_sidebar_width(width)
+    return width == nil or (type(width) == "number" and width > 0 and width % 1 == 0)
+end
+
+---@return { version: integer, open: boolean, width: integer? }?, string?
+function M.read_sidebar_state()
     assert_initialized()
     local trusted, trust_err = trusted_dir(root_path, "storage directory")
     if not trusted then
@@ -1370,26 +1374,35 @@ function M.read_sidebar_open()
     if not record then
         return nil, "failed to read sidebar state: " .. tostring(read_err)
     end
-    if record.version ~= 1 or type(record.open) ~= "boolean" then
+    if
+        record.version ~= 1
+        or type(record.open) ~= "boolean"
+        or not valid_sidebar_width(record.width)
+    then
         return nil, "invalid sidebar state in " .. path
     end
-    return record.open
+    return record
 end
 
----@param open boolean
+---@param changes { open: boolean?, width: integer? }
 ---@return boolean, string?
-function M.write_sidebar_open(open)
-    if type(open) ~= "boolean" then
-        return false, "sidebar state must be a boolean"
+function M.write_sidebar_state(changes)
+    if changes.open ~= nil and type(changes.open) ~= "boolean" then
+        return false, "sidebar visibility must be a boolean"
     end
-    local saved, err = M.read_sidebar_open()
+    if not valid_sidebar_width(changes.width) then
+        return false, "sidebar width must be a positive integer"
+    end
+    local saved, err = M.read_sidebar_state()
     if err then
         return false, err
     end
-    if saved == open then
+    saved = saved or { version = 1, open = false }
+    local updated = vim.tbl_extend("force", saved, changes)
+    if vim.deep_equal(saved, updated) then
         return true
     end
-    return write_root_record("sidebar.json", { version = 1, open = open })
+    return write_root_record("sidebar.json", updated)
 end
 
 -- Marks are a separate registry: reassignment never rewrites session records.

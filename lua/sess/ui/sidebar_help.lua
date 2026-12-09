@@ -9,7 +9,7 @@ local actions = {
     { "<S-Tab>", "Collapse all if any expanded; otherwise expand all" },
     { "<C-j> / <C-k>", "Next / previous session header" },
     { "r / <C-r>", "Refresh" },
-    { "rr", "Rename session", "row" },
+    { "rr", "Rename session", "rename" },
     { "uu", "Safely unload session (Save/Discard/Cancel; Stop/Cancel)", "row" },
     { "dd", "Delete stored session (confirmation)", "row" },
     { "<C-b>", "Assign mark (a-z, 0-9)", "row" },
@@ -69,7 +69,8 @@ function M.show(context)
     local origin_tab = vim.api.nvim_get_current_tabpage()
     local lines = {
         "SESS SIDEBAR ACTIONS",
-        "Session actions on agent rows target their parent session.",
+        context.show_all_tabs and "Session actions on tab or agent rows target their parent."
+            or "Session actions on agent rows target their parent session.",
         "j/k, <C-f>/<C-b> scroll help; q/<Esc> dismiss.",
         "",
     }
@@ -88,9 +89,16 @@ function M.show(context)
         group.actions[#group.actions + 1] = action
     end
     for _, action in ipairs(actions) do
+        if context.show_all_tabs and action[1] == "<CR>" then
+            action = { "<CR>", "Open tab or load session and focus agent", "row" }
+        elseif context.show_all_tabs and action[1] == "rr" then
+            action = { "rr", "Rename selected tab or session", "rename" }
+        end
         local reason
         if action[3] == "row" then
             reason = context.row_reason
+        elseif action[3] == "rename" then
+            reason = context.row_reason or context.rename_reason
         elseif action[3] == "focus" then
             reason = context.focus_reason
         elseif action[3] == "clear" then

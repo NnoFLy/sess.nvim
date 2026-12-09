@@ -56,8 +56,7 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
             start_open = false,
             position = "left", -- left | right
             width = 32,
-            min_width = 24,
-            max_width = 48,
+            show_all_tabs = true,
             active_expand = "all", -- all | current | none
             toggle_key = false,
             refresh_interval = 1000,
@@ -307,33 +306,47 @@ COMMANDS                                                     *sess-commands*
     matching the Telescope active picker. The cursor moves to the attached
     session on first open and after a switch. Refresh preserves the cursor
     position, including on the title, separators, or footer.
-    Session actions require the cursor on a real session or agent row, never
-    a remembered selection on title/separator/footer lines. Agent
-    rows target their parent for session operations. Confirmations identify
+    Session actions require the cursor on a session, tab, or agent row.
+    Child rows target their parent for session operations. Confirmations identify
     the target. View-wide actions work anywhere.
 
     sidebar.enabled enables the command and visibility restore. With
     sidebar.start_open = false (default), startup restores saved visibility
     and starts closed when there is no saved setting. Set it to true to always
-    open at startup. On exit, visibility changes are recorded in sidebar.json
-    under store_path, independently of auto_save and smart_auto_load. Invalid
-    records are reported and skipped. A disabled sidebar leaves the record intact.
-    position is left or right; width is clamped to min_width, max_width, and
-    available editor space. active_expand is all (default), current, or none.
-    The selected expansion policy also applies to sessions added while open;
-    refresh preserves manual expansion choices.
-    Expanded sessions without agents show only their session header.
+    open at startup. On clean exit, changes to visibility and width are recorded
+    in sidebar.json under store_path, independently of auto_save and
+    smart_auto_load. Invalid records are reported and skipped. A disabled
+    sidebar leaves the record intact.
+    position is left or right. width is the initial width in columns and is
+    subject to Neovim's layout constraints. Drag the split separator or run
+    :vertical resize <columns> from the sidebar to resize it. Legacy min_width
+    and max_width are ignored. active_expand is all (default), current, or
+    none. In current mode, default expansion follows the attached session.
+    Refresh preserves manual expansion choices.
+    show_all_tabs (default true) lists tabs in order under each expanded
+    session. The current tab is highlighted. Other active sessions show the
+    layout captured when you switched away. Tab labels use a custom name or
+    the editing window's filename. A tab displaying an agent includes that
+    agent's status and uses the agent's name as its default label. Set
+    show_all_tabs to false to list only agents under expanded sessions.
+    Use rr on a tab in the current session to set its name. Custom names
+    follow the layout on session switches and are saved for tabs included in
+    the editor snapshot. Tabs containing only Sess-managed terminal or history
+    views keep their names during in-process session switches. Sess's built-in
+    native tabline also uses custom names.
     toggle_key is false or an unclaimed normal-mode key, and refresh_interval
     is a positive integer in milliseconds.
 
     Fixed buffer-local normal-mode mappings (no keymap configuration):
-      <CR>            Load session, then focus selected agent; on a header,
-                      focus its remembered agent if present.
-      <Tab>           Toggle parent expansion (session or agent row).
+      <CR>            Open the selected tab, switching sessions if needed.
+                      On a session or agent row, load the session and focus
+                      the selected or remembered agent if present.
+      <Tab>           Toggle session expansion from a header or child row.
       <S-Tab>         Collapse all if ANY expanded; otherwise expand all.
       <C-j>/<C-k>     Next/previous session header, wrapping.
       r / <C-r>       Refresh (r waits briefly because it also prefixes rr).
-      rr              Rename selected session/parent; blank input cancels.
+      rr              Rename selected session or tab in the current session.
+                      Blank input clears a tab name or cancels a session rename.
       uu              Safely unload selected session/parent using shared
                       Save/Discard/Cancel and Stop/Cancel confirmations.
       dd              Confirm deletion of selected session/parent; default No.
@@ -390,8 +403,8 @@ NATIVE TABLINE                                               *sess-tabline*
         0   Tabline hidden; sidebar keeps its in-buffer heading.
         1   Tabline visible only with multiple tabs; one tab keeps that heading.
         2   Tabline always visible.
-    Sess's own UI shows each tab's number and safe filename label, uses native
-    tab-number click targets, and highlights the selected tab.
+    Sess's own UI shows each tab's number and escaped custom name or filename.
+    It uses native tab-number click targets and highlights the selected tab.
     This UI replaces Neovim's internal default, not an existing custom provider.
     Closing the sidebar leaves the supplied tab list in place.
 
@@ -432,8 +445,8 @@ NATIVE TABLINE                                               *sess-tabline*
 
     label(tabpage?) -> string
         Accepts a Neovim tabpage handle, NOT a tab number; defaults to current.
-        Returns its focused non-floating, non-transient editing window's buffer
-        basename. While sidebar/help/other transient UI is focused, uses the
+        Returns its custom name or the basename from its focused non-floating,
+        non-transient editing window. While transient UI is focused, uses the
         last-focused editing window/buffer pair if still valid in that tab;
         otherwise another valid editing window, then [No Name]. Invalid tab
         handles and unnamed buffers also yield [No Name]. Closed tabs are

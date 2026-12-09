@@ -18,7 +18,7 @@ function M.setup(opts)
 
     local restore_sidebar
     if opts.sidebar and opts.sidebar.enabled then
-        restore_sidebar = require("sess.ui.sidebar").setup_visibility(group)
+        restore_sidebar = require("sess.ui.sidebar").setup_preferences(group)
     end
     require("sess.startup").setup(group, opts.smart_auto_load, function(mode)
         report(require("sess.api.resume").startup(mode))

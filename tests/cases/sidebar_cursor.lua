@@ -39,11 +39,11 @@ assert(sidebar.refresh())
 fixture.equal({ 3, 0 }, vim.api.nvim_win_get_cursor(win))
 lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 assert(lines[3]:find("●", 1, true))
-assert(lines[4]:find("◆", 1, true))
+assert(lines[5]:find("◆", 1, true))
 
-vim.api.nvim_win_set_cursor(win, { 4, 3 })
+vim.api.nvim_win_set_cursor(win, { 5, 3 })
 assert(sidebar.refresh())
-fixture.equal({ 4, 3 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal({ 5, 3 }, vim.api.nvim_win_get_cursor(win))
 
 -- Refresh must not pull the cursor back into the session rows when the user
 -- moves onto the title, separators, or footer.
@@ -73,7 +73,7 @@ end
 vim.fn.maparg("<C-j>", "n", false, true).callback()
 fixture.equal({ 3, 0 }, vim.api.nvim_win_get_cursor(win))
 vim.fn.maparg("<C-k>", "n", false, true).callback()
-fixture.equal({ 4, 0 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal({ 5, 0 }, vim.api.nvim_win_get_cursor(win))
 
 -- Retain the view on reopen until a different session is attached.
 local footer = { #lines, 4 }

@@ -4,6 +4,7 @@ local default_sidebar = opts.get().sidebar
 assert(default_sidebar.enabled == true)
 assert(default_sidebar.position == "left")
 assert(default_sidebar.active_expand == "all")
+assert(default_sidebar.show_all_tabs == true)
 
 local store = fixture.root .. "/sidebar"
 local ok, err = require("sess").setup({
@@ -116,10 +117,12 @@ local replacement_buf = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_win_set_buf(tab_sidebar_win, replacement_buf)
 assert(sidebar.refresh())
 assert(vim.api.nvim_win_get_buf(tab_sidebar_win) == sidebar_buf)
--- Footer lines remain within the runtime-enforced width.
-vim.api.nvim_win_set_width(tab_sidebar_win, 10)
+-- Native split resizing survives refresh and later attachments.
+vim.api.nvim_win_call(tab_sidebar_win, function()
+    vim.cmd("vertical resize 10")
+end)
 assert(sidebar.refresh())
-assert(vim.api.nvim_win_get_width(tab_sidebar_win) >= 20)
+fixture.equal(10, vim.api.nvim_win_get_width(tab_sidebar_win))
 vim.wait(100)
 local sidebar_width = vim.api.nvim_win_get_width(tab_sidebar_win)
 local sidebar_lines = vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false)
@@ -129,8 +132,10 @@ for index = #sidebar_lines - 2, #sidebar_lines do
         "sidebar footer exceeds narrow width: " .. sidebar_lines[index]
     )
 end
+vim.api.nvim_win_set_width(tab_sidebar_win, 55)
 vim.cmd("tabclose")
 assert(sidebar.is_open())
+fixture.equal(55, vim.api.nvim_win_get_width(vim.fn.bufwinid("Sess Sidebar")))
 
 local original_tab = vim.api.nvim_get_current_tabpage()
 local original_content = vim.api.nvim_get_current_win()
@@ -142,6 +147,7 @@ vim.cmd("split")
 vim.cmd("close")
 vim.wait(20)
 assert(vim.api.nvim_tabpage_is_valid(closing_tab))
+vim.api.nvim_win_set_width(vim.fn.bufwinid("Sess Sidebar"), 44)
 vim.cmd("quit")
 assert(
     vim.wait(1000, function()
@@ -152,6 +158,7 @@ assert(
 assert(sidebar.is_open())
 fixture.equal(original_tab, vim.api.nvim_get_current_tabpage())
 fixture.equal(original_content, vim.api.nvim_get_current_win())
+fixture.equal(44, vim.api.nvim_win_get_width(vim.fn.bufwinid("Sess Sidebar")))
 
 vim.cmd.tabedit(file)
 local overlay_tab = vim.api.nvim_get_current_tabpage()
@@ -176,6 +183,7 @@ assert(vim.api.nvim_buf_is_loaded(overlay_buf))
 fixture.equal({ "overlay" }, vim.api.nvim_buf_get_lines(overlay_buf, 0, -1, false))
 assert(sidebar.is_open())
 fixture.equal(original_content, vim.api.nvim_get_current_win())
+fixture.equal(44, vim.api.nvim_win_get_width(vim.fn.bufwinid("Sess Sidebar")))
 
 vim.api.nvim_win_close(original_content, false)
 assert(
@@ -187,6 +195,7 @@ assert(
 assert(sidebar.is_open())
 local new_content = vim.api.nvim_get_current_buf()
 assert(new_content ~= sidebar_buf and vim.api.nvim_buf_get_name(new_content) == "")
+fixture.equal(44, vim.api.nvim_win_get_width(vim.fn.bufwinid("Sess Sidebar")))
 
 assert(sidebar.close())
 assert(not sidebar.is_open())
@@ -232,9 +241,8 @@ assert(not command_ok)
 sidebar.configure({ enabled = true })
 
 vim.cmd("vertical 10split")
-local narrow_ok = sidebar.open()
-assert(not narrow_ok)
-assert(not sidebar.is_open())
+assert(sidebar.open())
+assert(sidebar.close())
 vim.cmd("close")
 
 -- Wiping the sidebar buffer must close its owned window without leaving an

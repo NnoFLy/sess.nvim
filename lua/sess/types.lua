@@ -132,8 +132,7 @@
 ---@field start_open boolean
 ---@field position "left" | "right"
 ---@field width integer
----@field min_width integer
----@field max_width integer
+---@field show_all_tabs boolean
 ---@field active_expand "all" | "current" | "none"
 ---@field toggle_key string | false
 ---@field refresh_interval integer Milliseconds.

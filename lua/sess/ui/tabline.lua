@@ -1,30 +1,13 @@
 local editor = require("sess.editor")
 local display = require("sess.ui.display")
+local tab_name = require("sess.tab_name")
 
 local M = {}
 local expression
-local remembered = {}
 local rendered_geometry
 local renderer_confirmed = false
 local sync_pending = false
 local reconcile_provider
-
-local function editing_window(win, tab)
-    return type(win) == "number"
-        and win > 0
-        and vim.api.nvim_win_is_valid(win)
-        and vim.api.nvim_win_get_tabpage(win) == tab
-        and vim.api.nvim_win_get_config(win).relative == ""
-        and not editor.is_transient_window(win)
-end
-
-local function remember()
-    local tab = vim.api.nvim_get_current_tabpage()
-    local win = vim.api.nvim_get_current_win()
-    if editing_window(win, tab) then
-        remembered[tab] = { win = win, buf = vim.api.nvim_win_get_buf(win) }
-    end
-end
 
 local function sync_sidebar()
     if sync_pending then
@@ -68,42 +51,26 @@ function M.setup(value)
     expression = value or nil
     rendered_geometry = nil
     renderer_confirmed = false
-    remember()
     sync_sidebar()
     vim.cmd.redrawtabline()
     return true
 end
 
+--- Return plain text for use in either a buffer or the native tabline.
+function M.tab_name(tab)
+    tab = tab or vim.api.nvim_get_current_tabpage()
+    local custom = tab_name.get(tab)
+    if custom then
+        return custom
+    end
+    local win = editor.editing_window(tab)
+    local buf = win and vim.api.nvim_win_get_buf(win)
+    return tab_name.for_buffer(buf)
+end
+
 --- Return an escaped filename label for a tabpage handle (current by default).
 function M.label(tab)
-    tab = tab or vim.api.nvim_get_current_tabpage()
-    if type(tab) ~= "number" or not vim.api.nvim_tabpage_is_valid(tab) then
-        return "[No Name]"
-    end
-    local win = vim.api.nvim_tabpage_get_win(tab)
-    if not editing_window(win, tab) then
-        local previous = remembered[tab]
-        win = previous and previous.win or nil
-        if not editing_window(win, tab) or vim.api.nvim_win_get_buf(win) ~= previous.buf then
-            win = nil
-            for _, candidate in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-                if editing_window(candidate, tab) then
-                    win = candidate
-                    break
-                end
-            end
-        end
-    end
-    if not win then
-        return "[No Name]"
-    end
-    local buf = vim.api.nvim_win_get_buf(win)
-    remembered[tab] = { win = win, buf = buf }
-    local name = vim.api.nvim_buf_get_name(buf)
-    name = name == "" and "[No Name]" or vim.fn.fnamemodify(name, ":t")
-    -- Labels are text, never statusline expressions. Normalize control bytes
-    -- before display-cell measurement by Neovim's tabline renderer.
-    return (name:gsub("[%c]", " "):gsub("%%", "%%%%"))
+    return (M.tab_name(tab):gsub("%%", "%%%%"))
 end
 
 --- Wrap trusted native tabline format text; preserve it verbatim on fallback.
@@ -292,22 +259,11 @@ function M.heading_visible()
 end
 
 local group = vim.api.nvim_create_augroup("sess-tabline", { clear = true })
-vim.api.nvim_create_autocmd({ "WinLeave", "BufEnter" }, {
-    group = group,
-    callback = remember,
-})
 vim.api.nvim_create_autocmd(
     { "TabEnter", "TabClosed", "WinClosed", "WinResized", "VimResized", "UIEnter", "UILeave" },
     {
         group = group,
-        callback = function()
-            for tab in pairs(remembered) do
-                if not vim.api.nvim_tabpage_is_valid(tab) then
-                    remembered[tab] = nil
-                end
-            end
-            sync_sidebar()
-        end,
+        callback = sync_sidebar,
     }
 )
 vim.api.nvim_create_autocmd("OptionSet", {
