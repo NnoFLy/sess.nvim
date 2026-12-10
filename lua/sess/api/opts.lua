@@ -14,10 +14,13 @@ local defaults = {
     store_path = vim.fn.stdpath("data") .. "/sess.nvim",
     hooks = {},
     integrations = { tmux = {} },
-    keymap = {
-        prefix = "<C-q>",
-        set_mark = "<C-q>",
-        edit_marks = "<C-e>",
+    marks = {
+        enabled = true,
+        keymaps = {
+            prefix = "<C-q>",
+            set_mark = "<C-q>",
+            edit_marks = "<C-e>",
+        },
     },
     mark_window = window.defaults(),
     terminal_icons = true,
@@ -30,14 +33,67 @@ local defaults = {
         width = 32,
         show_all_tabs = true,
         active_expand = "all",
+        cursor_follow = "tab",
         toggle_key = false,
         refresh_interval = 1000,
         mouse = true,
+        keymaps = {
+            accept = "<CR>",
+            toggle_expansion = "<Tab>",
+            toggle_all = "<S-Tab>",
+            next_session = "<C-j>",
+            prev_session = "<C-k>",
+            refresh = "r",
+            refresh_alt = "<C-r>",
+            rename = "rr",
+            unload = "uu",
+            delete = "dd",
+            set_mark = "<C-b>",
+            clear_mark = "um",
+            toggle_pin = "p",
+            copy_path = "yp",
+            focus_agent = "<C-o>",
+            help = "?",
+            close = "q",
+            close_alt = "<Esc>",
+            accept_mouse = "<2-LeftMouse>",
+        },
     },
 }
 
 local function keycode(value)
     return vim.api.nvim_replace_termcodes(value, true, false, true)
+end
+
+local function validate_sidebar_keymaps(sidebar)
+    local keymaps = sidebar.keymaps
+    if type(keymaps) ~= "table" then
+        return false, "sidebar.keymaps must be a table"
+    end
+    local seen = {}
+    for name, value in pairs(keymaps) do
+        if defaults.sidebar.keymaps[name] == nil then
+            return false, "unknown sidebar.keymaps option: " .. tostring(name)
+        end
+        if value ~= false then
+            local key = type(value) == "string" and vim.keycode(value)
+            if not key or key == "" or value:find("\0", 1, true) then
+                return false,
+                    "sidebar.keymaps." .. name .. " must be false or a non-empty key specification"
+            end
+            if name == "accept_mouse" and not vim.fn.keytrans(key):match("^<[%w%-]+Mouse>$") then
+                return false, "sidebar.keymaps.accept_mouse must be false or a mouse button press"
+            end
+            if name ~= "accept_mouse" or sidebar.mouse then
+                if seen[key] then
+                    return false,
+                        "sidebar.keymaps entries conflict: " .. seen[key] .. " and " .. name
+                end
+                seen[key] = name
+            end
+        end
+    end
+    return true
 end
 
 local function validate_sidebar(sidebar)
@@ -54,9 +110,11 @@ local function validate_sidebar(sidebar)
         min_width = true,
         max_width = true,
         active_expand = true,
+        cursor_follow = true,
         toggle_key = true,
         refresh_interval = true,
         mouse = true,
+        keymaps = true,
     }
     for name in pairs(sidebar) do
         if not known[name] then
@@ -78,6 +136,10 @@ local function validate_sidebar(sidebar)
     then
         return false, "sidebar.active_expand must be all, current or none"
     end
+    local cursor_follow = sidebar.cursor_follow
+    if cursor_follow ~= "tab" and cursor_follow ~= "session" and cursor_follow ~= "none" then
+        return false, "sidebar.cursor_follow must be tab, session or none"
+    end
     for _, name in ipairs({ "width", "refresh_interval" }) do
         local value = sidebar[name]
         if type(value) ~= "number" or value % 1 ~= 0 or value <= 0 then
@@ -90,7 +152,7 @@ local function validate_sidebar(sidebar)
             return false, "sidebar.toggle_key must be false or a non-empty key specification"
         end
     end
-    return true
+    return validate_sidebar_keymaps(sidebar)
 end
 
 M.validate_sidebar = validate_sidebar
@@ -165,35 +227,40 @@ local function validate_integrations(integrations)
     return true
 end
 
-local function validate_keymap(keymap)
-    if type(keymap) ~= "table" then
-        return false, "keymap must be a table"
+local function validate_marks(marks)
+    if type(marks) ~= "table" then
+        return false, "marks must be a table"
+    end
+    for name in pairs(marks) do
+        if defaults.marks[name] == nil then
+            return false, "unknown marks option: " .. tostring(name)
+        end
+    end
+    if type(marks.enabled) ~= "boolean" then
+        return false, "marks.enabled must be boolean"
+    end
+    if type(marks.keymaps) ~= "table" then
+        return false, "marks.keymaps must be a table"
     end
 
     local seen = {}
-    for name, value in pairs(keymap) do
-        if name ~= "prefix" and name ~= "set_mark" and name ~= "edit_marks" then
-            return false, "unknown keymap option: " .. tostring(name)
+    for name in pairs(marks.keymaps) do
+        if defaults.marks.keymaps[name] == nil then
+            return false, "unknown marks.keymaps option: " .. tostring(name)
         end
-        if type(value) ~= "string" or value == "" then
-            return false, "keymap." .. name .. " must be a non-empty key specification"
-        end
-
-        local normalized = keycode(value)
-        if normalized == "" then
-            return false, "keymap." .. name .. " must be a non-empty key specification"
+    end
+    for _, name in ipairs({ "prefix", "set_mark", "edit_marks" }) do
+        local value = marks.keymaps[name]
+        local normalized = type(value) == "string" and keycode(value)
+        if not normalized or normalized == "" or value:find("\0", 1, true) then
+            return false, "marks.keymaps." .. name .. " must be a non-empty key specification"
         end
         if name ~= "prefix" then
             if seen[normalized] then
-                return false, "keymap entries conflict: " .. seen[normalized] .. " and " .. name
+                return false,
+                    "marks.keymaps entries conflict: " .. seen[normalized] .. " and " .. name
             end
             seen[normalized] = name
-        end
-    end
-
-    for _, name in ipairs({ "prefix", "set_mark", "edit_marks" }) do
-        if keymap[name] == nil then
-            return false, "keymap." .. name .. " must be a non-empty key specification"
         end
     end
 
@@ -227,17 +294,31 @@ function M.setup(user_opts)
         return false, "options must be a table"
     end
 
-    for name in pairs(user_opts or {}) do
-        if defaults[name] == nil then
+    user_opts = user_opts or {}
+    for name in pairs(user_opts) do
+        if defaults[name] == nil and name ~= "keymap" then
             return false, "unknown option: " .. tostring(name)
         end
     end
 
-    local ok, candidate =
-        pcall(vim.tbl_deep_extend, "force", vim.deepcopy(defaults), user_opts or {})
+    local legacy_keymap = user_opts.keymap
+    if legacy_keymap ~= nil and type(legacy_keymap) ~= "table" then
+        return false, "keymap must be a table"
+    end
+    -- The popup's legacy open key is the fallback for both keymap options.
+    local legacy_open = vim.tbl_get(user_opts, "mark_window", "keymap", "open")
+    local ok, candidate = pcall(
+        vim.tbl_deep_extend,
+        "force",
+        vim.deepcopy(defaults),
+        { marks = { keymaps = { edit_marks = legacy_open } } },
+        { marks = { keymaps = legacy_keymap } },
+        user_opts
+    )
     if not ok then
         return false, tostring(candidate)
     end
+    candidate.keymap = nil
 
     local valid_window, window_err = window.validate(candidate.mark_window)
     if not valid_window then
@@ -260,20 +341,9 @@ function M.setup(user_opts)
         return false, notifications_err
     end
 
-    if type(candidate.keymap) ~= "table" then
-        return false, "keymap must be a table"
-    end
-
-    -- Keep the old popup `open` option useful as the edit action unless the
-    -- new top-level keymap explicitly overrides it.
-    local user_keymap = user_opts and user_opts.keymap
-    if not user_keymap or user_keymap.edit_marks == nil then
-        candidate.keymap.edit_marks = candidate.mark_window.keymap.open
-    end
-
-    local valid_keymap, keymap_err = validate_keymap(candidate.keymap)
-    if not valid_keymap then
-        return false, keymap_err
+    local valid_marks, marks_err = validate_marks(candidate.marks)
+    if not valid_marks then
+        return false, marks_err
     end
 
     for _, name in ipairs({ "paths", "exclude_filetypes" }) do
@@ -327,9 +397,12 @@ function M.setup(user_opts)
         return false, storage_err
     end
 
-    local installed, install_err = require("sess.ui.marks").setup_keymap(candidate.keymap)
-    if not installed then
-        return false, install_err
+    if candidate.marks.enabled then
+        local installed, install_err =
+            require("sess.ui.marks").setup_keymap(candidate.marks.keymaps)
+        if not installed then
+            return false, install_err
+        end
     end
 
     configured = candidate

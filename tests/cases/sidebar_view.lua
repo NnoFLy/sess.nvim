@@ -97,7 +97,7 @@ for _, lhs in ipairs({
     "<C-b>",
     "um",
     "p",
-    "<C-y>",
+    "yp",
     "<C-o>",
     "?",
     "q",

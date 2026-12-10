@@ -658,7 +658,7 @@ end
 
 function M.goto_mark(value)
     if value == nil then
-        local keymap = api.opts.get().keymap
+        local keymap = api.opts.get().marks.keymaps
         local edit_key = keycode(keymap.edit_marks)
         local set_mark_key = keycode(keymap.set_mark)
         if not open_popup(false) then

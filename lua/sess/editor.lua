@@ -407,14 +407,19 @@ end
 -- Prevent normal window/buffer switches from writing or destroying buffers,
 -- including plugin buffers with bufhidden=wipe/delete/unload. Sourced code or
 -- callbacks can still destroy state or override lifetime options mid-transition.
-local function preserve_buffers(fn)
-    local options =
-        { hidden = vim.o.hidden, autowrite = vim.o.autowrite, autowriteall = vim.o.autowriteall }
+local function preserve_buffers(fn, keep_split_options)
+    local options = keep_split_options and {}
+        or { hidden = vim.o.hidden, autowrite = vim.o.autowrite, autowriteall = vim.o.autowriteall }
     local hidden = {}
     local function protect_buffer(buf)
         if vim.api.nvim_buf_is_valid(buf) and not is_session_excluded_buffer(buf) then
+            local bufhidden = vim.bo[buf].bufhidden
+            -- Keep native :only checks for ordinary file buffers.
+            if keep_split_options and bufhidden == "" and vim.bo[buf].buftype == "" then
+                return
+            end
             if hidden[buf] == nil then
-                hidden[buf] = vim.bo[buf].bufhidden
+                hidden[buf] = bufhidden
             end
             vim.bo[buf].bufhidden = "hide"
         end
@@ -424,7 +429,9 @@ local function preserve_buffers(fn)
     local ok, result = xpcall(function()
         protect_buffers()
 
-        vim.o.hidden, vim.o.autowrite, vim.o.autowriteall = true, false, false
+        if not keep_split_options then
+            vim.o.hidden, vim.o.autowrite, vim.o.autowriteall = true, false, false
+        end
 
         return { fn() }
     end, debug.traceback)
@@ -468,6 +475,20 @@ function M.protected(fn)
     return preserve_buffers(function()
         return transient_call(fn)
     end)
+end
+
+function M.only_window(win)
+    local tab = vim.api.nvim_get_current_tabpage()
+    return preserve_buffers(function()
+        return transient_call(function()
+            local number = vim.fn.win_id2win(win)
+            if vim.api.nvim_get_current_tabpage() ~= tab or number == 0 then
+                return false, "target window is no longer in the current tab"
+            end
+            local command = win == vim.api.nvim_get_current_win() and {} or { count = number }
+            return pcall(vim.cmd.only, command)
+        end)
+    end, true)
 end
 
 -- Startup preflight/no-op paths must not suspend or recreate plugin UI. Only

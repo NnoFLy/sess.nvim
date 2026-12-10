@@ -2,7 +2,7 @@ local options = {
     store_path = fixture.root .. "/store",
     smart_auto_load = "none",
     auto_save = false,
-    sidebar = { active_expand = "current", refresh_interval = 60000 },
+    sidebar = { active_expand = "current", refresh_interval = 60000, cursor_follow = "tab" },
     tabline = { enabled = false },
 }
 assert(require("sess").setup(options))
@@ -40,6 +40,10 @@ local function wait_row(text)
     )
     return row(text)
 end
+local function assert_cursor_on(text)
+    local line = wait_row(text)
+    fixture.equal({ line, 0 }, vim.api.nvim_win_get_cursor(vim.fn.bufwinid(buf)))
+end
 local function act(key, text)
     local win = vim.fn.bufwinid("Sess Sidebar")
     vim.api.nvim_set_current_win(win)
@@ -71,6 +75,11 @@ local second_tab = vim.api.nvim_get_current_tabpage()
 local first_line = wait_row("1: one.lua")
 local second_line, second_text = wait_row("2: two.lua")
 assert(first_line < second_line and second_text:find("> 2:", 1, true))
+assert_cursor_on("> 2: two.lua")
+vim.api.nvim_set_current_tabpage(first_tab)
+assert_cursor_on("> 1: one.lua")
+vim.api.nvim_set_current_tabpage(second_tab)
+assert_cursor_on("> 2: two.lua")
 vim.cmd("tabmove 0")
 if vim.fn.exists("##TabMoved") == 0 then
     assert(sidebar.refresh())
@@ -211,6 +220,7 @@ terminal_views.reconcile = reconcile
 fixture.equal(one.id, api.state.current().id)
 fixture.equal(3, vim.api.nvim_tabpage_get_number(0))
 fixture.equal(second_file, vim.api.nvim_buf_get_name(0))
+assert_cursor_on("> 3: A%#B'")
 vim.cmd("1tabclose")
 fixture.equal(2, vim.api.nvim_tabpage_get_number(0))
 

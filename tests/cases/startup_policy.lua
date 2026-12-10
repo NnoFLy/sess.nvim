@@ -295,6 +295,11 @@ vim.fn.mkdir(b, "p")
 assert(api.session.create(a))
 local active_id = api.state.current().id
 assert(api.session.create(b))
+local c = vim.fn.getcwd() .. "/active-c"
+vim.fn.mkdir(c, "p")
+assert(api.session.create(c))
+assert(api.session.load(b))
+assert(api.session.delete(c))
 assert(api.session.unload())
 assert(api.state.current() == nil)
 ]] .. observe([[

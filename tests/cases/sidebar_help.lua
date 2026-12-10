@@ -4,6 +4,7 @@ local origin = vim.api.nvim_get_current_win()
 local ns = vim.api.nvim_get_namespaces().sess_sidebar_help
 
 local function show(context)
+    context.keymaps = require("sess.api.opts").get().sidebar.keymaps
     assert(help.show(context))
     local buf = vim.api.nvim_get_current_buf()
     return vim.api.nvim_buf_get_lines(buf, 0, -1, false), buf

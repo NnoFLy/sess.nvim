@@ -130,11 +130,14 @@ function M.run(destination, options, context, tab_id)
 
     vim.list_extend(diagnostics, restore_diagnostics or {})
     item = save.touch(item, diagnostics)
-    commit.activate(item, outgoing_item)
     if context.resume then
         -- Replaying saved layouts does not count as switching sessions.
-        state.set_prev_session(context.resume.previous)
+        outgoing_item = context.resume.previous
+        if not outgoing_item and not state.is_prev_session_cleared() then
+            state.set_prev_session(nil)
+        end
     end
+    commit.activate(item, outgoing_item)
     reconcile(item, diagnostics)
 
     return observer.finish("load", item, callbacks, diagnostics)
@@ -147,7 +150,29 @@ function M.validate(item)
     return storage.validate_snapshot(item.id)
 end
 
+function M.after_removal(removed, context, diagnostics)
+    local previous = state.get_prev_session()
+    state.clear_prev_session()
+    if not previous or previous.id == removed.id then
+        return
+    end
+
+    -- Removal has committed. A failed load leaves the editor detached.
+    local called, ok, err, _, load_diagnostics = pcall(M.run, previous, nil, context)
+    if not called or not ok then
+        diagnostics[#diagnostics + 1] = "could not load previous session "
+            .. previous.id
+            .. ": "
+            .. tostring(called and err or ok)
+    end
+    vim.list_extend(diagnostics, load_diagnostics or {})
+end
+
 function M.last(options, context)
+    if state.is_prev_session_cleared() then
+        return false, "no previous session"
+    end
+
     local previous = state.get_prev_session()
     if previous then
         return M.run(previous, options, context)

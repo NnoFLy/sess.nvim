@@ -20,7 +20,7 @@ api.active.snapshot_async = function(done)
     end
 end
 
-sidebar.configure({ refresh_interval = 60000 })
+sidebar.configure({ refresh_interval = 60000, cursor_follow = "tab" })
 assert(sidebar.open())
 local sidebar_buf = vim.api.nvim_get_current_buf()
 local function press(id)
@@ -38,12 +38,12 @@ local function press(id)
     error("missing sidebar row for " .. id)
 end
 
-local function current_row(id)
+local function assert_current_tab()
     local win = vim.fn.bufwinid(sidebar_buf)
     assert(win > 0)
     local row = vim.api.nvim_win_get_cursor(win)[1]
     local text = vim.api.nvim_buf_get_lines(sidebar_buf, row - 1, row, false)[1]
-    assert(text:find("●", 1, true) and text:find(id, 1, true), text)
+    assert(text:find("> 1:", 1, true), text)
 end
 
 local function wait_for_refresh(count)
@@ -55,6 +55,7 @@ end
 
 -- A background probe neither consumes Enter nor gets to publish stale rows.
 fixture.equal(1, #refreshes)
+assert_current_tab()
 local next_header = vim.fn.maparg("<C-j>", "n", false, true).callback
 next_header()
 local cursor = vim.api.nvim_win_get_cursor(0)[1]
@@ -66,7 +67,7 @@ fixture.equal("alpha", api.state.current().id)
 assert(refreshes[1].cancelled)
 wait_for_refresh(2)
 refreshes[1].done(refreshes[1].snapshot)
-current_row("alpha")
+assert_current_tab()
 assert(vim.api.nvim_get_current_buf() ~= sidebar_buf)
 
 assert(sess.next_session())
@@ -74,7 +75,7 @@ assert(sess.next_session())
 assert(sess.prev_session())
 fixture.equal("bravo", api.state.current().id)
 wait_for_refresh(3)
-current_row("bravo")
+assert_current_tab()
 assert(vim.api.nvim_get_current_buf() ~= sidebar_buf)
 
 -- A failed load resumes the cancelled probe and preserves live edits.

@@ -5,9 +5,22 @@ assert(default_sidebar.enabled == true)
 assert(default_sidebar.position == "left")
 assert(default_sidebar.active_expand == "all")
 assert(default_sidebar.show_all_tabs == true)
+assert(default_sidebar.keymaps.copy_path == "yp")
+
+local sess = require("sess")
+for _, keymaps in ipairs({
+    "yp",
+    { unknown = "Y" },
+    { copy_path = "" },
+    { copy_path = "<cr>" },
+    { accept_mouse = "A" },
+}) do
+    local valid, config_err = sess.setup({ sidebar = { keymaps = keymaps } })
+    assert(not valid and config_err:find("sidebar.keymaps", 1, true), config_err)
+end
 
 local store = fixture.root .. "/sidebar"
-local ok, err = require("sess").setup({
+local ok, err = sess.setup({
     store_path = store,
     smart_auto_load = "none",
     auto_save = false,
@@ -16,7 +29,9 @@ local ok, err = require("sess").setup({
         width = 24,
         min_width = 20,
         max_width = 30,
+        toggle_key = "<C-w>o",
         refresh_interval = 50,
+        keymaps = { copy_path = "Y", rename = "YY", refresh_alt = false, help = "gh" },
     },
 })
 assert(ok, err)
@@ -44,6 +59,7 @@ for group, link in pairs(sidebar_highlights) do
     assert(highlight.link == link, group .. " should link to " .. link)
 end
 assert(not sidebar.is_open())
+fixture.equal("Toggle Sess sidebar", vim.fn.maparg("<C-w>o", "n", false, true).desc)
 assert(sidebar.open())
 assert(sidebar.is_open())
 local sidebar_buf = vim.api.nvim_win_get_buf(vim.api.nvim_get_current_win())
@@ -51,6 +67,20 @@ assert(vim.fn.fnamemodify(vim.api.nvim_buf_get_name(sidebar_buf), ":t") == "Sess
 assert(vim.b[sidebar_buf].sess_transient_ui)
 assert(sidebar.refresh())
 assert(vim.fn.maparg("<S-Tab>", "n") ~= "")
+assert(vim.fn.maparg("yp", "n") == "")
+assert(vim.fn.maparg("rr", "n") == "")
+assert(vim.fn.maparg("<C-r>", "n") == "")
+assert(vim.fn.maparg("?", "n") == "")
+local copy = vim.fn.maparg("Y", "n", false, true)
+assert(copy.buffer == 1 and copy.nowait == 0)
+assert(vim.fn.maparg("YY", "n", false, true).nowait == 1)
+vim.fn.maparg("gh", "n", false, true).callback()
+local help_text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+assert(help_text:match("Y +Copy full session cwd"))
+assert(help_text:match("YY +Rename selected tab or session"))
+assert(help_text:match("gh +Open this help"))
+assert(not help_text:find("<C-r>", 1, true))
+vim.fn.maparg("q", "n", false, true).callback()
 
 -- A failed transient suspend keeps the visible owner active and polling.
 local editor = require("sess.editor")

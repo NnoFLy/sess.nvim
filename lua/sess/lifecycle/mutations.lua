@@ -4,6 +4,7 @@ local state = require("sess.state")
 local observer = require("sess.lifecycle.observer")
 local target = require("sess.lifecycle.target")
 local rollback = require("sess.lifecycle.editor_rollback")
+local load = require("sess.lifecycle.load")
 local storage = require("sess.storage")
 local terminals = require("sess.terminal.operations")
 local terminal_views = require("sess.terminal.views")
@@ -138,11 +139,11 @@ function M.delete(destination, options, context)
 
     if is_current then
         state.set_current_session(nil)
-    end
-
-    local previous = state.get_prev_session()
-    if previous and previous.id == item.id then
-        state.set_prev_session(nil)
+    else
+        local previous = state.get_prev_session()
+        if previous and previous.id == item.id then
+            state.set_prev_session(nil)
+        end
     end
 
     state.remove_active_session(item.id)
@@ -151,6 +152,7 @@ function M.delete(destination, options, context)
 
     terminal_views.cleanup(item.id, diagnostics)
     if is_current then
+        load.after_removal(item, context, diagnostics)
         observer.finish("unload", item, callbacks, diagnostics)
     end
 

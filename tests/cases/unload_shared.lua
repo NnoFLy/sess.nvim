@@ -43,7 +43,7 @@ assert(api.session.unload(c, {
         error("shared resources must not need confirmation")
     end,
 }))
-fixture.equal(nil, api.state.current())
+fixture.equal(b.id, api.state.current().id)
 assert(vim.api.nvim_buf_is_valid(shared) and vim.bo[shared].modified)
 fixture.equal(-1, vim.fn.jobwait({ job }, 0)[1])
 

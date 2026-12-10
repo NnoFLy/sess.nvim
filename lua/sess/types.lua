@@ -104,10 +104,14 @@
 ---@field cwd string? Internal catalog only; public create accepts cwd as its first argument.
 ---@field id Sess.SessionId?
 
----@class Sess.Keymap
+---@class Sess.MarkKeymaps
 ---@field prefix string
 ---@field set_mark string
 ---@field edit_marks string
+
+---@class Sess.MarkOptions
+---@field enabled boolean
+---@field keymaps Sess.MarkKeymaps
 
 ---@class Sess.MarkWindowKeymap
 ---@field open string
@@ -128,6 +132,27 @@
 ---@field win_options { cursorline: boolean, winblend: integer, winhighlight: string }
 ---@field keymap Sess.MarkWindowKeymap
 
+---@class Sess.SidebarKeymaps
+---@field accept string | false
+---@field toggle_expansion string | false
+---@field toggle_all string | false
+---@field next_session string | false
+---@field prev_session string | false
+---@field refresh string | false
+---@field refresh_alt string | false
+---@field rename string | false
+---@field unload string | false
+---@field delete string | false
+---@field set_mark string | false
+---@field clear_mark string | false
+---@field toggle_pin string | false
+---@field copy_path string | false
+---@field focus_agent string | false
+---@field help string | false
+---@field close string | false
+---@field close_alt string | false
+---@field accept_mouse string | false
+
 ---@class Sess.SidebarOptions
 ---@field enabled boolean
 ---@field start_open boolean
@@ -135,9 +160,11 @@
 ---@field width integer
 ---@field show_all_tabs boolean
 ---@field active_expand "all" | "current" | "none"
+---@field cursor_follow? "tab" | "session" | "none"
 ---@field toggle_key string | false
 ---@field refresh_interval integer Milliseconds.
 ---@field mouse boolean
+---@field keymaps Sess.SidebarKeymaps
 
 ---@class Sess.NotificationOptions
 ---@field enabled boolean
@@ -153,7 +180,7 @@
 ---@field exclude_filetypes string[]
 ---@field hooks Sess.Hooks
 ---@field store_path Sess.DBPath
----@field keymap Sess.Keymap
+---@field marks Sess.MarkOptions
 ---@field mark_window Sess.MarkWindowOptions
 ---@field sidebar Sess.SidebarOptions
 ---@field notifications Sess.NotificationOptions

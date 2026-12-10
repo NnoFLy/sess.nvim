@@ -63,10 +63,13 @@ require("sess").setup({
         tmux = { server = nil }, -- or a socket name such as "sess"
     },
     exclude_filetypes = { "gitcommit" },
-    keymap = {
-        prefix = "<C-q>",
-        set_mark = "<C-q>",
-        edit_marks = "<C-e>",
+    marks = {
+        enabled = true,
+        keymaps = {
+            prefix = "<C-q>",
+            set_mark = "<C-q>",
+            edit_marks = "<C-e>",
+        },
     },
     terminal_icons = true,
     tabline = { enabled = true },
@@ -83,9 +86,11 @@ require("sess").setup({
         width = 32, -- initial width in columns
         show_all_tabs = true,
         active_expand = "all", -- all | current | none
+        cursor_follow = "tab", -- tab | session | none
         toggle_key = false,
         refresh_interval = 1000, -- positive integer milliseconds
         mouse = true,
+        keymaps = {}, -- override any of the Sidebar shortcuts below
     },
 })
 ```
@@ -142,11 +147,16 @@ settings are ignored. `sidebar.start_open = true` always opens it
 at startup. With `false` (the default), it restores saved visibility and keeps
 focus in the editing window.
 The attached session uses `●` and the previous session uses `◆`, as in the
-Telescope active picker. The cursor moves to the attached session on first open
-and after a session switch. Refresh preserves the cursor and manual expansion
-choices. Sidebar sessions start expanded by default, including newly listed
-sessions. With `active_expand = "current"`, expansion follows the current
-session unless you have toggled it manually. The active picker starts collapsed.
+Telescope active picker. `sidebar.cursor_follow` defaults to `"tab"` when omitted
+or set to `nil`. It selects the current tab on first open and on tab or session
+switches, using the attached session header when the tab row is hidden. Set it to
+`"session"` to select the header on first open and on session switches, or `"none"`
+to keep the sidebar selection when possible. Automatic selection stays within
+the sidebar's visible lines. Refresh preserves the cursor and manual expansion
+choices. Sidebar sessions start expanded by default,
+including newly listed sessions. With `active_expand = "current"`, expansion
+follows the current session unless you have toggled it manually. The active
+picker starts collapsed.
 Expanded sessions show their tabs in order by default. The sidebar highlights
 the current tab and shows the layout captured when you left each other active
 session. If a tab's editing window shows an agent, its tab row displays the
@@ -173,22 +183,28 @@ the detected agent when its target is gone.
 The cursor can move freely onto the title and separators without refresh
 snapping it back to a session or agent.
 You can switch sessions while the sidebar refreshes in the background.
-Sidebar normal-mode keys:
+Set `sidebar.keymaps` to override Sidebar normal-mode shortcuts. Omitted entries
+keep their defaults. Set an entry to `false` to disable that shortcut. For example,
+`sidebar = { keymaps = { copy_path = "<C-y>" } }` restores the previous copy key.
+Use a mouse button press such as `<LeftMouse>` for `accept_mouse`.
 
-| Keys | Action |
-| --- | --- |
-| `<CR>` | Open the selected tab, switching sessions if needed, or load a session and focus its selected or remembered agent. |
-| `<Tab>` / `<S-Tab>` | Toggle parent expansion / collapse all if any expanded, else expand all. |
-| `<C-j>` / `<C-k>` | Next / previous session header, wrapping. |
-| `r` / `<C-r>` | Refresh. |
-| `rr` / `uu` / `dd` | Rename the selected session or a tab in the current session / safely unload the session / confirm session deletion. |
-| `<C-b>` / `um` | Assign / clear mark. |
-| `p` / `<C-y>` | Toggle pin / copy full cwd to the `+` register. |
-| `<C-o>` | Focus the selected agent in the current session. A tab row focuses that tab's copy. |
-| `?` / `q` / `<Esc>` | Scrollable help / close (in help, dismiss help). |
+| Default key | `sidebar.keymaps` entry | Action |
+| --- | --- | --- |
+| `<CR>` | `accept` | Open the selected tab, switching sessions if needed, or load a session and focus its selected or remembered agent. |
+| `<Tab>` / `<S-Tab>` | `toggle_expansion` / `toggle_all` | Toggle parent expansion / collapse all if any expanded, else expand all. |
+| `<C-j>` / `<C-k>` | `next_session` / `prev_session` | Next / previous session header, wrapping. |
+| `r` / `<C-r>` | `refresh` / `refresh_alt` | Refresh. |
+| `rr` / `uu` / `dd` | `rename` / `unload` / `delete` | Rename the selected session or a tab in the current session / safely unload the session / confirm session deletion. |
+| `<C-b>` / `um` | `set_mark` / `clear_mark` | Assign / clear mark. |
+| `p` / `yp` | `toggle_pin` / `copy_path` | Toggle pin / copy full cwd to the `+` register. |
+| `<C-o>` | `focus_agent` | Focus the selected agent in the current session. A tab row focuses that tab's copy. |
+| `?` | `help` | Open scrollable help. |
+| `q` / `<Esc>` | `close` / `close_alt` | Close the Sidebar. |
+| `<2-LeftMouse>` | `accept_mouse` | Accept the clicked row when `sidebar.mouse` is enabled. |
 
-Help lists available actions first, followed by dimmed unavailable actions grouped
-under a `▸` heading for each shared reason.
+Help shows the configured shortcuts and lists available actions first, followed
+by dimmed unavailable actions grouped under a `▸` heading for each shared reason.
+Press `q` or `<Esc>` inside the help window to dismiss it.
 
 `:Sess next` and `:Sess prev` move between session headers when the sidebar
 has focus. From an editing window they switch active sessions in sidebar
@@ -210,10 +226,14 @@ vim.keymap.set("n", "<C-M-S-k>", "<Cmd>Sess move up<CR>")
 
 Row actions require the cursor on a session, tab, or agent row. Session
 operations on child rows target their parent. Title and separator lines
-never act on a remembered selection. Expansion and the cursor view are
-remembered when the sidebar is reopened in the same Neovim instance. Headers
-show pins and existing marks. A click selects and a double-click accepts when
+never act on a remembered selection. The sidebar remembers expansion and scroll
+position on reopen. Refreshes and session or tab switches keep the viewport in
+place as long as those lines still exist. Headers show pins and existing marks.
+A click selects and a double-click accepts when
 mouse reporting is enabled; Sess.nvim never changes the global `mouse` option.
+Press `<C-w>o` or `<C-w><C-o>` to close other splits while keeping the sidebar
+open. From the sidebar, this keeps and focuses the most recent editing window.
+Buffers with unsaved edits or scratch contents stay available if their splits close.
 The sidebar follows the current tab. Closing the last editing window closes
 a sidebar-only tab, including when display-only floating windows can be
 hidden with their buffers intact. In the final tab, Sess opens a blank editing
@@ -280,6 +300,11 @@ for your own autocommands.
 | `:Sess list` | Open the Telescope session picker. |
 | `:Sess active` | Show active sessions and their agents in Telescope. |
 | `:Sess sidebar` | Toggle the optional native active-session sidebar. |
+
+Unloading or deleting the current session returns to the previous session and
+clears `:Sess last` for this Neovim instance until another switch establishes
+a previous session. If the previous session is unavailable, the editor has no
+current session after removal.
 | `:Sess next` / `:Sess prev` | Navigate session headers or switch active sessions in sidebar order. |
 | `:Sess move up` / `:Sess move down` | Reorder the sidebar selection or the current session, depending on focus. |
 
@@ -299,7 +324,9 @@ Marks are single lowercase letters or digits. The default mappings are:
 - `<C-q><C-q><key>` assigns `key` to the current session.
 - `<C-q><C-e>` opens the mark manager.
 
-You can also manage marks with `:Sess mark`, `:Sess unmark`, or the Lua API.
+Override the shortcuts in `marks.keymaps`. Set `marks.enabled = false` to skip
+installing the global shortcuts. You can still manage marks with `:Sess mark`,
+`:Sess unmark`, or the Lua API.
 
 ## Persistent terminals
 

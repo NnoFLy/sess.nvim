@@ -24,10 +24,13 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
         log_level = "info", -- debug | info | warn | error
         store_path = vim.fn.stdpath("data") .. "/sess.nvim",
         hooks = {},
-        keymap = {
-            prefix = "<C-q>",
-            set_mark = "<C-q>",
-            edit_marks = "<C-e>",
+        marks = {
+            enabled = true,
+            keymaps = {
+                prefix = "<C-q>",
+                set_mark = "<C-q>",
+                edit_marks = "<C-e>",
+            },
         },
         mark_window = {
             position = "right_bottom",
@@ -65,9 +68,11 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
             width = 32,
             show_all_tabs = true,
             active_expand = "all", -- all | current | none
+            cursor_follow = "tab", -- tab | session | none
             toggle_key = false,
             refresh_interval = 1000,
             mouse = true,
+            keymaps = {}, -- override Sidebar shortcuts (see |:Sess-sidebar|)
         },
     })
 <
@@ -262,7 +267,9 @@ COMMANDS                                                     *sess-commands*
     Load the previous session, including the previous selection remembered
     on a managed exit and restored by smart_auto_load = "all". When there is
     no previous selection, load the most recently used session other than
-    the current session.
+    the current session. After unloading or deleting the current session,
+    report "no previous session" until a switch establishes a previous
+    selection or Neovim restarts.
 
 :Sess next                                                   *:Sess-next*
 :Sess prev                                                   *:Sess-prev*
@@ -284,6 +291,8 @@ COMMANDS                                                     *sess-commands*
     Also ask Stop/Cancel for running persistent workloads. Cancel any prompt
     to abort before writes or teardown. Shared buffers and
     unrelated jobs stay alive. Retain the snapshot. Inactive targets are a no-op.
+    Unloading the current session loads the previous session if available and
+    clears |:Sess-last|.
 
 :Sess pin [target]                                           *:Sess-pin*
     Toggle pin. Default target is current.
@@ -295,6 +304,8 @@ COMMANDS                                                     *sess-commands*
     Move the target (default current) to private trash. If it owns persistent
     terminals, confirm before stopping and removing them and their history.
     Ordinary buffers and jobs remain alive.
+    Deleting the current session loads the previous session if available and
+    clears |:Sess-last|.
 
 :Sess restore [target]                                       *:Sess-restore*
     Restore a deleted session by name, id, or trash key. Without a target,
@@ -347,11 +358,9 @@ COMMANDS                                                     *sess-commands*
 
 :Sess sidebar                                               *:Sess-sidebar*
     Toggle the optional native active-session sidebar. It polls only while
-    open and preserves selection and expansion across refreshes and tab
-    changes. The attached session uses ● and the previous session uses ◆,
-    matching the Telescope active picker. The cursor moves to the attached
-    session on first open and after a switch. Refresh preserves the cursor
-    position, including on the title and separators.
+    open. The attached session uses ● and the previous session uses ◆,
+    matching the Telescope active picker. Refresh preserves manual expansion
+    and the cursor position, including on the title and separators.
     The sidebar picks up agents started inside an already open persistent tmux
     terminal. When a terminal job exits or its buffer unloads, the sidebar
     refreshes and removes the detected agent when its target is gone.
@@ -374,6 +383,12 @@ COMMANDS                                                     *sess-commands*
     and max_width are ignored. active_expand is all (default), current, or
     none. In current mode, default expansion follows the attached session.
     Refresh preserves manual expansion choices.
+    cursor_follow defaults to "tab" when omitted or set to nil. With "tab",
+    it selects the current tab on first open and on tab or session switches,
+    using the session header when the tab row is hidden.
+    With "session", it selects the attached session header on first open and
+    on session switches. With "none", it keeps the sidebar selection when
+    possible. Automatic selection stays within the visible lines.
     show_all_tabs (default true) lists tabs in order under each expanded
     session. The current tab is highlighted. Other active sessions show the
     layout captured when you switched away. Tab labels use a custom name or
@@ -390,34 +405,59 @@ COMMANDS                                                     *sess-commands*
 
     You can switch sessions while the sidebar refreshes in the background.
 
-    Sidebar normal-mode mappings:
-      <CR>            Open the selected tab, switching sessions if needed.
+    Set sidebar.keymaps to override buffer-local normal-mode shortcuts.
+    Set an entry to false to disable that shortcut. Omitted entries keep
+    their defaults. Each enabled entry takes a distinct Neovim key sequence.
+    For example, restore the previous copy shortcut with >lua
+      sidebar = { keymaps = { copy_path = "<C-y>" } }
+<
+    Default key     sidebar.keymaps entry and action ~
+      <CR>          accept
+                      Open the selected tab, switching sessions if needed.
                       On a session or agent row, load the session and focus
                       the selected or remembered agent if present.
-      <Tab>           Toggle session expansion from a header or child row.
-      <S-Tab>         Collapse all if ANY expanded; otherwise expand all.
-      <C-j>/<C-k>     Next/previous session header, wrapping.
-      r / <C-r>       Refresh (r waits briefly because it also prefixes rr).
-      rr              Rename selected session or tab in the current session.
+      <Tab>         toggle_expansion
+                      Toggle session expansion from a header or child row.
+      <S-Tab>       toggle_all
+                      Collapse all if any expanded, else expand all.
+      <C-j>/<C-k>   next_session / prev_session
+                      Next/previous session header, wrapping.
+      r / <C-r>     refresh / refresh_alt
+                      Refresh (r waits briefly because it also prefixes rr).
+      rr            rename
+                      Rename selected session or tab in the current session.
                       Blank input clears a tab name or cancels a session rename.
-      uu              Safely unload selected session/parent using shared
+      uu            unload
+                      Safely unload selected session/parent using shared
                       Save/Discard/Cancel and Stop/Cancel confirmations.
-      dd              Confirm deletion of selected session/parent; default No.
+      dd            delete
+                      Confirm deletion of selected session/parent; default No.
                       Removes stored session, not live buffers/jobs.
-      <C-b>           Assign mark (a-z, 0-9); confirm replacing an owner.
-      um              Clear parent's assigned mark; no-op when none.
-      p               Toggle parent's pin (shown only on sidebar headers).
-      <C-y>           Copy full parent cwd to + register; report clipboard errors.
-      <C-o>           Focus the selected agent in the current session. On a
+      <C-b>         set_mark
+                      Assign mark (a-z, 0-9); confirm replacing an owner.
+      um            clear_mark
+                      Clear parent's assigned mark; no-op when none.
+      p             toggle_pin
+                      Toggle parent's pin (shown only on sidebar headers).
+      yp            copy_path
+                      Copy full parent cwd to + register; report clipboard errors.
+      <C-o>         focus_agent
+                      Focus the selected agent in the current session. On a
                       tab row, focus the window in that tab.
-      ?               Temporary, scrollable native help listing ALL actions.
+      ?             help
+                      Open scrollable help with the configured shortcuts.
                       Available actions come first; unavailable actions are
                       dimmed and grouped under a ▸ heading for each shared
                       reason, including disabled mouse actions.
-      q / <Esc>       Close sidebar; in help, dismiss and restore origin focus
-                      without changing sidebar selection or view.
-    When mouse is true, a click selects and a double-click accepts; the global
-    'mouse' option is not changed. Pending prompts block conflicting actions
+      q / <Esc>     close / close_alt
+                      Close the sidebar.
+      <2-LeftMouse> accept_mouse
+                      Accept the clicked row when sidebar.mouse is true.
+                      Takes a mouse button press such as <LeftMouse>, or false.
+
+    In the help window, q and <Esc> dismiss help and restore focus.
+    When mouse is true, a native click selects a row. The global 'mouse' option
+    is not changed. Pending prompts block conflicting actions
     and refresh. Late callbacks after close/reopen or a vanished target cannot
     mutate the old selection. Errors are reported separately from successful
     diagnostics; cancellation preserves live state and sidebar visibility.
@@ -425,11 +465,19 @@ COMMANDS                                                     *sess-commands*
     See |:Sess-next|, |:Sess-prev| and |:Sess-move| for commands you can bind
     to your own keys.
 
-    Expansion and the cursor view are remembered when the sidebar is reopened
-    in the same Neovim instance.
+    Expansion and scroll position are remembered when reopening the sidebar.
+    Refreshes and session or tab switches keep the viewport in place as long
+    as those lines still exist. Explicit row navigation can scroll the sidebar.
     Pins and the previous-session marker use the shared symbols. The sidebar
     does not require Telescope or provide search/filter, create,
     restore-deleted or density controls.
+
+    CTRL-W o and CTRL-W CTRL-O close other splits while keeping the sidebar
+    open. From the sidebar, they keep and focus the most recent editing window.
+    A count uses the original window numbers. Selecting the sidebar by number
+    keeps the most recent editing window. Neovim's usual unsaved-file checks
+    apply. Scratch buffers, terminal jobs, and buffers with a destructive
+    'bufhidden' value stay loaded when their splits close.
 
     Sidebar and help buffers/windows are transient UI. The editor adapter excludes
     them from captured and persisted session state, layout/current-window
@@ -790,6 +838,8 @@ api.session.load(target?, opts?)                *sess-api.session.load*
 api.session.last(opts?)                         *sess-api.session.last*
     Load the in-memory previous session. If none exists, load the most recently
     used persisted session other than the current session. opts: { hooks? }.
+    When current-session unload or delete has cleared the previous selection,
+    return false, "no previous session" until a switch sets it again.
     The operation otherwise follows load(), including validation, hooks, saves,
     events and diagnostics.
 
@@ -798,9 +848,10 @@ api.session.save()                              *sess-api.session.save*
 
 api.session.unload(target?, opts?)               *sess-api.session.unload*
     Default: current. opts: { hooks?, confirm? }. Close exclusive buffers/jobs
-    and forget the live view. For current, snapshot before teardown, clear
-    current and set previous to that session. For non-current, keep the last
-    snapshot and leave current/previous/layout/cwd unchanged.
+    and forget the live view. For current, snapshot before teardown, then
+    load the previous session and clear the previous selection. For
+    non-current, keep the last snapshot and leave current/previous/layout/cwd
+    unchanged.
     Already inactive targets succeed without hooks/events. Missing targets fail;
     no current session is an error only when target is omitted.
     The older unload({ hooks = ... }) form still targets current.
@@ -822,9 +873,16 @@ api.session.unload(target?, opts?)               *sess-api.session.unload*
 api.session.delete(target?, opts?)               *sess-api.session.delete*
     Default: current. opts: { hooks?, confirm? }. Move persisted files to trash
     after removing any persistent terminals owned by the session. Current
-    deletion hides ordinary buffers and emits unload then delete. Non-current
-    deletion emits delete. Without confirm, deletion of a session with
-    persistent terminals fails before teardown. See |sess-term-confirm|.
+    deletion hides ordinary buffers, loads the previous session, and clears
+    the previous selection. Non-current deletion emits delete. Without confirm,
+    deletion of a session with persistent terminals fails before teardown.
+    See |sess-term-confirm|.
+
+    After current-session unload or delete commits, the automatic load uses
+    the same hooks and returns its diagnostics with the removal result.
+    Without a previous session, the editor stays detached. If the previous
+    session fails to load, the editor stays detached and removal succeeds
+    with a diagnostic.
 
                                                              *sess-term-confirm*
     For either operation, confirm(request) receives a deep copy of:
@@ -901,8 +959,8 @@ require("sess").goto_mark(mark?)                 *sess.goto_mark*
     With an explicit mark, load it directly. A missing mark is assigned to the
     current session and reported to the user, preserving the direct-navigation
     behavior. With no argument, show the popup without changing focus, then
-    read one key: a mark loads directly, keymap.edit_marks focuses the popup,
-    and <Esc> cancels. The popup is a focusable read-only float.
+    read one key: a mark loads directly, marks.keymaps.edit_marks focuses the
+    popup, and <Esc> cancels. The popup is a focusable read-only float.
     <Up>/<Down> move
     the selection, <Enter> loads it, and the load_prefix followed by a mark
     loads that mark directly. The configurable delete, undo, change_mark and
@@ -910,24 +968,33 @@ require("sess").goto_mark(mark?)                 *sess.goto_mark*
     Stale assignments remain visible but cannot be loaded. Leaving the popup or
     changing tabs cancels it. Selection closes the popup and restores the
     originating window before loading through the normal lifecycle. Popup
-    selection errors and diagnostics are logged by this UI function. This
-    function does not install a global keymap itself; setup() installs the
-    configured prefix mapping. The default mappings are <C-q>{mark} to load,
+    selection errors and diagnostics are logged by this UI function.
+    setup() installs the global mark mappings when marks.enabled is true.
+    The default mappings are <C-q>{mark} to load,
     <C-q><C-q>{mark} to assign, and <C-q><C-e> to open the mark manager.
 
-Global mark keymap                                           *sess-keymap*
-    keymap.prefix is the main mark prefix. keymap.set_mark is appended to the
-    prefix for assignment, and keymap.edit_marks is read after the prefix to
-    focus the mark manager. All three values must be non-empty key
-    specifications, and set_mark and edit_marks must be distinct. Defaults: >
-        keymap = {
-            prefix = "<C-q>",
-            set_mark = "<C-q>",
-            edit_marks = "<C-e>",
+Mark configuration                                *sess-marks* *sess-keymap*
+    Set marks.enabled to false to skip installing global mark mappings.
+    Mark commands, the Lua API, and mark actions in the sidebar and pickers
+    remain available.
+
+    marks.keymaps.prefix starts mark navigation. Append marks.keymaps.set_mark
+    to assign a mark or marks.keymaps.edit_marks to open the mark manager.
+    All three values must be non-empty key specifications, and set_mark and
+    edit_marks must be distinct. Defaults: >
+        marks = {
+            enabled = true,
+            keymaps = {
+                prefix = "<C-q>",
+                set_mark = "<C-q>",
+                edit_marks = "<C-e>",
+            },
         }
 <
-    The legacy mark_window.keymap.open value is used for edit_marks when the
-    top-level option is omitted.
+    setup() accepts the legacy top-level keymap table as a fallback for
+    omitted marks.keymaps entries. If neither supplies edit_marks, setup()
+    uses mark_window.keymap.open. api.opts.get() returns the resolved settings
+    under marks.
 
 Mark popup configuration                                      *sess-mark-window*
     mark_window is validated before storage or managed autocommands are
@@ -1056,7 +1123,9 @@ Ordering: publish state, call after_operation, emit User event. Outgoing saves
 emit SessSaved before destination operations. Create emits SessCreated, not
 SessLoaded. Switching does not unload the outgoing session. Explicit unload
 emits SessUnloaded. Current deletion emits SessUnloaded then SessDeleted;
-non-current deletion emits only SessDeleted. Same-session load emits nothing.
+non-current deletion emits only SessDeleted. When current-session removal
+loads the previous session, SessLoaded comes before SessUnloaded, and both
+events report the restored session as current. Same-session load emits nothing.
 During VimLeavePre autosave, persistence still runs but hooks and User events
 are skipped because the editor is already shutting down.
 

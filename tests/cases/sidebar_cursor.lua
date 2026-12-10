@@ -24,7 +24,7 @@ api.active.snapshot_async = function(callback)
 end
 
 local sidebar = require("sess.ui.sidebar")
-sidebar.configure({ refresh_interval = 50 })
+sidebar.configure({ refresh_interval = 50, show_all_tabs = false, cursor_follow = "tab" })
 assert(sidebar.open())
 local win = vim.api.nvim_get_current_win()
 local buf = vim.api.nvim_win_get_buf(win)
@@ -39,11 +39,11 @@ assert(sidebar.refresh())
 fixture.equal({ 3, 0 }, vim.api.nvim_win_get_cursor(win))
 lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 assert(lines[3]:find("●", 1, true))
-assert(lines[5]:find("◆", 1, true))
+assert(lines[4]:find("◆", 1, true))
 
-vim.api.nvim_win_set_cursor(win, { 5, 3 })
+vim.api.nvim_win_set_cursor(win, { 4, 3 })
 assert(sidebar.refresh())
-fixture.equal({ 5, 3 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal({ 4, 3 }, vim.api.nvim_win_get_cursor(win))
 
 -- Refresh must not pull the cursor back into the session rows when the user
 -- moves onto the title or separators.
@@ -70,7 +70,7 @@ end
 vim.fn.maparg("<C-j>", "n", false, true).callback()
 fixture.equal({ 3, 0 }, vim.api.nvim_win_get_cursor(win))
 vim.fn.maparg("<C-k>", "n", false, true).callback()
-fixture.equal({ 5, 0 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal({ 4, 0 }, vim.api.nvim_win_get_cursor(win))
 
 -- Retain the view on reopen until a different session is attached.
 local bottom_separator = { #lines, 4 }
@@ -138,4 +138,36 @@ fixture.equal(empty_separator, vim.api.nvim_win_get_cursor(win))
 assert(sidebar.close())
 assert(sidebar.open())
 fixture.equal(empty_separator, vim.api.nvim_win_get_cursor(0))
+assert(sidebar.close())
+
+-- A long list must keep its viewport when the current or selected row moves
+-- off screen. Explicit navigation can still scroll past the window edge.
+local sessions = {}
+for index = 1, 150 do
+    local id = "session-" .. index
+    sessions[index] = { id = id, metadata = { name = id, cwd = fixture.root .. "/" .. id } }
+end
+snapshot.sessions, snapshot.current_id = sessions, sessions[1].id
+assert(sidebar.open())
+win = vim.api.nvim_get_current_win()
+vim.api.nvim_win_set_cursor(win, { 10, 0 })
+vim.cmd("normal! zt")
+local topline = vim.fn.line("w0")
+local bottom = vim.fn.line("w$")
+assert(topline > 1 and bottom < #sessions)
+vim.api.nvim_win_set_cursor(win, { bottom, 0 })
+snapshot.current_id = sessions[#sessions].id
+assert(sidebar.refresh())
+vim.cmd.redraw()
+fixture.equal(topline, vim.fn.line("w0"))
+fixture.equal({ bottom, 0 }, vim.api.nvim_win_get_cursor(win))
+
+table.insert(sessions, table.remove(sessions, bottom - 2))
+assert(sidebar.refresh())
+vim.cmd.redraw()
+fixture.equal(topline, vim.fn.line("w0"))
+fixture.equal({ bottom, 0 }, vim.api.nvim_win_get_cursor(win))
+vim.fn.maparg("<C-j>", "n", false, true).callback()
+fixture.equal({ bottom + 1, 0 }, vim.api.nvim_win_get_cursor(win))
+assert(vim.fn.line("w0") > topline)
 assert(sidebar.close())

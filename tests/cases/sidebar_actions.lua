@@ -104,7 +104,8 @@ key("um")
 fixture.equal({ "clear", "a" }, calls[#calls])
 key("p")
 fixture.equal({ "toggle_pin", "one" }, calls[#calls])
-key("<C-y>")
+assert(vim.fn.maparg("<C-y>", "n") == "")
+vim.api.nvim_feedkeys("yp", "xt", false)
 fixture.equal(one.metadata.cwd, copied)
 api.state.current = function()
     return one
@@ -140,7 +141,7 @@ fixture.equal(count, #calls)
 vim.fn.setreg = function()
     error("clipboard unavailable")
 end
-key("<C-y>")
+key("yp")
 assert(notifications[#notifications][1]:find("clipboard unavailable", 1, true))
 fixture.equal(vim.log.levels.ERROR, notifications[#notifications][2])
 api.session.toggle_pin = function()
@@ -151,7 +152,7 @@ assert(notifications[#notifications][1]:find("pin failed", 1, true))
 assert(sidebar.is_open())
 
 -- Free cursor locations never reuse a remembered target.
-local targeted = { "rr", "uu", "dd", "<C-b>", "um", "p", "<C-y>", "<C-o>", "<CR>", "<Tab>" }
+local targeted = { "rr", "uu", "dd", "<C-b>", "um", "p", "yp", "<C-o>", "<CR>", "<Tab>" }
 local lines = vim.api.nvim_buf_line_count(buf)
 count = #calls
 local prompt_count = #prompts
@@ -179,4 +180,20 @@ key("r")
 key("<C-r>")
 fixture.equal(before + 2, refreshes)
 assert(vim.fn.maparg("r", "n", false, true).nowait == 0, "r must not shadow rr")
+assert(sidebar.close())
+sidebar.configure({ keymaps = { copy_path = "<C-y>", rename = false } })
+assert(sidebar.open())
+win, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
+assert(vim.fn.maparg("yp", "n") == "")
+assert(vim.fn.maparg("rr", "n") == "")
+assert(vim.fn.maparg("r", "n", false, true).nowait == 1)
+vim.fn.setreg = function(register, value)
+    fixture.equal("+", register)
+    copied = value
+    return 0
+end
+cursor(4)
+copied = nil
+key("<C-y>")
+fixture.equal(one.metadata.cwd, copied)
 assert(sidebar.close())

@@ -101,17 +101,16 @@ fixture.equal(2, #api.state.active())
 fixture.equal({}, observed)
 assert(api.session.unload(a.metadata.cwd))
 fixture.equal({ "SessSaved", "SessUnloaded" }, observed)
-fixture.equal(nil, api.state.current())
-fixture.equal(a.id, api.state.prev().id)
+fixture.equal(b.id, api.state.current().id)
+fixture.equal(nil, api.state.prev())
 assert(not vim.api.nvim_buf_is_valid(buf))
+fixture.equal(bbuf, vim.api.nvim_get_current_buf())
 
--- A hidden session can also be unloaded when there is no current session.
-view = editor.capture()
+-- Unloading without a previous selection leaves the editor detached.
 assert(api.session.unload(b))
 fixture.equal({}, api.state.active())
-view.listing[bbuf] = nil
-fixture.equal(view, editor.capture())
-fixture.equal(a.id, api.state.prev().id)
+fixture.equal(nil, api.state.current())
+fixture.equal(nil, api.state.prev())
 assert(not api.session.unload())
 assert(not api.session.unload("missing"))
 for _, target in ipairs({ false, 1, "", { id = "../escape", metadata = {} } }) do

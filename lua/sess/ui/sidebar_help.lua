@@ -4,22 +4,23 @@ local popup
 local help_ns = vim.api.nvim_create_namespace("sess_sidebar_help")
 
 local actions = {
-    { "<CR>", "Load session, then focus selected/remembered agent", "row" },
-    { "<Tab>", "Toggle parent session expansion", "row" },
-    { "<S-Tab>", "Collapse all if any expanded; otherwise expand all" },
-    { "<C-j> / <C-k>", "Next / previous session header" },
-    { ":Sess move up / down", "Move the selected session one position", "row" },
-    { "r / <C-r>", "Refresh" },
-    { "rr", "Rename session", "rename" },
-    { "uu", "Safely unload session (Save/Discard/Cancel; Stop/Cancel)", "row" },
-    { "dd", "Delete stored session (confirmation)", "row" },
-    { "<C-b>", "Assign mark (a-z, 0-9)", "row" },
-    { "um", "Clear assigned mark (no-op if none)", "clear" },
-    { "p", "Toggle pin", "row" },
-    { "<C-y>", "Copy full session cwd to + register", "row" },
-    { "<C-o>", "Focus agent WITHOUT switching sessions", "focus" },
-    { "?", "Open this help" },
-    { "q / <Esc>", "Close sidebar (in help: dismiss help)" },
+    { "accept", "Load session, then focus selected/remembered agent", "row" },
+    { "toggle_expansion", "Toggle parent session expansion", "row" },
+    { "toggle_all", "Collapse all if any expanded; otherwise expand all" },
+    { "next_session", "Next session header" },
+    { "prev_session", "Previous session header" },
+    { "move", "Move the selected session one position", "row" },
+    { "refresh", "Refresh", nil, "refresh_alt" },
+    { "rename", "Rename session", "rename" },
+    { "unload", "Safely unload session (Save/Discard/Cancel; Stop/Cancel)", "row" },
+    { "delete", "Delete stored session (confirmation)", "row" },
+    { "set_mark", "Assign mark (a-z, 0-9)", "row" },
+    { "clear_mark", "Clear assigned mark (no-op if none)", "clear" },
+    { "toggle_pin", "Toggle pin", "row" },
+    { "copy_path", "Copy full session cwd to + register", "row" },
+    { "focus_agent", "Focus agent without switching sessions", "focus" },
+    { "help", "Open this help" },
+    { "close", "Close sidebar", nil, "close_alt" },
 }
 
 local function restore_origin(current)
@@ -76,6 +77,7 @@ function M.show(context)
     }
     local available, unavailable, groups_by_reason = {}, {}, {}
     local function add_action(action, reason)
+        action[1] = action[1]:gsub("%c", vim.fn.keytrans)
         if not reason then
             available[#available + 1] = action
             return
@@ -88,30 +90,35 @@ function M.show(context)
         end
         group.actions[#group.actions + 1] = action
     end
+    local reasons = {
+        row = context.row_reason,
+        rename = context.row_reason or context.rename_reason,
+        focus = context.focus_reason,
+        clear = context.clear_reason,
+    }
     for _, action in ipairs(actions) do
-        if context.show_all_tabs and action[1] == "<CR>" then
-            action = { "<CR>", "Open tab or load session and focus agent", "row" }
-        elseif context.show_all_tabs and action[1] == "rr" then
-            action = { "rr", "Rename selected tab or session", "rename" }
+        local name, description, condition, alias = unpack(action, 1, 4)
+        local key = name == "move" and ":Sess move up / down" or context.keymaps[name]
+        local alt = context.keymaps[alias]
+        if key or alt then
+            if context.show_all_tabs and name == "accept" then
+                description = "Open tab or load session and focus agent"
+            elseif context.show_all_tabs and name == "rename" then
+                description = "Rename selected tab or session"
+            end
+            local reason = reasons[condition]
+            if context.busy and name ~= "help" and name ~= "close" then
+                reason = "action/refresh in progress"
+            end
+            local label = key and alt and (key .. " / " .. alt) or key or alt
+            add_action({ label, description }, reason)
         end
-        local reason
-        if action[3] == "row" then
-            reason = context.row_reason
-        elseif action[3] == "rename" then
-            reason = context.row_reason or context.rename_reason
-        elseif action[3] == "focus" then
-            reason = context.focus_reason
-        elseif action[3] == "clear" then
-            reason = context.clear_reason
-        end
-        if context.busy and action[1] ~= "?" and action[1] ~= "q / <Esc>" then
-            reason = "action/refresh in progress"
-        end
-        add_action(action, reason)
     end
     local mouse_reason = not context.mouse and "mouse actions are disabled" or nil
     add_action({ "<LeftMouse>", "Select row" }, mouse_reason)
-    add_action({ "<2-LeftMouse>", "Accept row" }, mouse_reason)
+    if context.keymaps.accept_mouse then
+        add_action({ context.keymaps.accept_mouse, "Accept clicked row" }, mouse_reason)
+    end
 
     local available_title = #lines
     lines[#lines + 1] = "AVAILABLE"

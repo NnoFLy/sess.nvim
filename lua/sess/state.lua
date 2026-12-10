@@ -71,6 +71,15 @@ function M.set_prev_session(session)
     state.prev_session = session and vim.deepcopy(session) or nil
 end
 
+function M.clear_prev_session()
+    -- Distinguish removal from a fresh instance, where :Sess last uses the catalog.
+    state.prev_session = false
+end
+
+function M.is_prev_session_cleared()
+    return state.prev_session == false
+end
+
 function M.get_prev_session()
     return state.prev_session and vim.deepcopy(state.prev_session) or nil
 end

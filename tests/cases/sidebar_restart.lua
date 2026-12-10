@@ -57,10 +57,10 @@ assert(require("sess.api").state.current().metadata.name == "startup")
 local win = vim.fn.bufwinid("Sess Sidebar")
 assert(win ~= vim.api.nvim_get_current_win())
 local line = vim.api.nvim_win_get_cursor(win)[1]
-local header = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), line - 1, line, false)[1]
-assert(header:find("startup", 1, true))
+local row = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), line - 1, line, false)[1]
+assert(row:find("> 1:", 1, true))
 ]],
-    "{ start_open = false }",
+    '{ start_open = false, cursor_follow = "tab" }',
     nil,
     "current"
 )

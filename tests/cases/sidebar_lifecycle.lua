@@ -10,7 +10,7 @@ api.active.snapshot_async = function(done)
     done(api.active.snapshot())
 end
 local sidebar = require("sess.ui.sidebar")
-sidebar.configure({ refresh_interval = 60000, width = 40 })
+sidebar.configure({ refresh_interval = 60000, width = 40, cursor_follow = "tab" })
 assert(sidebar.open())
 local function select(name)
     for _, win in ipairs(vim.api.nvim_list_wins()) do
@@ -84,23 +84,23 @@ vim.fn.confirm = function()
     return 2
 end -- discard approved modified text
 key("uu")
-assert(api.state.current() == nil)
+fixture.equal(second.id, api.state.current().id)
+fixture.equal(nil, api.state.prev())
 assert(not vim.api.nvim_buf_is_valid(first_buf))
 assert(sidebar.is_open())
 assert_transient_excluded()
 
 -- Delete cancellation leaves live resources alone; committed current deletion
 -- removes only storage/state, not modified buffers or running terminal jobs.
-assert(api.session.load(second.id))
 assert(
     vim.wait(1000, function()
         local win = vim.fn.bufwinid("Sess Sidebar")
         local line = vim.api.nvim_win_get_cursor(win)[1]
         local text =
             vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), line - 1, line, false)[1]
-        return text:find("●", 1, true) and text:find("second", 1, true)
+        return text:find("> 1:", 1, true)
     end),
-    "an external session load should select the attached session"
+    "returning to the previous session should select its current tab"
 )
 vim.api.nvim_set_current_buf(second_buf)
 vim.api.nvim_buf_set_lines(second_buf, 0, -1, false, { "delete preserves edits" })

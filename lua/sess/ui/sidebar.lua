@@ -16,22 +16,14 @@ local tab_name = require("sess.tab_name")
 local M = {}
 
 local state = {
-    options = {
-        enabled = true,
-        start_open = false,
-        position = "left",
-        width = 32,
-        show_all_tabs = true,
-        active_expand = "all",
-        toggle_key = false,
-        refresh_interval = 1000,
-        mouse = true,
-    },
+    options = api.opts.get().sidebar,
     open = false,
     was_opened = false,
     buf = nil,
+    installed_keys = {},
     win = nil,
     tab = nil,
+    rendered_tab = nil,
     snapshot = nil,
     rows = {},
     selected_key = nil,
@@ -45,6 +37,7 @@ local state = {
     instance = nil,
     refresh_token = nil,
     switch_refresh = nil,
+    switch_focus = nil,
     refresh_diagnostics = {},
     rendering = false,
     window_lost = false,
@@ -205,6 +198,7 @@ end
 local function get_buffer()
     if not valid_buffer(state.buf) then
         state.buf = vim.api.nvim_create_buf(false, true)
+        state.installed_keys = {}
         vim.api.nvim_buf_set_name(state.buf, sidebar_buffer_name)
         set_transient(state.buf)
         vim.api.nvim_create_autocmd("CursorMoved", {
@@ -427,7 +421,7 @@ local function restore_view(view)
     end
 end
 
-local function render(candidate, selected, force_selection)
+local function render(candidate, selected, force_selection, allow_scroll)
     if not valid_buffer(state.buf) or not valid_window(state.win) then
         return false, "sidebar window is unavailable"
     end
@@ -477,25 +471,32 @@ local function render(candidate, selected, force_selection)
             end
         end
     end
-    if not force_selection and state.view then
-        local view = vim.deepcopy(state.view)
+    if allow_scroll then
+        pcall(vim.api.nvim_win_set_cursor, state.win, { cursor, 0 })
+    else
+        local view = vim.deepcopy(state.view or { lnum = 1, topline = 1 })
         local old_heading_lines = previous_heading and 1 or 0
         local heading_lines = state.buffer_heading_visible and 1 or 0
-        local delta = heading_lines - old_heading_lines
-        if vim.list_contains(old_rows, view.lnum) then
-            delta = cursor - view.lnum
-            if selected ~= state.selected_key then
-                view.col, view.coladd, view.curswant = 0, 0, 0
-            end
+        local target = view.lnum + heading_lines - old_heading_lines
+        local on_row = vim.list_contains(old_rows, view.lnum)
+        if force_selection or on_row or not state.view then
+            target = cursor
         elseif view.lnum > old_heading_lines + 1 + #old_rows then
             -- The bottom separator follows the rows, even when empty.
-            delta = delta + #row_lines - #old_rows
+            target = target + #row_lines - #old_rows
         end
-        view.lnum = math.max(1, view.lnum + delta)
-        view.topline = math.max(1, view.topline + delta)
+        view.topline = math.min(view.topline, #lines)
+        if
+            target >= view.topline
+            and target < view.topline + vim.api.nvim_win_get_height(state.win)
+        then
+            view.lnum = target
+            if force_selection or (on_row and selected ~= state.selected_key) then
+                view.col, view.coladd, view.curswant = 0, 0, 0
+            end
+        end
+        view.lnum = math.min(view.lnum, #lines)
         restore_view(view)
-    else
-        pcall(vim.api.nvim_win_set_cursor, state.win, { cursor, 0 })
     end
     state.rendering = false
     return true
@@ -569,22 +570,38 @@ local function build(snapshot)
     return candidate
 end
 
-local function commit(snapshot, candidate, new_window)
+local function commit(snapshot, candidate, new_window, session_loaded)
     if not new_window then
         save_view()
     end
     local selected = choose_selection(candidate)
-    local switched = snapshot.current_id ~= nil
-        and (not state.snapshot or state.snapshot.current_id ~= snapshot.current_id)
-    if switched then
+    local mode = state.options.cursor_follow
+    local follow = mode ~= "none"
+        and snapshot.current_id ~= nil
+        and (
+            session_loaded
+            or not state.snapshot
+            or state.snapshot.current_id ~= snapshot.current_id
+            or (mode == "tab" and state.rendered_tab ~= state.tab)
+        )
+    if follow then
         selected = rows.session_key(snapshot.current_id)
     end
-    local ok, err = render(candidate, selected, switched)
+    if follow and mode == "tab" then
+        for _, row in ipairs(candidate) do
+            if row.kind == "tab" and row.session_id == snapshot.current_id and row.selected then
+                selected = row.key
+                break
+            end
+        end
+    end
+    local ok, err = render(candidate, selected, follow)
     if not ok then
         return false, err
     end
     state.snapshot = vim.deepcopy(snapshot)
     state.rows = vim.deepcopy(candidate)
+    state.rendered_tab = state.tab
     state.selected_key = selected
     save_view()
     return true
@@ -594,14 +611,14 @@ local function report_error(err)
     notify_diagnostics({ tostring(err) })
 end
 
-local function redraw_view(snapshot)
+local function redraw_view(snapshot, session_loaded)
     snapshot = snapshot or state.snapshot
     local candidate, err = build(snapshot)
     if not candidate then
         report_error(err)
         return false
     end
-    local committed, render_err = commit(snapshot, candidate)
+    local committed, render_err = commit(snapshot, candidate, false, session_loaded)
     if not committed then
         report_error(render_err)
     end
@@ -694,6 +711,7 @@ local function create_window()
         vim.wo[win].signcolumn = "no"
         vim.wo[win].foldcolumn = "0"
         vim.wo[win].wrap = false
+        vim.api.nvim_set_option_value("scrolloff", 0, { win = win, scope = "local" })
         vim.wo[win].cursorline = true
         vim.wo[win].winfixwidth = true
         vim.wo[win].statusline = ""
@@ -796,9 +814,16 @@ local function selected_row()
     end
 end
 
-local function queue_switch_refresh()
+local function queue_switch_refresh(loaded)
     local instance = state.instance
-    if not state.open or state.switch_refresh == instance then
+    if not state.open then
+        return
+    end
+    if loaded then
+        -- Coalesced loads can return to the last rendered session and tab.
+        state.switch_focus = instance
+    end
+    if state.switch_refresh == instance then
         return
     end
     state.switch_refresh = instance
@@ -816,6 +841,8 @@ local function queue_switch_refresh()
             return
         end
         state.switch_refresh = nil
+        local session_loaded = state.switch_focus == instance
+        state.switch_focus = nil
         local attached, err = attach_current()
         if not attached then
             report_error(err)
@@ -824,7 +851,7 @@ local function queue_switch_refresh()
         cancel_refresh()
         local ok, snapshot = pcall(api.active.initial_snapshot)
         if ok then
-            redraw_view(snapshot)
+            redraw_view(snapshot, session_loaded)
         else
             report_error(snapshot)
         end
@@ -1240,7 +1267,7 @@ local function move_header(direction)
         return true
     end
     local selected = state.rows[target].key
-    local ok, err = render(state.rows, selected, true)
+    local ok, err = render(state.rows, selected, true, true)
     if not ok then
         return false, err
     end
@@ -1342,16 +1369,40 @@ local function select_mouse()
 end
 
 local function install_mappings()
-    local opts = { buffer = state.buf, noremap = true, silent = true, nowait = true }
-    local function map(lhs, callback)
-        -- r is also the prefix of rr; it must wait for the second key.
-        vim.keymap.set("n", lhs, callback, vim.tbl_extend("force", opts, { nowait = lhs ~= "r" }))
+    for _, lhs in ipairs(state.installed_keys) do
+        pcall(vim.keymap.del, "n", lhs, { buffer = state.buf })
     end
-    map("<CR>", accept)
-    map("<Tab>", toggle_selected)
-    map("<S-Tab>", expand_all)
-    for lhs, direction in pairs({ ["<C-j>"] = 1, ["<C-k>"] = -1 }) do
-        map(lhs, function()
+    state.installed_keys = {}
+    local keymaps = state.options.keymaps
+    local mouse = state.options.mouse
+    local keys = {}
+    for name, lhs in pairs(keymaps) do
+        if lhs and (name ~= "accept_mouse" or mouse) then
+            keys[name] = vim.keycode(lhs)
+        end
+    end
+    local function map(name, callback)
+        local key = keys[name]
+        if not key then
+            return
+        end
+        -- A shorter mapping must wait when it also starts another mapping.
+        local nowait = true
+        for _, other in pairs(keys) do
+            if #other > #key and vim.startswith(other, key) then
+                nowait = false
+                break
+            end
+        end
+        local lhs = keymaps[name]
+        vim.keymap.set("n", lhs, callback, { buffer = state.buf, silent = true, nowait = nowait })
+        state.installed_keys[#state.installed_keys + 1] = lhs
+    end
+    map("accept", accept)
+    map("toggle_expansion", toggle_selected)
+    map("toggle_all", expand_all)
+    for name, direction in pairs({ next_session = 1, prev_session = -1 }) do
+        map(name, function()
             local ok, err = cycle_session(direction)
             if not ok then
                 report_error(err)
@@ -1359,25 +1410,25 @@ local function install_mappings()
             return ok
         end)
     end
-    map("<C-r>", M.refresh)
-    map("r", M.refresh)
-    map("rr", rename_selected)
-    map("uu", function()
+    map("refresh_alt", M.refresh)
+    map("refresh", M.refresh)
+    map("rename", rename_selected)
+    map("unload", function()
         return session_action(function(session, _, alive)
             return require("sess.ui.unload")(session.id, alive)
         end)
     end)
-    map("dd", delete_session)
-    map("<C-b>", function()
+    map("delete", delete_session)
+    map("set_mark", function()
         return prompt_action("mark")
     end)
-    map("um", clear_mark)
-    map("p", function()
+    map("clear_mark", clear_mark)
+    map("toggle_pin", function()
         return session_action(function(session)
             return api.session.toggle_pin(session.id)
         end)
     end)
-    map("<C-y>", function()
+    map("copy_path", function()
         return session_action(function(session)
             local result = vim.fn.setreg("+", session.metadata.cwd)
             if result ~= 0 then
@@ -1386,8 +1437,8 @@ local function install_mappings()
             return nil
         end)
     end)
-    map("<C-o>", focus_agent)
-    map("?", function()
+    map("focus_agent", focus_agent)
+    map("help", function()
         local row = selected_row()
         local current = api.state.current()
         local row_types = state.options.show_all_tabs and "session, tab, or agent"
@@ -1408,19 +1459,62 @@ local function install_mappings()
                 or (not current or current.id ~= row.session_id) and "agent session is not current"
                 or nil,
             busy = state.pending_action ~= nil or state.refreshing,
-            mouse = state.options.mouse,
+            mouse = mouse,
+            keymaps = keymaps,
             show_all_tabs = state.options.show_all_tabs,
         })
     end)
-    map("q", M.close)
-    map("<Esc>", M.close)
-    if state.options.mouse then
-        -- Native clicks select rows and let Neovim start dragging the split.
-        map("<2-LeftMouse>", function()
-            if select_mouse() then
-                accept()
-            end
-        end)
+    map("close", M.close)
+    map("close_alt", M.close)
+    -- Native clicks select rows and let Neovim start dragging the split.
+    map("accept_mouse", function()
+        if select_mouse() then
+            accept()
+        end
+    end)
+end
+
+local function only_with_sidebar(lhs)
+    local count = vim.v.count
+    local tab = vim.api.nvim_get_current_tabpage()
+    if
+        not state.options.enabled
+        or not M.is_open()
+        or state.tab ~= tab
+        or vim.api.nvim_win_get_buf(state.win) ~= state.buf
+    then
+        local keys = (count > 0 and tostring(count) or "") .. vim.keycode(lhs)
+        vim.cmd.normal({ args = { keys }, bang = true })
+        return
+    end
+
+    local target = count > 0 and vim.fn.win_getid(math.min(count, vim.fn.winnr("$")))
+        or vim.api.nvim_get_current_win()
+    if target == state.win then
+        target = editor.editing_window(tab)
+    end
+    if target then
+        local ok, err = editor.only_window(target)
+        if not ok then
+            log.error(tostring(err))
+        end
+    end
+end
+
+local function install_only_mappings()
+    local mapped = {}
+    for _, mapping in ipairs(vim.api.nvim_get_keymap("n")) do
+        mapped[vim.keycode(mapping.lhs)] = true
+    end
+    if mapped[vim.keycode("<C-w>")] then
+        return
+    end
+    for _, lhs in ipairs({ "<C-w>o", "<C-w><C-o>" }) do
+        if not mapped[vim.keycode(lhs)] then
+            vim.keymap.set("n", lhs, function()
+                only_with_sidebar(lhs)
+            end, { desc = "Keep one editing window and the Sess sidebar" })
+        end
     end
 end
 
@@ -1442,6 +1536,9 @@ function M.configure(options)
         else
             log.warn("sidebar toggle key is already mapped: " .. state.options.toggle_key)
         end
+    end
+    if state.options.enabled then
+        install_only_mappings()
     end
 end
 
@@ -1540,7 +1637,11 @@ function M.open()
             return false, err
         end
         state.open = true
-        install_mappings()
+        local installed, map_err = pcall(install_mappings)
+        if not installed then
+            local closed, close_err = close_sidebar()
+            return false, tostring(map_err) .. (closed and "" or ("; " .. close_err))
+        end
         local candidate, build_err = build(snapshot)
         if not candidate then
             close_sidebar()
@@ -1757,7 +1858,9 @@ end
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
     pattern = "SessLoaded",
-    callback = queue_switch_refresh,
+    callback = function()
+        queue_switch_refresh(true)
+    end,
 })
 
 vim.api.nvim_create_autocmd("User", {

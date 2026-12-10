@@ -70,6 +70,12 @@ Operation modules follow this ordering:
 
 The guard remains held through post-operation observers. Rollback is limited to reversible editor changes and never claims to undo arbitrary sourced Vimscript or user callbacks.
 
+Current-session unload and delete commit removal, clear the previous selection,
+and use the load lifecycle to restore that session before publishing removal
+events. If restoration fails, the removal result carries the load diagnostic.
+Runtime state records the explicit clear for the life of the instance until a
+transition establishes a new previous selection.
+
 ### Runtime state
 
 Runtime state is the in-memory source of truth for the current and previous sessions, ordered active sessions, and per-session views. It remembers whether this instance has ever managed a session, independently of current membership. Resume selection is a defensive data-only projection; an exact-permutation helper restores recorded active order after loading the visible selection last (including partial progress). It also owns process-local agent records and focused-agent IDs keyed by canonical session ID. Reads and writes should use defensive copies so callers cannot mutate internal state accidentally. Agents are not initialized from disk and never enter metadata, snapshots, or Vim session files.
@@ -240,13 +246,15 @@ suspension dismisses help and removes its split before captures/layout changes;
 resume reattaches the logically open view after committed or rolled-back
 operations. Persistent terminal views suppress tab autocmds during creation and
 notify the sidebar after a new view opens successfully so it can follow the
-current tab. Lifecycle events refresh current session rows after commit. The
-sidebar selects the attached header when the current ID changes. With
-`show_all_tabs`, editor events rebuild the attached session's tab rows from
-live tabpage handles. Other active sessions use tabs from their captured
-runtime views. Shared rows match agents to the editing window and fall back to
-the editing buffer. The editor remembers the last editing window while
-transient UI has focus. Opening a captured tab restores its session through
+current tab. Lifecycle events refresh current session rows after commit.
+`cursor_follow` controls automatic selection on initial render and successful
+session switches. Tab mode also follows tab handle changes and uses the session
+header when the tab row is hidden. The `"none"` mode uses ordinary selection
+preservation across switches. With `show_all_tabs`, editor events rebuild
+the attached session's tab rows from live tabpage handles. Other active sessions
+use tabs from their captured runtime views. Shared rows match agents to the
+editing window and fall back to the editing buffer. The editor remembers the
+last editing window while transient UI has focus. Opening a captured tab restores its session through
 the lifecycle with that tab selected, before terminals are reconciled and
 post-load observers run. Tab names are tab-local and are captured in runtime
 views and for tabs included in the saved snapshot.
