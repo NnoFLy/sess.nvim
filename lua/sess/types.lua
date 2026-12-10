@@ -21,6 +21,7 @@
 ---@field version integer Currently 1.
 ---@field active_ids Sess.SessionId[] Recorded active order, not all saved sessions.
 ---@field current_id Sess.SessionId?
+---@field previous_id Sess.SessionId? May refer to a saved, inactive session.
 
 ---@class Sess.ResumeResult
 ---@field restored_ids Sess.SessionId[] Committed restores in recorded order.
@@ -138,6 +139,12 @@
 ---@field refresh_interval integer Milliseconds.
 ---@field mouse boolean
 
+---@class Sess.NotificationOptions
+---@field enabled boolean
+---@field done boolean
+---@field blocked boolean
+---@field refresh_interval integer Milliseconds.
+
 ---@class Sess.Opts
 ---@field paths string[]
 ---@field log_level Sess.log_level
@@ -149,3 +156,4 @@
 ---@field keymap Sess.Keymap
 ---@field mark_window Sess.MarkWindowOptions
 ---@field sidebar Sess.SidebarOptions
+---@field notifications Sess.NotificationOptions

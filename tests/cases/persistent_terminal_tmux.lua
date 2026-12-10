@@ -7,6 +7,26 @@ local storage = require("sess.storage")
 local tmux = require("sess.terminal.tmux")
 
 local ok, err = xpcall(function()
+    -- tmux 3.8 can pass its deleted cwd on to new panes, even with a valid client cwd.
+    local server_cwd = fixture.directory("server-cwd")
+    local server = vim.system({
+        "tmux",
+        "-L",
+        "default",
+        "new-session",
+        "-d",
+        "-s",
+        "test-server",
+        "/bin/sh",
+        "-c",
+        "exec sleep 60",
+    }, { cwd = server_cwd, text = true }):wait()
+    assert(server.code == 0, server.stderr)
+    local env = vim.system({ "/usr/bin/env", "-C", "/", "/bin/sh", "-c", ":" }):wait()
+    if env.code == 0 then
+        assert(vim.uv.fs_rmdir(server_cwd))
+    end
+
     local cwd = fixture.directory("cwd with spaces #{pane_pid};")
     local child = fixture.directory("cwd with spaces #{pane_pid};/work|%")
     local outside = fixture.directory("cwd with spaces #{pane_pid};-outside")
@@ -33,7 +53,9 @@ local ok, err = xpcall(function()
     )
     fixture.equal({ cwd }, vim.fn.readfile(cwd .. "/actual-cwd"))
     fixture.equal({}, tmux.discover("foreign"))
-    assert(assert(tmux.capture(completed)):find("QUOTED ; kill-server", 1, true))
+    local output = assert(tmux.capture(completed))
+    assert(output:find("QUOTED ; kill-server", 1, true), output)
+    assert(not output:find("getcwd", 1, true), output)
     local stale = vim.tbl_extend("force", completed, { id = string.rep("0", 32) })
     assert(not tmux.capture(stale))
     assert(not tmux.remove(stale))
@@ -72,12 +94,15 @@ local ok, err = xpcall(function()
     assert(not vim.api.nvim_win_is_valid(sidebar_win))
     fixture.equal(live, vim.api.nvim_get_current_buf())
     local root_label = " ./"
-    fixture.equal(root_label, tabline.tab_name(live_tab))
-    vim.b[live].term_title = "Client title"
-    fixture.equal(root_label, tabline.tab_name(live_tab))
     assert(vim.wait(1000, function()
         return assert(tmux.capture(running)):find("MANAGED READY", 1, true)
     end))
+    -- The first pane query can run before the launcher changes directory.
+    assert(vim.wait(1500, function()
+        return tabline.tab_name(live_tab) == root_label
+    end))
+    vim.b[live].term_title = "Client title"
+    fixture.equal(root_label, tabline.tab_name(live_tab))
 
     local function sidebar_has(text)
         return table

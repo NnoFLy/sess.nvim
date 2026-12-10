@@ -3,8 +3,8 @@ local M = {}
 local MAX_READ_LINES = 200
 local MAX_TOP_LINES = 25
 local MAX_BOTTOM_LINES = 25
-local MAX_CURRENT_PROMPT_LINES = 25
 local MAX_LINE_LENGTH = 1000
+local MAX_SNAPSHOT_LINE_BYTES = 65536
 local MAX_TITLE_LENGTH = 200
 local exited_jobs = {}
 
@@ -65,7 +65,7 @@ local function osc_end(value, start)
     local index = start
     while index <= #value do
         local byte = value:byte(index)
-        if byte == 7 or byte == 156 then -- BEL or C1 ST
+        if byte == 7 or (byte == 156 and not utf8_continuation(value, index)) then -- BEL or C1 ST
             return index, value:sub(start, index - 1), true
         elseif byte == 27 and value:byte(index + 1) == 92 then -- ST (ESC \\)
             return index + 1, value:sub(start, index - 1), true
@@ -224,13 +224,24 @@ end
 
 function M.changedtick(bufnr)
     local ok, value = pcall(vim.api.nvim_buf_get_changedtick, bufnr)
-    return ok and value or nil
+    if not ok then
+        return nil
+    end
+
+    -- Neovim consumes OSC title sequences before rendering buffer lines.
+    -- A title-only update does not necessarily change the buffer revision.
+    local title_ok, title = pcall(vim.api.nvim_buf_get_var, bufnr, "term_title")
+    if title_ok and type(title) == "string" then
+        title = clean_title(truncate(title, MAX_LINE_LENGTH))
+        return value, title
+    end
+    return value
 end
 
 ---@param bufnr integer
 ---@return Sess.AgentScreen
 function M.snapshot(bufnr)
-    local tick = M.changedtick(bufnr)
+    local tick, live_title = M.changedtick(bufnr)
     local ok, count = pcall(vim.api.nvim_buf_line_count, bufnr)
     if not ok then return failed_snapshot(bufnr, tick, count) end
 
@@ -275,11 +286,11 @@ function M.snapshot(bufnr)
         if not recent then return failed_snapshot(bufnr, tick, normalize_error) end
     end
     local last = trim_trailing_blank(recent)
-    local bottom = non_empty_slice(recent, math.max(1, last - MAX_BOTTOM_LINES + 1), last, MAX_BOTTOM_LINES)
-    local top_lines = non_empty_slice(top, 1, #top, MAX_TOP_LINES)
+    local first_bottom = math.max(1, last - MAX_BOTTOM_LINES + 1)
+    local bottom = non_empty_slice(recent, first_bottom, last, MAX_BOTTOM_LINES)
 
     local prompt_index, prompt_text
-    for index = 1, last do
+    for index = first_bottom, last do
         local line = recent[index]:gsub("^%s+", "")
         local marker
         if line:sub(1, #"❯") == "❯" then
@@ -299,22 +310,38 @@ function M.snapshot(bufnr)
         for index = prompt_index + 1, last do
             current_prompt[#current_prompt + 1] = recent[index]
         end
-        while #current_prompt > 0 and is_blank(current_prompt[#current_prompt]) do
-            table.remove(current_prompt)
+    end
+
+    -- Regions overlap and each contributes to the observation's byte budget.
+    -- Preserve the live regions first, then spend the remaining budget on history.
+    local remaining = MAX_SNAPSHOT_LINE_BYTES
+    for _, lines in ipairs({ bottom, current_prompt }) do
+        for _, line in ipairs(lines) do
+            remaining = remaining - #line
         end
-        if #current_prompt > MAX_CURRENT_PROMPT_LINES then
-            for index = #current_prompt, MAX_CURRENT_PROMPT_LINES + 1, -1 do current_prompt[index] = nil end
+    end
+    local first_recent = #recent + 1
+    while first_recent > 1 and #recent[first_recent - 1] <= remaining do
+        first_recent = first_recent - 1
+        remaining = remaining - #recent[first_recent]
+    end
+    local top_lines = {}
+    for _, line in ipairs(non_empty_slice(top, 1, #top, MAX_TOP_LINES)) do
+        if #line > remaining then
+            break
         end
+        top_lines[#top_lines + 1] = line
+        remaining = remaining - #line
     end
 
     return {
         bufnr = bufnr,
         changedtick = tick,
         bottom_lines = bottom,
-        recent_lines = recent,
+        recent_lines = { unpack(recent, first_recent) },
         current_prompt_lines = current_prompt,
         top_lines = top_lines,
-        osc_title = title,
+        osc_title = live_title or title,
         complete = true,
         error = nil,
     }

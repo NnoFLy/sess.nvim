@@ -54,6 +54,32 @@ assert(rows[1].status == "blocked" and rows[1].source == "screen", vim.inspect(r
 rows = discovered:list(session.id, { integration = { source = "worker", seq = 4, status = "blocked" } })
 assert(rows[1].status == "blocked" and rows[1].source == "integration", vim.inspect(rows))
 
+screen.current = {}
+screen.bottom = { "Answer these questions", "enter to submit all" }
+rows = discovered:list(
+    session.id,
+    { integration = { source = "worker", seq = 5, status = "working" } }
+)
+assert(rows[1].status == "blocked" and rows[1].source == "screen", vim.inspect(rows))
+
+for _, flag in ipairs({ "probe_failed", "stale", "skip_state_update" }) do
+    local unreliable_blocker = detector.new(vim.tbl_extend("force", probes, {
+        status = {
+            observe = function(input)
+                local result = status.observe(input)
+                result[flag] = true
+                result.diagnostics = { "screen observation marked " .. flag }
+                return result
+            end,
+        },
+    }))
+    rows = unreliable_blocker:list(session.id, {
+        integration = { source = "worker", seq = 5, status = "done" },
+    })
+    assert(rows[1].status == "done" and rows[1].source == "integration", vim.inspect(rows))
+    fixture.equal({ "screen observation marked " .. flag }, rows[1].diagnostics)
+end
+
 -- An expired/released integration is not an authority. A complete unmatched
 -- snapshot is a fresh unknown/fallback result, not retained working state.
 screen.current = {}

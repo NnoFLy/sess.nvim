@@ -41,6 +41,21 @@ local function current(context)
     return ok, operation_err, resumed, diagnostics
 end
 
+local function resumable(id)
+    local item, err = catalog.get(id)
+    if not item then
+        return nil, err or "session not found"
+    end
+    if vim.fn.isdirectory(item.metadata.cwd) == 0 then
+        return nil, "directory does not exist: " .. item.metadata.cwd
+    end
+    local status, snapshot_err = storage.inspect_snapshot(id)
+    if status ~= "available" then
+        return nil, snapshot_err
+    end
+    return item
+end
+
 local function all(context)
     local resumed, diagnostics = result(), {}
     local ok, err, record = storage.read_resume()
@@ -50,24 +65,15 @@ local function all(context)
 
     local survivors, available = {}, {}
     for _, id in ipairs(record.active_ids) do
-        local item, lookup_err = catalog.get(id)
-        local valid, validation_err
+        local item, validation_err = resumable(id)
         if item then
-            valid, validation_err = load.validate(item)
-            if valid then
-                local status
-                status, validation_err = storage.inspect_snapshot(id)
-                valid = status == "available"
-            end
-        end
-        if item and valid then
             survivors[#survivors + 1] = id
             available[id] = true
         else
             diagnostics[#diagnostics + 1] = "cannot resume "
                 .. id
                 .. ": "
-                .. tostring(lookup_err or validation_err or "session not found")
+                .. tostring(validation_err)
         end
     end
     local selected = available[record.current_id] and record.current_id or survivors[1]
@@ -82,8 +88,19 @@ local function all(context)
     end
     ordered[#ordered + 1] = selected
 
+    local load_context = { hooks = context.hooks, resume = {} }
     for _, id in ipairs(ordered) do
-        local loaded, load_err, _, warnings = load.run(id, nil, context)
+        if id == selected and record.previous_id and record.previous_id ~= selected then
+            local previous, previous_err = resumable(record.previous_id)
+            load_context.resume.previous = previous
+            if not previous then
+                diagnostics[#diagnostics + 1] = "cannot resume previous session "
+                    .. record.previous_id
+                    .. ": "
+                    .. tostring(previous_err)
+            end
+        end
+        local loaded, load_err, _, warnings = load.run(id, nil, load_context)
         vim.list_extend(diagnostics, warnings or {})
         -- Preserve recorded order even on partial progress. Ordinary loads may
         -- select the current session last; observers still see normal commits.

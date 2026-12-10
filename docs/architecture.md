@@ -130,7 +130,25 @@ workload.
 
 ### Runtime agents
 
-The agent API validates registrations and delegates focus to the editor adapter. Detection is composed from injectable adapters: `agent/process_probe.lua` reads process/job trees and identifies commands, `agent/terminal_probe.lua` reads terminal jobs/names/output, `agent/status.lua` performs pure output classification, and `agent/discovery.lua` combines probes with runtime views. The active picker performs best-effort discovery of known agent commands in live terminal buffers. Detected terminal agents classify recent visible output as idle, working, blocked, or unknown. This screen classifier is deliberately conservative and only supplies a fallback; an explicit integration status wins. Discovery is derived runtime state: it never starts/stops processes or writes records merely by opening the picker. Focus is explicitly limited to the current session. Unload and delete remove registered agent records only after destructive editor/storage work and runtime state have committed, before observers run. Failed or cancelled operations preserve them. The active picker reads only active runtime sessions, loads through the lifecycle API, and optionally focuses an existing target as a follow-up action.
+The agent API validates registrations and delegates focus to the editor adapter.
+`agent/process_probe.lua` identifies commands from process and job trees.
+`agent/terminal_probe.lua` reads terminal jobs, names, and output.
+`agent/status.lua` classifies output, and `agent/discovery.lua` combines probes
+with runtime views. The active picker uses these adapters for best-effort
+discovery in live terminal buffers.
+
+The classifier uses recent visible output and, for Codex, the terminal title.
+An explicit integration status takes precedence by default. A fresh,
+high-confidence approval signal from the current prompt or a recognized Codex
+title or footer can override a non-blocking lifecycle integration status.
+Manually attached tmux clients pick up title changes when the pane identity
+probe refreshes.
+
+Discovery only reads runtime state. Focus is limited to the current session.
+Unload and delete remove registered agent records after editor, storage, and
+runtime changes commit and before observers run. Failed or cancelled operations
+preserve the records. The active picker reads active runtime sessions, loads
+through the lifecycle API, and can focus an existing target afterward.
 
 Persistent terminal views expose their live pane records to agent discovery
 from the same read-only tmux check that watches for completion. Ordinary jobs
@@ -201,15 +219,20 @@ layout-replacing operations retain their close-before-transition ordering;
 non-current failures leave the picker and target visible. Refresh guards prevent
 callbacks from recursively triggering refresh/lifecycle work.
 
+The notification monitor starts after session startup and polls active agent
+snapshots independently of the sidebar while a UI is attached. It keeps
+runtime-only transition history and leaves the picker snapshot cache alone.
+Status arbitration and discovery remain in the agent API.
+
 The native sidebar owns its window and polling for each open instance and
-retains its sort, expansion, and cursor view across close/reopen in memory.
+retains its expansion and cursor view across close/reopen in memory.
 The event adapter restores width at setup and visibility after session startup.
 Once the sidebar has opened successfully, exit saves changed preferences. The
-sidebar consumes the same active snapshots, semantic rows and
-search sorting without importing Telescope. Row actions resolve the
-actual cursor row and revalidate live parent IDs; pending tokens span complete
-input prompts, reject competing refresh/actions, and invalidate late callbacks
-on close/reopen. Mutations remain API/lifecycle-owned. Shared mark assignment
+sidebar consumes shared active snapshots and semantic rows in snapshot order.
+Row actions resolve the actual cursor row and revalidate live parent IDs.
+Pending tokens span complete input prompts, reject competing refresh/actions,
+and invalidate late callbacks on close/reopen. Mutations remain
+API/lifecycle-owned. Shared mark assignment
 and safe-unload confirmation adapters accept an optional owner-liveness check
 before accepting prompt results. `ui/sidebar_help.lua` owns only the temporary
 native scrollable help window and origin-focus restoration. Sidebar transient

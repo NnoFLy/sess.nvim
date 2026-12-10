@@ -74,14 +74,16 @@ function M.run(destination, options, context, tab_id)
         return false, pre_err
     end
 
-    item, err = catalog.resolve(item)
-    if not item then
-        return false, err
-    end
+    if callbacks.before_transition then
+        item, err = catalog.resolve(item)
+        if not item then
+            return false, err
+        end
 
-    valid, validation_err = M.validate(item)
-    if not valid then
-        return false, validation_err
+        valid, validation_err = M.validate(item)
+        if not valid then
+            return false, validation_err
+        end
     end
 
     local saved, save_err, outgoing_item, diagnostics = save.outgoing(callbacks)
@@ -129,6 +131,10 @@ function M.run(destination, options, context, tab_id)
     vim.list_extend(diagnostics, restore_diagnostics or {})
     item = save.touch(item, diagnostics)
     commit.activate(item, outgoing_item)
+    if context.resume then
+        -- Replaying saved layouts does not count as switching sessions.
+        state.set_prev_session(context.resume.previous)
+    end
     reconcile(item, diagnostics)
 
     return observer.finish("load", item, callbacks, diagnostics)

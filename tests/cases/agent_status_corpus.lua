@@ -52,7 +52,15 @@ local function screen(name, agent, region, input, state, source, rule, manifest)
     }
 end
 
-screen("Codex interrupt UI", "codex", "bottom_non_empty", { "• Working (2s) · esc to interrupt" }, "working", "screen", "working")
+screen(
+    "Codex interrupt UI",
+    "codex",
+    "codex_activity",
+    { "• Working (2s) · esc to interrupt" },
+    "working",
+    "screen",
+    "working"
+)
 screen("Claude thinking UI", "claude", "bottom_non_empty", { "✳ Thinking..." }, "working", "screen", "claude-working")
 screen("OpenCode thinking UI", "opencode", "bottom_non_empty", { "Thinking..." }, "working", "screen", "opencode-working")
 screen("OpenCode running UI", "opencode", "bottom_non_empty", { "Running..." }, "working", "screen", "opencode-working")
@@ -103,6 +111,36 @@ for _, control in ipairs({
 end
 screen("C1 CSI approval", "codex", "current_prompt", { "\15531m❯ Allow command? [y/n]\1550m" }, "blocked", "screen", "approval")
 
+local long_transcript = {}
+for index = 1, 200 do
+    long_transcript[index] = string.rep("x", 400)
+end
+long_transcript[201] = "❯ "
+screen(
+    "Codex prompt after a long transcript",
+    "codex",
+    "current_prompt",
+    long_transcript,
+    "idle",
+    "screen",
+    "idle-prompt"
+)
+
+for _, old_marker in ipairs({ "❯ Allow command? [y/n]", "❯ " }) do
+    local transcript = { old_marker }
+    for index = 2, 27 do
+        transcript[index] = "Transcript line " .. index
+    end
+    screen(
+        "Codex historical prompt marker " .. old_marker,
+        "codex",
+        "current_prompt",
+        transcript,
+        "unknown",
+        "fallback"
+    )
+end
+
 for _, case in ipairs(fixtures) do
     check("screen/" .. case.name, function()
         local captured = snapshot(case.input)
@@ -139,7 +177,7 @@ end
 check("normalization/read and region bounds", function()
     local lines = {}
     for index = 1, 500 do lines[index] = "line " .. index end
-    lines[460] = "❯ prompt"
+    lines[476] = "❯ prompt"
     local result = snapshot(lines)
     assert(result.complete and #result.recent_lines == 200 and #result.top_lines == 25)
     assert(#result.bottom_lines == 25 and #result.current_prompt_lines == 25)
@@ -148,6 +186,11 @@ end)
 check("normalization/title bound", function()
     local result = snapshot({ "\27]0;" .. string.rep("t", 300) .. "\7" })
     assert(#result.osc_title == 200)
+end)
+check("normalization/UTF-8 in OSC title", function()
+    local result = snapshot({ "\27]2; Ü progress: 42%\7visible text" })
+    fixture.equal(" Ü progress: 42%", result.osc_title)
+    fixture.equal({ "visible text" }, result.recent_lines)
 end)
 
 for _, case in ipairs({

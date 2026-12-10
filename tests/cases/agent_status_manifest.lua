@@ -114,7 +114,7 @@ assert(built_in.evidence[1] == "Allow command? [y/n]")
 
 built_in = status.observe({
     name = "codex",
-    screen = screen({ bottom_lines = { "unrelated text", "Working...", "draft text" } }),
+    screen = screen({ bottom_lines = { "unrelated text", "Working...", "› draft text" } }),
 })
 assert(built_in.state == "working")
 fixture.equal({ "Working..." }, built_in.evidence)

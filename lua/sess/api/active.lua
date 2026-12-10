@@ -37,6 +37,7 @@ local function new_snapshot()
         marks_by_id = {},
         marks_loaded = false,
         agents_loaded_by_id = {},
+        agent_membership_uncertain_by_id = {},
         stale_by_id = {},
         current_id = current and current.id or nil,
         diagnostics = {},
@@ -146,10 +147,8 @@ local function add_marks(result)
 end
 
 local function add_agents(result, session, previous)
-    local called, listed, list_err, found, focused_id, diagnostics = pcall(
-        agents.snapshot_active,
-        session.id
-    )
+    local called, listed, list_err, found, focused_id, diagnostics, membership_uncertain =
+        pcall(agents.snapshot_active, session.id)
     local stale = false
     if not called then
         append_diagnostic(result, string.format(
@@ -187,6 +186,7 @@ local function add_agents(result, session, previous)
         end
     end
     result.stale_by_id[session.id] = stale or probe_failed or nil
+    result.agent_membership_uncertain_by_id[session.id] = stale or membership_uncertain or nil
     -- When discovery succeeds, its membership is current even if some status
     -- probes failed. Reusing the whole prior list would bring back closed agents.
     if stale and previous then
@@ -259,7 +259,9 @@ function M.snapshot_async(callback, options)
         complete_snapshot(result)
         -- Cache only completed snapshots; cancelled or partial results must not
         -- seed the next picker's initial view.
-        cached_snapshot = vim.deepcopy(result)
+        if options.cache ~= false then
+            cached_snapshot = vim.deepcopy(result)
+        end
         local ok, err = pcall(callback, result)
         if not ok then
             report_error(err)

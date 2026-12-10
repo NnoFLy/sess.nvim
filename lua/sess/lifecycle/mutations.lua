@@ -191,4 +191,27 @@ function M.toggle_pin(destination, context)
     return observer.finish("pin", updated, context.hooks)
 end
 
+function M.move_active(id, direction)
+    if direction ~= -1 and direction ~= 1 then
+        return false, "active session move must be one position up or down"
+    end
+    local ids, index = {}, nil
+    for i, session in ipairs(state.get_active_sessions()) do
+        ids[i] = session.id
+        if session.id == id then
+            index = i
+        end
+    end
+    if not index then
+        return false, "selected session is no longer active"
+    end
+    local neighbor = index + direction
+    if not ids[neighbor] then
+        return true, nil, false
+    end
+    ids[index], ids[neighbor] = ids[neighbor], ids[index]
+    local ok, err = state.set_active_order(ids)
+    return ok, err, ok
+end
+
 return M

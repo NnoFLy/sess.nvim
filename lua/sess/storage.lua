@@ -801,9 +801,9 @@ local function validate_metadata(data)
         return nil, "invalid session metadata: field cwd must be a non-empty path"
     end
 
-    local canonical_cwd = path_utils.canonical_absolute(data.cwd)
-    if not canonical_cwd or canonical_cwd ~= data.cwd then
-        return nil, "invalid session metadata: field cwd must be an absolute canonical path"
+    -- The saved path remains valid if a directory is later replaced by a symlink.
+    if path_utils.normalize_absolute(data.cwd) ~= data.cwd then
+        return nil, "invalid session metadata: field cwd must be a normalized absolute path"
     end
 
     local timestamps = { data.created_at, data.last_used_at }
@@ -1236,7 +1236,12 @@ local function validate_resume(record)
         return false, "unsupported resume record version"
     end
     for field in pairs(record) do
-        if field ~= "version" and field ~= "active_ids" and field ~= "current_id" then
+        if
+            field ~= "version"
+            and field ~= "active_ids"
+            and field ~= "current_id"
+            and field ~= "previous_id"
+        then
             return false, "invalid resume record: unexpected field " .. tostring(field)
         end
     end
@@ -1261,6 +1266,15 @@ local function validate_resume(record)
         end
         if not seen[record.current_id] then
             return false, "invalid resume record: current_id must be active"
+        end
+    end
+    if record.previous_id ~= nil then
+        local valid, err = validate_id(record.previous_id)
+        if not valid then
+            return false, "invalid resume record: " .. err
+        end
+        if record.previous_id == record.current_id then
+            return false, "invalid resume record: previous_id must differ from current_id"
         end
     end
     return true
@@ -1724,7 +1738,7 @@ local function update_catalog_record(id, metadata)
 end
 
 ---@param id Sess.SessionId
----@return boolean
+---@return boolean, string?
 function M.exists(id)
     local ok = validate_id(id)
 

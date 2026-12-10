@@ -155,7 +155,7 @@ local targeted = { "rr", "uu", "dd", "<C-b>", "um", "p", "<C-y>", "<C-o>", "<CR>
 local lines = vim.api.nvim_buf_line_count(buf)
 count = #calls
 local prompt_count = #prompts
-for _, line in ipairs({ 1, 2, lines - 3, lines - 2, lines - 1, lines }) do
+for _, line in ipairs({ 1, 2, lines }) do
     cursor(line)
     for _, lhs in ipairs(targeted) do
         key(lhs)
@@ -168,11 +168,11 @@ fixture.equal(prompt_count, #prompts)
 -- Tab on an agent toggles the parent; mixed expansion collapses all.
 cursor(4)
 key("<Tab>")
-fixture.equal(9, vim.api.nvim_buf_line_count(buf)) -- the current session still shows its tab
+fixture.equal(6, vim.api.nvim_buf_line_count(buf)) -- the current session still shows its tab
 key("<S-Tab>")
-fixture.equal(8, vim.api.nvim_buf_line_count(buf)) -- both collapsed
+fixture.equal(5, vim.api.nvim_buf_line_count(buf)) -- both collapsed
 key("<S-Tab>")
-fixture.equal(10, vim.api.nvim_buf_line_count(buf)) -- both expanded
+fixture.equal(7, vim.api.nvim_buf_line_count(buf)) -- both expanded
 local before = refreshes
 cursor(1)
 key("r")

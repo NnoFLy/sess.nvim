@@ -41,8 +41,15 @@ function M.display(value, root)
     return vim.fn.fnamemodify(value, ":~")
 end
 
-local function normalize(value)
-    local ok, normalized = pcall(vim.fs.normalize, value)
+--- Normalize an absolute path without consulting the filesystem.
+---@param value unknown
+---@return string?
+function M.normalize_absolute(value)
+    if not M.is_absolute(value) then
+        return nil
+    end
+
+    local ok, normalized = pcall(vim.fs.normalize, value, { expand_env = false })
     if not ok or type(normalized) ~= "string" or normalized == "" then
         return nil
     end
@@ -53,21 +60,17 @@ end
 ---@param value string
 ---@return string?
 function M.canonical_absolute(value)
-    if not M.is_absolute(value) then
-        return nil
-    end
-
-    local normalized = normalize(value)
+    local normalized = M.normalize_absolute(value)
     if not normalized then
         return nil
     end
 
     local realpath_ok, realpath = pcall(vim.uv.fs_realpath, normalized)
-    if realpath_ok and type(realpath) == "string" and realpath ~= "" then
-        normalized = realpath
+    if realpath_ok and realpath then
+        return M.normalize_absolute(realpath)
     end
 
-    return normalize(normalized)
+    return normalized
 end
 
 ---@param value string

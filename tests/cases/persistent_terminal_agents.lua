@@ -56,7 +56,22 @@ local ok, err = xpcall(function()
     wait_for_agent(ordinary, vim.fn.jobpid(job), "job-process-tree")
     vim.api.nvim_buf_delete(ordinary, { force = true })
 
-    local launch = "printf 'AGENT READY\\n'; exec " .. vim.fn.shellescape(executable) .. " 30"
+    local launch = table.concat({
+        "stty -echo",
+        vim.fn.shellescape(executable) .. " 30 &",
+        "printf 'AGENT READY\\n› \\n'",
+        "read -r input || exit",
+        "printf '◦ Working (2s • esc to interrupt)\\n\\n› Ask Codex to do anything\\n  ? for shortcuts\\n'",
+        "read -r input || exit",
+        "printf '› Ask Codex to do anything\\n'",
+        "read -r input || exit",
+        "printf '\\033]2;⠋ project | work\\007'",
+        "read -r input || exit",
+        "printf '\\033]2;Action Required\\007'",
+        "read -r input || exit",
+        "printf '\\033]2;project\\007'",
+        "wait",
+    }, "\n")
     local managed = assert(tmux.create(session.id, cwd, "/bin/sh", launch))
     assert(views.open(managed, true))
     local first = vim.api.nvim_get_current_buf()
@@ -70,6 +85,29 @@ local ok, err = xpcall(function()
     )
     wait_for_agent(first, managed.pid, "tmux-pane-process-tree")
     wait_for_pane_output(first)
+
+    local function wait_for_status(expected)
+        assert(
+            vim.wait(1500, function()
+                local listed, list_err, agents = api.agent.snapshot_active(session.id)
+                assert(listed, list_err)
+                return #agents == 1 and agents[1].status == expected
+            end, 20),
+            "expected managed agent status " .. expected
+        )
+    end
+    wait_for_status("idle")
+    command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
+    wait_for_status("working")
+    command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
+    wait_for_status("done")
+    -- The following reads change only the pane title.
+    command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
+    wait_for_status("working")
+    command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
+    wait_for_status("blocked")
+    command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
+    wait_for_status("idle")
 
     local function pane_check_returns(result)
         local system = vim.system
@@ -130,6 +168,37 @@ local ok, err = xpcall(function()
     assert(views.history(assert(tmux.resolve(managed))))
     no_agents()
 
+    local waiting = assert(
+        tmux.create(
+            session.id,
+            cwd,
+            "/bin/sh",
+            "read -r input || exit; " .. vim.fn.shellescape(executable) .. " 30 & wait"
+        )
+    )
+    assert(views.open(waiting, true))
+    local sidebar = require("sess.ui.sidebar")
+    sidebar.configure({ refresh_interval = 100 })
+    local listed_waiting, waiting_err, waiting_agents = api.agent.snapshot_active(session.id)
+    assert(listed_waiting, waiting_err)
+    fixture.equal({}, waiting_agents)
+    assert(sidebar.open())
+    local sidebar_buf = vim.api.nvim_get_current_buf()
+    command({ "tmux", "-L", "default", "send-keys", "-t", waiting.pane, "Enter" })
+    assert(
+        vim.wait(2000, function()
+            local lines = vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false)
+            return table.concat(lines, "\n"):find("codex", 1, true)
+        end, 20),
+        "the open sidebar did not discover the newly started managed agent"
+    )
+    assert(sidebar.close())
+    command({ "tmux", "-L", "default", "kill-pane", "-t", waiting.pane })
+    assert(vim.wait(1500, function()
+        local ok, _, agents = api.agent.snapshot_active(session.id)
+        return ok and #agents == 0
+    end, 20))
+
     command({ "tmux", "-S", socket, "new-session", "-d", "-s", "external", executable, "30" })
     local pane = vim.system({
         "tmux",
@@ -154,6 +223,19 @@ local ok, err = xpcall(function()
     )
     assert(external_job > 0)
     wait_for_agent(external, tonumber(pane.stdout), "tmux-pane-process-tree")
+    command({
+        "tmux",
+        "-S",
+        socket,
+        "select-pane",
+        "-t",
+        "external:0.0",
+        "-T",
+        "⠋ project | work",
+    })
+    local external_ok, external_err, external_agents = api.agent.list(session.id)
+    assert(external_ok, external_err)
+    fixture.equal("working", external_agents[1].status)
 end, debug.traceback)
 
 vim.system({ "tmux", "-S", socket, "kill-server" }):wait(1000)

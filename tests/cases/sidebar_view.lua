@@ -31,49 +31,20 @@ local buf = vim.api.nvim_get_current_buf()
 local function key(lhs)
     return vim.fn.maparg(lhs, "n", false, true).callback()
 end
-local function order(expected, mode)
+local function order(expected)
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    fixture.equal(#expected + 3, #lines)
     for index, name in ipairs(expected) do
         assert(lines[index + 2]:find(name, 1, true), vim.inspect(lines))
     end
-    fixture.equal({ "sort: " .. mode, "", "? - Help" }, vim.list_slice(lines, #lines - 2))
+    fixture.equal(lines[2], lines[#lines])
 end
-order({ "Zulu", "Beta", "Alpha" }, "default")
-vim.api.nvim_win_set_cursor(win, { 1, 0 }) -- view-wide sort works off-row
-key("<C-s>")
-fixture.equal({ 1, 0 }, vim.api.nvim_win_get_cursor(win))
-order({ "Beta", "Alpha", "Zulu" }, "recent")
-key("<C-s>")
-order({ "Beta", "Alpha", "Zulu" }, "pinned")
-key("<C-s>")
-order({ "Zulu", "Beta", "Alpha" }, "activity")
-key("<C-s>")
-order({ "Alpha", "Beta", "Zulu" }, "name")
-assert(sidebar.refresh())
-order({ "Alpha", "Beta", "Zulu" }, "name")
+order({ "Zulu", "Beta", "Alpha" })
+for _, mapping in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+    assert(mapping.lhs:lower() ~= "<c-s>", vim.inspect(mapping))
+end
+
 local rows = require("sess.ui.rows")
-local original_build = rows.build_active
-rows.build_active = function()
-    error("sort build failure")
-end
-key("<C-s>")
-rows.build_active = original_build
-order({ "Alpha", "Beta", "Zulu" }, "name")
-local original_set_lines = vim.api.nvim_buf_set_lines
-local failed = false
-vim.api.nvim_buf_set_lines = function(target, ...)
-    if target == buf and not failed then
-        failed = true
-        error("sort render failure")
-    end
-    return original_set_lines(target, ...)
-end
-key("<C-s>")
-vim.api.nvim_buf_set_lines = original_set_lines
-assert(failed)
-order({ "Alpha", "Beta", "Zulu" }, "name")
-key("<C-s>")
-order({ "Zulu", "Beta", "Alpha" }, "default")
 
 -- Pin display is opt-in for the sidebar; Telescope's shared default is unchanged.
 local default_rows = rows.build_active(snapshot, {})
@@ -128,7 +99,6 @@ for _, lhs in ipairs({
     "p",
     "<C-y>",
     "<C-o>",
-    "<C-s>",
     "?",
     "q",
     "<Esc>",
@@ -137,6 +107,7 @@ for _, lhs in ipairs({
 }) do
     assert(text:find(lhs, 1, true), lhs)
 end
+assert(not text:find("<C-s>", 1, true))
 assert(text:find("cursor is not on a session/agent row", 1, true))
 local capture = require("sess.editor").capture()
 assert(not capture.buffers[buf] and not capture.buffers[help_buf])
@@ -169,10 +140,12 @@ assert(sidebar.close())
 assert(not vim.api.nvim_win_is_valid(help_win) and not vim.api.nvim_buf_is_valid(help_buf))
 assert(sidebar.open())
 win, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
-order({ "Zulu", "Beta", "Alpha" }, "default")
-key("<C-s>")
+order({ "Zulu", "Beta", "Alpha" })
+snapshot.sessions = { sessions[3], sessions[1], sessions[2] }
+assert(sidebar.refresh())
+order({ "Alpha", "Zulu", "Beta" })
 assert(sidebar.close())
 assert(sidebar.open())
 win, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
-order({ "Beta", "Alpha", "Zulu" }, "recent")
+order({ "Alpha", "Zulu", "Beta" })
 assert(sidebar.close())

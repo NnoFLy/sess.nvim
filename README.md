@@ -70,6 +70,12 @@ require("sess").setup({
     },
     terminal_icons = true,
     tabline = { enabled = true },
+    notifications = {
+        enabled = true,
+        done = true,
+        blocked = true,
+        refresh_interval = 1000, -- milliseconds
+    },
     sidebar = {
         enabled = true,
         start_open = false,
@@ -92,6 +98,9 @@ recorded order, with its current session visible. Saved-only sessions stay
 inactive. Choose `"none"` to disable automatic loading; booleans are rejected.
 Omitted/nil configuration uses the default.
 
+On Neovim versions with `:restart`, `"all"` also resumes the managed sessions
+when Neovim carries over a Sess snapshot as its current session.
+
 Both loading modes skip explicit files/directories, stdin, `-S`, `-c`, `+cmd`,
 `--cmd`, late setup, and existing sessions. Typed input before the deferred attempt
 cancels restoration; programmatic plugin buffers (even modified), splits, floats,
@@ -106,7 +115,8 @@ back to cwd creation. Unusable resume entries are skipped with warnings;
 execution failures stop further restores and retain earlier commits.
 
 Normal managed exits remember active membership and current selection in every
-mode, including `"none"`. A never-managed one-off edit leaves history untouched;
+mode, including `"none"`. They also remember the previous session for `:Sess last`
+when resuming in `"all"` mode. A never-managed one-off edit leaves history untouched;
 unloading every session remembers an empty set. `auto_save` and
 `exclude_filetypes` still control current-session exit snapshots, not membership
 bookkeeping. Required save failures prevent publication. The last successful
@@ -119,8 +129,9 @@ repair or deletion. See `:help sess-resume` for ordering and failure details.
 
 `:Sess sidebar` toggles the optional native sidebar. It shows active sessions
 and agents, refreshes while open, and preserves selection across tab changes.
-Agents with a recognized input prompt show as idle, including when the prompt
-contains a suggestion or draft. An undetermined status displays as unknown.
+A recognized input prompt shows as idle on startup, including when it contains
+a suggestion or draft. When a working agent returns to a recognized prompt,
+it shows as done. An undetermined status displays as unknown.
 Repeated diagnostics from completed refreshes appear once while they persist in
 the open sidebar.
 Resize the sidebar by dragging its split separator or running
@@ -156,32 +167,50 @@ Custom names appear in the built-in native tabline and are saved for tabs
 included in the editor snapshot. A tab containing only persistent terminal or
 history views keeps its name during in-process session switches.
 Set `sidebar.show_all_tabs = false` to show only agents under expanded sessions.
+The sidebar picks up agents started inside an already open persistent tmux terminal.
 The sidebar refreshes when a terminal job exits or its buffer unloads, removing
 the detected agent when its target is gone.
-The cursor can move freely onto the title, separators, and footer without
-refresh snapping it back to a session or agent.
-The footer shows `sort: <state>`, a blank line, then `? - Help`.
-All mappings are fixed, buffer-local normal-mode keys:
+The cursor can move freely onto the title and separators without refresh
+snapping it back to a session or agent.
+You can switch sessions while the sidebar refreshes in the background.
+Sidebar normal-mode keys:
 
 | Keys | Action |
 | --- | --- |
 | `<CR>` | Open the selected tab, switching sessions if needed, or load a session and focus its selected or remembered agent. |
 | `<Tab>` / `<S-Tab>` | Toggle parent expansion / collapse all if any expanded, else expand all. |
-| `<C-j>` / `<C-k>` | Next / previous session header. |
+| `<C-j>` / `<C-k>` | Next / previous session header, wrapping. |
 | `r` / `<C-r>` | Refresh. |
 | `rr` / `uu` / `dd` | Rename the selected session or a tab in the current session / safely unload the session / confirm session deletion. |
 | `<C-b>` / `um` | Assign / clear mark. |
 | `p` / `<C-y>` | Toggle pin / copy full cwd to the `+` register. |
 | `<C-o>` | Focus the selected agent in the current session. A tab row focuses that tab's copy. |
-| `<C-s>` | Cycle sort: default → recent → pinned → activity → name. |
 | `?` / `q` / `<Esc>` | Scrollable help / close (in help, dismiss help). |
 
 Help lists available actions first, followed by dimmed unavailable actions grouped
 under a `▸` heading for each shared reason.
 
+`:Sess next` and `:Sess prev` move between session headers when the sidebar
+has focus. From an editing window they switch active sessions in sidebar
+order, even with the sidebar closed. Both wrap at the ends.
+`:Sess move up` and `:Sess move down` reorder the selected session when the
+sidebar has focus and the current session from an editing window, even with
+the sidebar closed. Reordering stops at the ends. A clean exit saves the order for
+`smart_auto_load = "all"`.
+
+You can bind the commands directly. The Lua helpers also return an error
+for callers that handle failures themselves.
+
+```lua
+vim.keymap.set("n", "<C-M-j>", "<Cmd>Sess next<CR>")
+vim.keymap.set("n", "<C-M-k>", "<Cmd>Sess prev<CR>")
+vim.keymap.set("n", "<C-M-S-j>", "<Cmd>Sess move down<CR>")
+vim.keymap.set("n", "<C-M-S-k>", "<Cmd>Sess move up<CR>")
+```
+
 Row actions require the cursor on a session, tab, or agent row. Session
-operations on child rows target their parent. Title, separator and footer lines
-never act on a remembered selection. Sort, expansion, and the cursor view are
+operations on child rows target their parent. Title and separator lines
+never act on a remembered selection. Expansion and the cursor view are
 remembered when the sidebar is reopened in the same Neovim instance. Headers
 show pins and existing marks. A click selects and a double-click accepts when
 mouse reporting is enabled; Sess.nvim never changes the global `mouse` option.
@@ -244,13 +273,15 @@ for your own autocommands.
 | `:Sess unload [target]` | Close resources owned exclusively by a session. |
 | `:Sess pin [target]` | Toggle a session's pinned state. |
 | `:Sess rename [target] [name]` | Rename a session. |
-| `:Sess delete [target]` | Move a session to private trash. |
+| `:Sess delete [target]` | Move a session to trash. |
 | `:Sess restore [target]` | Restore a deleted session or open the restore picker. |
 | `:Sess mark @mark [target]` | Assign a persistent mark to a session. |
 | `:Sess unmark @mark` | Remove a mark. |
 | `:Sess list` | Open the Telescope session picker. |
 | `:Sess active` | Show active sessions and their agents in Telescope. |
 | `:Sess sidebar` | Toggle the optional native active-session sidebar. |
+| `:Sess next` / `:Sess prev` | Navigate session headers or switch active sessions in sidebar order. |
+| `:Sess move up` / `:Sess move down` | Reorder the sidebar selection or the current session, depending on focus. |
 
 For example:
 
@@ -302,7 +333,9 @@ terminals found in tmux, and repeated loads reuse existing views. Sess snapshots
 omit the terminal and history views. Normal files and ordinary Neovim terminals
 follow the usual session behavior.
 
-Persistent terminals require tmux with the options used by tmux 3.8. Safe Stop
+Persistent terminals require tmux with the options used by tmux 3.8. Where
+`/usr/bin/env -C` is available, new shells start in the requested directory
+even if the tmux server's original directory was deleted. Safe Stop
 of running workloads requires Linux and pidfd support in the kernel and system
 C library. A shell or job can still exit normally and be removed on a system
 without that support. Descendants that move into a separate OS process session
@@ -324,9 +357,15 @@ Switching back restores the session without reloading its snapshot.
 Sessions can share buffers, so a file that is already open is usually reused.
 Window IDs and some plugin-specific window settings may change.
 
-Sess.nvim reports and skips corrupt or incompatible records. It does not
-silently repair or delete them. Unload refuses to discard unconfirmed edits or
-running jobs, and persistence failures are returned to callers.
+Sess.nvim reports and preserves corrupt or incompatible records. You can still
+explicitly create or restore a session when other records are unreadable.
+These operations check for conflicts with readable records and protect occupied
+IDs. A saved project path remains usable if it becomes a symlink.
+
+A mark for a deleted session works again when you restore that session with
+`:Sess restore <id>`. Use `:Sess unmark @<mark>` to remove the binding.
+Unload refuses to discard unconfirmed edits or running jobs, and persistence
+failures are returned to callers.
 
 Run `:checkhealth sess` to check setup, storage access, metadata, and snapshots.
 
@@ -367,10 +406,20 @@ Agent state is runtime-only and is never stored in session snapshots. Detected
 and registered agents are shown by `:Sess active`. Discovery checks ordinary
 terminal jobs, live persistent terminal panes, and the active pane of manually
 attached tmux clients when their server and client can be resolved.
-Status detection reads the local terminal display. A manually attached tmux
-client's status bar or other panes can obscure the agent's prompt.
+Status detection reads the local terminal display. For Codex, it also uses
+working and approval signals from the terminal title. A manually attached
+tmux client's status bar or other panes can obscure the agent's prompt.
 See [`:help sess-api`](doc/sessionizer.txt) for the agent integration API and full
 failure behavior.
+
+Neovim notifies you when an agent finishes or needs input in any active
+session, including with the sidebar closed. The first status observed for
+each agent is recorded silently. Each poll groups agents that finish or need
+input into one `vim.notify` message per status, with requests for input first.
+Each notice identifies the agents and their sessions. Polling runs while a
+Neovim UI is attached and can miss brief changes between polls. Set
+`notifications.done` or `notifications.blocked` to `false` to turn off that
+event, or `notifications.enabled = false` to disable agent notifications.
 
 ## Hooks and events
 

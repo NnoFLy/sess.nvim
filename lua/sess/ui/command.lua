@@ -13,7 +13,10 @@ local specs = {
     list = { handler = commands.list, max_args = 0, reports_failure = true },
     load = { handler = commands.load, max_args = 1, completion = { kind = "session-or-path", arg = 1 }, reports_failure = true },
     mark = { handler = commands.mark, max_args = 2, completion = { kind = "mark-target", arg = 1 }, reports_failure = true },
+    move = { handler = commands.move, max_args = 1, completion = "move-direction" },
+    next = { handler = commands.next, max_args = 0 },
     pin = { handler = commands.pin, max_args = 1, completion = "session", reports_failure = true },
+    prev = { handler = commands.prev, max_args = 0 },
     rename = { handler = commands.rename, max_args = 2, completion = { kind = "session", arg = 1 }, reports_failure = true },
     restore = { handler = commands.restore, max_args = 1, completion = "deleted-session", reports_failure = true },
     save = { handler = commands.save, max_args = 0, reports_failure = true },
@@ -25,7 +28,9 @@ local specs = {
 }
 
 local function command_available(name)
-    if name ~= "sidebar" then return true end
+    if name ~= "sidebar" then
+        return true
+    end
     return api.opts.is_setup() and api.opts.get().sidebar.enabled
 end
 
@@ -189,13 +194,14 @@ local function complete(arg_lead, cmdline, cursorpos)
     local completion_kind = type(spec.completion) == "table" and spec.completion.kind
         or spec.completion
     local completion_arg = type(spec.completion) == "table" and spec.completion.arg or 1
-    if completion_kind == "deleted-session" then
-        local arguments = rest:gsub("\\.", "_")
-        local _, completed_args = arguments:gsub("%S+", "")
-        if completed_args > 0 and not arguments:match("%s$") then
-            completed_args = completed_args - 1
+    if completion_kind == "move-direction" then
+        if count_completed_arguments(rest) == 0 then
+            return filter_by_pattern({ "down", "up" }, arg_lead)
         end
-        if completed_args == 0 then
+        return {}
+    end
+    if completion_kind == "deleted-session" then
+        if count_completed_arguments(rest) == 0 then
             return escaped_matches(deleted_session_names(), arg_lead:gsub("\\(.)", "%1"))
         end
         return {}

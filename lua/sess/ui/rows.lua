@@ -507,21 +507,24 @@ function M.build_active(view, options)
     local agents_by_id = type(view.agents_by_id) == "table" and view.agents_by_id or {}
     local marks = type(view.marks_by_id) == "table" and view.marks_by_id or {}
     local expanded = options.expanded or view.expanded or {}
-    local sorted = search.sort_sessions(sessions, options.sort, function(session)
-        return {
-            mark = marks[session.id],
-            current = view.current_id == session.id,
-            active = true,
-            previous = view.previous_id == session.id,
-            agents = type(agents_by_id[session.id]) == "table" and agents_by_id[session.id] or {},
-        }
-    end)
+    if options.sort and options.sort ~= "default" then
+        sessions = search.sort_sessions(sessions, options.sort, function(session)
+            return {
+                mark = marks[session.id],
+                current = view.current_id == session.id,
+                active = true,
+                previous = view.previous_id == session.id,
+                agents = type(agents_by_id[session.id]) == "table" and agents_by_id[session.id]
+                    or {},
+            }
+        end)
+    end
 
     local widths = { mark = 2, session_name = 0, agent_name = 0, status = 0 }
     for _, mark in pairs(marks) do
         widths.mark = math.max(widths.mark, display.display_width(text(mark)))
     end
-    for _, session in ipairs(sorted) do
+    for _, session in ipairs(sessions) do
         local metadata = type(session.metadata) == "table" and session.metadata or {}
         widths.session_name =
             math.max(widths.session_name, display.display_width(text(metadata.name)))
@@ -538,7 +541,7 @@ function M.build_active(view, options)
     end
 
     local rows = {}
-    for _, session in ipairs(sorted) do
+    for _, session in ipairs(sessions) do
         local session_key = M.session_key(session.id)
         local is_expanded = expanded[session_key] == true or expanded[session.id] == true
         local header, agents, mark, group_fields, group_ordinal =
@@ -623,7 +626,7 @@ function M.build_active(view, options)
     return rows,
         {
             count = #rows,
-            session_count = #sorted,
+            session_count = #sessions,
             generation = view.generation or view.snapshot_generation,
             diagnostics = copy(view.diagnostics or {}),
         }

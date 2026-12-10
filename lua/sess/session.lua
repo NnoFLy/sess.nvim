@@ -36,7 +36,6 @@ local function same_cwd(left, right)
 end
 
 local function default_name(cwd)
-    cwd = vim.fs.normalize(cwd)
     if cwd == "/" then
         return "root"
     end
@@ -149,7 +148,7 @@ function M.get_by_name(name)
 end
 
 ---@param opts Sess.CreateOpts?
----@return Sess.Session?, string?
+---@return Sess.Session?, string?, string[]?
 function M.prepare_create(opts)
     opts = opts or {}
     if type(opts) ~= "table" then
@@ -157,8 +156,8 @@ function M.prepare_create(opts)
     end
 
     local sessions, scan_err, diagnostics = M.list()
-    if scan_err or #diagnostics > 0 then
-        return nil, scan_err or ("cannot verify uniqueness: " .. table.concat(diagnostics, "; "))
+    if scan_err then
+        return nil, scan_err
     end
 
     if opts.id ~= nil then
@@ -167,7 +166,11 @@ function M.prepare_create(opts)
             return nil, id_err
         end
 
-        if storage.exists(opts.id) then
+        local exists, exists_err = storage.exists(opts.id)
+        if exists_err then
+            return nil, exists_err
+        end
+        if exists then
             return nil, "session already exists: " .. opts.id
         end
     end
@@ -218,12 +221,12 @@ function M.prepare_create(opts)
         pinned = false,
     }
 
-    return { id = id, metadata = metadata }
+    return { id = id, metadata = metadata }, nil, diagnostics
 end
 
 function M.create(opts)
-    local item, create_err, _, lock_diagnostic = storage.with_create_lock(function()
-        local prepared, prepare_err = M.prepare_create(opts)
+    local item, create_err, diagnostics, lock_diagnostic = storage.with_create_lock(function()
+        local prepared, prepare_err, scan_diagnostics = M.prepare_create(opts)
         if not prepared then
             return nil, prepare_err
         end
@@ -233,13 +236,16 @@ function M.create(opts)
             return nil, metadata_err
         end
 
-        return prepared
+        return prepared, nil, scan_diagnostics
     end)
     if not item then
         return nil, create_err
     end
 
-    return item, nil, lock_diagnostic
+    if lock_diagnostic then
+        append_unique(diagnostics, { lock_diagnostic })
+    end
+    return item, nil, diagnostics
 end
 
 ---@param id Sess.SessionId
@@ -454,15 +460,12 @@ function M.restore(key)
             end
         end
         if not entry then
-            return nil, "deleted session not found: " .. tostring(key), "not-found", trash_diagnostics
+            return nil, "deleted session not found: " .. tostring(key), trash_diagnostics
         end
 
         local sessions, scan_err, session_diagnostics = M.list()
-        if scan_err or #session_diagnostics > 0 then
-            return nil,
-                scan_err or ("cannot verify uniqueness: " .. table.concat(session_diagnostics, "; ")),
-                "storage",
-                trash_diagnostics
+        if scan_err then
+            return nil, scan_err, trash_diagnostics
         end
 
         local name = entry.metadata.name:lower()
@@ -479,7 +482,7 @@ function M.restore(key)
         -- this catches changes made by non-cooperating writers as well.
         local fresh_entries, fresh_err, fresh_diagnostics = storage.list_trash()
         if fresh_err then
-            return nil, fresh_err, "storage", trash_diagnostics
+            return nil, fresh_err, trash_diagnostics
         end
         local fresh
         for _, candidate in ipairs(fresh_entries) do
@@ -504,7 +507,10 @@ function M.restore(key)
             return nil, restore_err
         end
         append_unique(trash_diagnostics, fresh_diagnostics)
-        return { id = restored_entry.id, metadata = restored_entry.metadata }, nil, trash_diagnostics
+        append_unique(trash_diagnostics, session_diagnostics)
+        return { id = restored_entry.id, metadata = restored_entry.metadata },
+            nil,
+            trash_diagnostics
     end)
     if not restored then
         return nil, err or "failed to restore deleted session", diagnostics

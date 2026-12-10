@@ -22,6 +22,8 @@ local regions = {
     recent = true,
     top_non_empty = true,
     osc_title = true,
+    codex_activity = true,
+    codex_footer = true,
 }
 
 local function utf8_width(byte)
@@ -220,16 +222,65 @@ local function starts_with_prompt(line)
     if line:sub(1, #"›") == "›" then return "›" end
 end
 
-local function screen_regions(screen)
+local function codex_regions(bottom, current)
+    local last = #bottom
+    local activity_end = last
+    local found_prompt = false
+    local footer_start = 1
+    for index = last, 1, -1 do
+        local line = vim.trim(bottom[index])
+        if
+            line:match("^•[ \t]+Queued follow%-up inputs")
+            or line:match("^•[ \t]+Messages to be submitted ")
+        then
+            activity_end = index - 1
+        elseif starts_with_prompt(line) then
+            if found_prompt then
+                break
+            end
+            found_prompt = true
+            footer_start = index + 1
+            activity_end = math.min(activity_end, index - 1)
+        elseif
+            vim.startswith(line, "•")
+            or vim.startswith(line, "■")
+            or vim.startswith(line, "✗")
+            or vim.startswith(line, "✓")
+        then
+            -- A response after a prompt makes that prompt historical.
+            if not found_prompt then
+                current = {}
+                footer_start = index + 1
+            end
+            break
+        end
+    end
+    -- Codex can draw separators and warnings between live activity and the composer.
+    while activity_end > 0 do
+        local line = vim.trim(bottom[activity_end])
+        if
+            not vim.startswith(line, "─") and not (found_prompt and vim.startswith(line, "⚠"))
+        then
+            break
+        end
+        activity_end = activity_end - 1
+    end
+    return current, { bottom[activity_end] }, { unpack(bottom, footer_start) }
+end
+
+local function screen_regions(screen, manifest)
     local recent = line_list(screen.recent_lines) or line_list(screen.bottom_lines) or {}
     local bottom = non_empty(line_list(screen.bottom_lines) or recent)
     local top = line_list(screen.top_lines) or {}
     local current_supplied = screen.current_prompt_lines ~= nil
     local current = line_list(screen.current_prompt_lines)
-    local marker_index, marker
+    local marker_index, marker, last_non_empty
     for index, line in ipairs(recent) do
         local found = starts_with_prompt(line)
         if found then marker_index, marker = index, found end
+        if line:match("%S") then
+            last_non_empty = index
+        end
     end
 
     if not current_supplied then
@@ -238,7 +289,9 @@ local function screen_regions(screen)
             local marker_line = recent[marker_index]:gsub("^%s+", "")
             local rest = marker_line:sub(#marker + 1):gsub("^%s+", "")
             if rest ~= "" then current[#current + 1] = rest end
-            for index = marker_index + 1, #recent do current[#current + 1] = recent[index] end
+            for index = marker_index + 1, last_non_empty do
+                current[#current + 1] = recent[index]
+            end
         end
     end
 
@@ -253,7 +306,18 @@ local function screen_regions(screen)
     end
 
     -- An empty prompt still has useful, visible evidence for idle rules.
-    if #current == 0 and marker then current[#current + 1] = marker end
+    if
+        #current == 0
+        and marker
+        and marker_index == last_non_empty
+        and recent[marker_index]:match("^%s*" .. marker .. "%s*$")
+    then
+        current[#current + 1] = marker
+    end
+    local activity, footer
+    if manifest == manifests.codex then
+        current, activity, footer = codex_regions(bottom, current)
+    end
     return {
         current_prompt = current,
         before_current_prompt = before,
@@ -262,6 +326,8 @@ local function screen_regions(screen)
         recent = recent,
         top_non_empty = non_empty(top),
         osc_title = screen.osc_title and { clean(screen.osc_title) } or {},
+        codex_activity = activity or {},
+        codex_footer = footer or {},
     }
 end
 
@@ -306,7 +372,12 @@ local function matching_lines(lines, matcher, case_sensitive)
             return false
         end), result
     elseif matcher.regex then
-        local pattern = case_sensitive and matcher.regex or matcher.regex:lower()
+        -- Lua's uppercase character classes are complements of the lowercase
+        -- classes. Fold literals without turning %S (non-space) into %s.
+        local pattern = case_sensitive and matcher.regex
+            or matcher.regex:gsub("(%%?)(.)", function(escape, char)
+                return escape == "%" and escape .. char or char:lower()
+            end)
         local ok, found = pcall(string.find, compare_text, pattern)
         if not ok or not found then return false, result end
         for _, line in ipairs(lines) do
@@ -556,7 +627,7 @@ function M.observe(input)
         return result_base("unknown", "unknown", manifest_id, manifest, diagnostics)
     end
 
-    local available = screen_regions(screen)
+    local available = screen_regions(screen, manifest)
     for _, entry in ipairs(valid_rules(manifest, diagnostics)) do
         local rule = entry.rule
         local matched, evidence = evaluate(rule, available[rule.region], rule.case_sensitive == true, 0)

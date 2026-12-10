@@ -6,6 +6,8 @@ local uv = vim.uv
 local legacy_prefix = "sess-v1-"
 local bootstrap_window = "sess-bootstrap"
 local pane_command = "s/[^a-zA-Z0-9._+-]/?/g:pane_current_command"
+-- Keep untrusted title text on one line and bound the output at the source.
+local pane_title = "#{s/[\1-\31\127]/ /g:#{=200:pane_title}}"
 local fields = table.concat({
     "session_name",
     "session_id",
@@ -249,10 +251,16 @@ local function resolve_query(expected)
     if type(expected.pane) ~= "string" or not expected.pane:match("^%%%d+$") then
         return nil, changed
     end
-    -- The directory is the entire payload after the identity line, so filename
+    -- The directory is the entire payload after the title line, so filename
     -- characters cannot be interpreted as metadata fields or additional panes.
-    local args =
-        { "-N", "display-message", "-p", "-t", expected.pane, format .. "\n#{pane_current_path}" }
+    local args = {
+        "-N",
+        "display-message",
+        "-p",
+        "-t",
+        expected.pane,
+        format .. "\n" .. pane_title .. "\n#{pane_current_path}",
+    }
     if expected.legacy then
         local uid = uv.getuid and uv.getuid()
         local socket
@@ -268,10 +276,11 @@ local function resolve_query(expected)
 end
 
 local function resolve_output(expected, output, prefix)
-    local line, cwd = output:match("^([^\n]+)\n(.*)\n$")
+    local line, title, cwd = output:match("^([^\n]+)\n([^\n]*)\n(.*)\n$")
     local value = line and record(line, prefix)
     if value and M.same(expected, value) and (expected.running or not value.running) then
         value.cwd = absolute_path(cwd)
+        value.title = title
         return value
     end
 end
@@ -374,15 +383,16 @@ local function client_pane(pid, flag, endpoint)
     end
     local format = "#{client_pid}|#{pane_id}|#{pane_pid}|#{pane_dead}|#{pid}|#{"
         .. pane_command
-        .. "}"
+        .. "}|"
+        .. pane_title
     local output = invoke(
         { "tmux", flag, endpoint, "-N", "list-clients", "-F", format },
         { env = { LC_ALL = "C" } },
         200
     )
     for line in (output or ""):gmatch("[^\n]+") do
-        local client, pane, pane_pid, server, name =
-            line:match("^(%d+)|(%%%d+)|(%d+)|0|(%d+)|([%w._+?-]*)$")
+        local client, pane, pane_pid, server, name, title =
+            line:match("^(%d+)|(%%%d+)|(%d+)|0|(%d+)|([%w._+?-]*)|(.*)$")
         if
             client
             and tonumber(client) == pid
@@ -394,6 +404,7 @@ local function client_pane(pid, flag, endpoint)
                 pid = tonumber(pane_pid),
                 server = tonumber(server),
                 command = name,
+                title = title,
             }
         end
     end
@@ -432,6 +443,25 @@ while [ "$count" -gt 0 ]; do
 done
 exec "$@"
 ]=]
+
+local env_with_chdir
+local function launch_args(cwd)
+    if env_with_chdir == nil then
+        local ok, supported = pcall(function()
+            local process = vim.system({ "/usr/bin/env", "-C", "/", "/bin/sh", "-c", ":" })
+            return process:wait(1000).code == 0
+        end)
+        env_with_chdir = ok and supported
+    end
+
+    local args = { "/bin/sh", "-c", launch, "sess-terminal", cwd .. "x" }
+    if env_with_chdir then
+        -- tmux 3.8 can fork from a deleted server cwd. Enter the project before
+        -- starting a shell. The "/." keeps a trailing semicolon out of tmux's parser.
+        return vim.list_extend({ "/usr/bin/env", "-C", cwd .. "/." }, args)
+    end
+    return args
+end
 
 -- Match the quoting used by Neovim's 'shell' and 'shellcmdflag' options.
 local function shell_words(option)
@@ -535,12 +565,8 @@ function M.create(owner, cwd, shell, command, command_flags)
         "-k",
         "-t",
         target .. "{start}",
-        "/bin/sh",
-        "-c",
-        launch,
-        "sess-terminal",
-        cwd .. "x",
     })
+    vim.list_extend(args, launch_args(cwd))
     vim.list_extend(
         args,
         vim.tbl_map(function(arg)

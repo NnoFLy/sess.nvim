@@ -5,7 +5,12 @@ assert(storage.init(fixture.root .. "/store"))
 local ok, err, record = storage.read_resume()
 assert(ok, err)
 fixture.equal(nil, record)
-local previous = { version = 1, active_ids = { "beta", "alpha" }, current_id = "alpha" }
+local previous = {
+    version = 1,
+    active_ids = { "beta", "alpha" },
+    current_id = "alpha",
+    previous_id = "inactive",
+}
 assert(storage.write_resume(previous))
 ok, err, record = storage.read_resume()
 assert(ok, err)
@@ -31,6 +36,9 @@ local malformed = {
     '{"version":1,"active_ids":[17]}',
     '{"version":1,"active_ids":[],"current_id":"alpha"}',
     '{"version":1,"active_ids":["alpha"],"current_id":null}',
+    '{"version":1,"active_ids":[],"previous_id":"../outside"}',
+    '{"version":1,"active_ids":[],"previous_id":null}',
+    '{"version":1,"active_ids":["alpha"],"current_id":"alpha","previous_id":"alpha"}',
     '{"version":1,"active_ids":[],"snapshot":"/outside/session.vim"}',
 }
 for _, document in ipairs(malformed) do
@@ -88,12 +96,15 @@ assert(ok, err)
 assert(api.resume.exit())
 ok, err, record = storage.read_resume()
 assert(ok, err)
-fixture.equal({ version = 1, active_ids = { a.id, b.id }, current_id = b.id }, record)
+fixture.equal(
+    { version = 1, active_ids = { a.id, b.id }, current_id = b.id, previous_id = a.id },
+    record
+)
 assert(api.session.unload(b))
 assert(api.resume.exit())
 ok, err, record = storage.read_resume()
 assert(ok, err)
-fixture.equal({ version = 1, active_ids = { a.id } }, record)
+fixture.equal({ version = 1, active_ids = { a.id }, previous_id = b.id }, record)
 assert(api.session.unload(a))
 assert(api.resume.exit())
 ok, err, record = storage.read_resume()

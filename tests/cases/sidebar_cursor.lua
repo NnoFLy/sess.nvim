@@ -46,13 +46,10 @@ assert(sidebar.refresh())
 fixture.equal({ 5, 3 }, vim.api.nvim_win_get_cursor(win))
 
 -- Refresh must not pull the cursor back into the session rows when the user
--- moves onto the title, separators, or footer.
+-- moves onto the title or separators.
 for _, position in ipairs({
     { 1, 4 },
     { 2, 3 },
-    { #lines - 3, 3 },
-    { #lines - 2, 4 },
-    { #lines - 1, 0 },
     { #lines, 4 },
 }) do
     vim.api.nvim_win_set_cursor(win, position)
@@ -69,15 +66,15 @@ for _, position in ipairs({
     fixture.equal(position, vim.api.nvim_win_get_cursor(win))
 end
 
--- Explicit session navigation must still move from the footer into the list.
+-- Explicit session navigation must still move from the bottom separator into the list.
 vim.fn.maparg("<C-j>", "n", false, true).callback()
 fixture.equal({ 3, 0 }, vim.api.nvim_win_get_cursor(win))
 vim.fn.maparg("<C-k>", "n", false, true).callback()
 fixture.equal({ 5, 0 }, vim.api.nvim_win_get_cursor(win))
 
 -- Retain the view on reopen until a different session is attached.
-local footer = { #lines, 4 }
-vim.api.nvim_win_set_cursor(win, footer)
+local bottom_separator = { #lines, 4 }
+vim.api.nvim_win_set_cursor(win, bottom_separator)
 assert(sidebar.close())
 local rows = require("sess.ui.rows")
 local build_active = rows.build_active
@@ -88,7 +85,7 @@ assert(not sidebar.open())
 rows.build_active = build_active
 assert(sidebar.open())
 win = vim.api.nvim_get_current_win()
-fixture.equal(footer, vim.api.nvim_win_get_cursor(win))
+fixture.equal(bottom_separator, vim.api.nvim_win_get_cursor(win))
 local header = { 3, 5 }
 vim.api.nvim_win_set_cursor(win, header)
 vim.api.nvim_win_close(win, false)
@@ -113,7 +110,7 @@ assert(vim.api.nvim_buf_get_lines(buf, 3, 4, false)[1]:find("●", 1, true))
 
 -- Shrinking the sidebar before a highlight failure must preserve its view.
 win = vim.api.nvim_get_current_win()
-vim.api.nvim_win_set_cursor(win, footer)
+vim.api.nvim_win_set_cursor(win, bottom_separator)
 local view = vim.fn.winsaveview()
 local previous_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 snapshot.sessions, snapshot.current_id, previous = {}, nil, nil
@@ -132,13 +129,13 @@ assert(failed)
 fixture.equal(previous_lines, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
 fixture.equal(view, vim.fn.winsaveview())
 
--- Unloading the last visible row keeps the cursor on the same footer line.
+-- Unloading the last visible row keeps the cursor on the bottom separator.
 assert(sidebar.refresh())
-local empty_footer = { vim.api.nvim_buf_line_count(buf), footer[2] }
-fixture.equal(empty_footer, vim.api.nvim_win_get_cursor(win))
+local empty_separator = { vim.api.nvim_buf_line_count(buf), bottom_separator[2] }
+fixture.equal(empty_separator, vim.api.nvim_win_get_cursor(win))
 assert(sidebar.refresh())
-fixture.equal(empty_footer, vim.api.nvim_win_get_cursor(win))
+fixture.equal(empty_separator, vim.api.nvim_win_get_cursor(win))
 assert(sidebar.close())
 assert(sidebar.open())
-fixture.equal(empty_footer, vim.api.nvim_win_get_cursor(0))
+fixture.equal(empty_separator, vim.api.nvim_win_get_cursor(0))
 assert(sidebar.close())

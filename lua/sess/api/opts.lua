@@ -22,6 +22,7 @@ local defaults = {
     mark_window = window.defaults(),
     terminal_icons = true,
     tabline = { enabled = true },
+    notifications = { enabled = true, done = true, blocked = true, refresh_interval = 1000 },
     sidebar = {
         enabled = true,
         start_open = false,
@@ -105,6 +106,27 @@ local function validate_tabline(tabline)
     end
     if type(tabline.enabled) ~= "boolean" then
         return false, "tabline.enabled must be boolean"
+    end
+    return true
+end
+
+local function validate_notifications(notifications)
+    if type(notifications) ~= "table" then
+        return false, "notifications must be a table"
+    end
+    for name in pairs(notifications) do
+        if defaults.notifications[name] == nil then
+            return false, "unknown notifications option: " .. tostring(name)
+        end
+    end
+    for _, name in ipairs({ "enabled", "done", "blocked" }) do
+        if type(notifications[name]) ~= "boolean" then
+            return false, "notifications." .. name .. " must be boolean"
+        end
+    end
+    local interval = notifications.refresh_interval
+    if type(interval) ~= "number" or interval <= 0 or interval >= 2 ^ 53 or interval % 1 ~= 0 then
+        return false, "notifications.refresh_interval must be a positive integer below 2^53"
     end
     return true
 end
@@ -231,6 +253,11 @@ function M.setup(user_opts)
     local valid_tabline, tabline_err = validate_tabline(candidate.tabline)
     if not valid_tabline then
         return false, tabline_err
+    end
+
+    local valid_notifications, notifications_err = validate_notifications(candidate.notifications)
+    if not valid_notifications then
+        return false, notifications_err
     end
 
     if type(candidate.keymap) ~= "table" then

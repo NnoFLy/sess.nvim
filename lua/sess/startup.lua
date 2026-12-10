@@ -1,4 +1,4 @@
--- Editor-adapter policy for automatic startup transitions. No persistence here.
+-- Editor-adapter policy for automatic startup transitions.
 local M = {}
 
 local registration = 0
@@ -67,10 +67,24 @@ local function implicit_startup()
     return true
 end
 
-local function eligible()
+local function has_unmanaged_native_session(mode)
+    local snapshot = vim.v.this_session
+    if snapshot == "" then
+        return false
+    end
+    if mode == "all" and vim.v.startreason == "restart" then
+        -- :restart carries v:this_session over from the old editor, but the
+        -- native snapshot does not recreate Sess's managed session state.
+        local id = vim.fs.basename(vim.fs.dirname(snapshot))
+        return require("sess.storage").get_session_path(id) ~= snapshot
+    end
+    return true
+end
+
+local function eligible(mode)
     local state = require("sess.state")
     if
-        vim.v.this_session ~= ""
+        has_unmanaged_native_session(mode)
         or state.get_current_session()
         or #state.get_active_sessions() > 0
         or state.has_managed_sessions()
@@ -130,7 +144,7 @@ function M.setup(group, mode, callback, after_startup)
             local should_load = not interacted
                 and not stdin_read
                 and implicit_startup()
-                and eligible()
+                and eligible(mode)
             if not should_load then
                 stop_listening(token)
                 if not after_startup then
@@ -148,7 +162,7 @@ function M.setup(group, mode, callback, after_startup)
                     and not interacted
                     and not stdin_read
                     and implicit_startup()
-                    and eligible()
+                    and eligible(mode)
                 then
                     attempted = true
                     callback(mode)

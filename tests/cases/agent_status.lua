@@ -37,6 +37,16 @@ local function render(text, expected)
     )
 end
 
+local model = "\r\n\r\n  GPT-6.2-Sol high · ~/project"
+local footer = model .. "\r\n  ⚠ sandbox · no network"
+render(
+    "› Ask Codex to do anything"
+        .. model
+        .. "\r\n  ← for agents · ? for shortcuts  ⚠ 1 warning · f2 to view",
+    "idle"
+)
+render("› Ask Codex to do anything" .. model .. "\r\n  ? for shortcuts", "idle")
+render("› Explain this code" .. model, "idle")
 render("• Working (2s) · esc to interrupt", "working")
 local agent_id = "terminal:" .. terminal
 assert(api.agent.focus(session.id, agent_id))
@@ -46,13 +56,49 @@ assert(next(require("sess.state").get_agents(session.id)) == nil)
 render("Action Required\r\nAllow command? [y/n]", "unknown")
 render("❯ Action Required\r\nAllow command? [y/n]", "blocked")
 render("› ", "idle")
-local footer = "\r\n\r\n  GPT-6.2-Sol high · ~/project\r\n  ⚠ sandbox · no network"
 render("› Explain this code" .. footer, "idle")
 render("› " .. footer, "idle")
 render("› \r\n  GPT-6.2-Sol high · ~/project", "idle")
 render("› Would you like to explain why it says working..." .. footer, "idle")
 render("› Would you like to run an experiment?" .. footer, "idle")
 render("• Working (2s) · esc to interrupt\r\n\r\n› Explain this code" .. footer, "working")
+render(
+    "• Working (2s • esc to interrupt)\r\n\r\n› Explain this code\r\n  ? for shortcuts",
+    "working"
+)
+render("◦ Working (2s • esc to interrupt)\r\n\r\n› Explain this code" .. footer, "working")
+render(
+    "• Working (2s • esc to interrupt)\r\n\r\n⚠ Approaching a usage limit"
+        .. "\r\n\r\n› Explain this code"
+        .. model
+        .. "\r\n  ← for agents · ? for shortcuts",
+    "working"
+)
+render(
+    "• Working (2s)\r\n• Queued follow-up inputs\r\n  a follow-up\r\n› " .. footer,
+    "working"
+)
+render(
+    "• Working (2s • esc to interrupt)\r\n• Here is the result\r\n⚠ Approaching a usage limit\r\n› "
+        .. footer,
+    "done"
+)
+render("› Allow command? [y/n]\r\n• The command finished", "unknown")
+render("› Explain how to press esc to cancel", "idle")
+render("Answer these questions\r\n  enter to submit all", "blocked")
+render("• Reconnect failed — check the endpoint, then relaunch (2s)", "unknown")
+render("Working...", "working")
+render(
+    "↑/↓ to scroll · pgup/pgdn to page · home/end to jump · q to quit · esc to edit prev",
+    "working"
+)
+render("› " .. footer, "done")
+render("Checking files (1m 02s • F12 to interrupt) · 1 background terminal running", "working")
+render("› Explain this code" .. footer, "done")
+render("› What does Working (2s • esc to interrupt) mean?" .. footer, "done")
+render("Working...", "working")
+render("Checking files (1m 02s)\r\nUse esc to interrupt a running task in Codex.", "unknown")
+render("• Working (2s • esc to interrupt)\r\n\r\n› Allow command? [y/n]", "blocked")
 render("› Would you like to run this command?" .. footer, "blocked")
 render("› Explain this code", "idle")
 render("› Explain this code\r\n\r\n  ordinary output · details", "unknown")
@@ -61,11 +107,29 @@ render("› Earlier prompt" .. footer .. "\r\n› Explain this code\r\nSome outp
 render("› Earlier prompt" .. footer .. "\r\nSome output", "unknown")
 render("Unrecognised screen", "unknown")
 
+-- OSC sequences are consumed by the terminal emulator. They must still
+-- invalidate a cached observation when there is no corresponding text redraw.
+local function title_status(title, expected)
+    vim.api.nvim_chan_send(channel, "\27]2;" .. title .. "\7")
+    assert(
+        vim.wait(1000, function()
+            local _, _, report = api.agent.explain(session.id, agent_id)
+            return report and report.status == expected
+        end, 10),
+        "expected status " .. expected .. " after changing the OSC title"
+    )
+end
+title_status("⠋ project", "working")
+title_status("Action Required", "blocked")
+title_status("project", "unknown")
+
 -- Registration and focus must not turn inferred status into an override.
 assert(api.agent.register(nil, { id = "registered", name = name, bufnr = terminal }))
 render("Working...", "working")
 assert(api.agent.focus(nil, "registered"))
-render("› ", "idle")
+render("› ", "done")
+vim.b[terminal].terminal_job_id = 100
+render("› Explain this code" .. model, "idle")
 assert(api.agent.update(nil, "registered", { status = "done" }))
 render("Working...", "done")
 assert(api.agent.unregister(nil, "registered"))

@@ -94,6 +94,7 @@ M.delete = invoke(mutations.delete, true, option_builder(2, { confirm = true }),
 M.restore = invoke(mutations.restore, true, option_builder(2), 3)
 M.rename = invoke(mutations.rename, true, default_context, 3)
 M.toggle_pin = invoke(mutations.toggle_pin, true, default_context, 2)
+M._move_active = invoke(mutations.move_active, true, default_context, 3)
 M.set_mark = invoke(marks.set, true, option_builder(3, { replace = true }), 4)
 M.clear_mark = invoke(marks.clear, true, option_builder(2, { expected_id = true }), 3)
 M.move_mark = invoke(

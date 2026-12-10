@@ -29,7 +29,6 @@ local first = callback
 key("rr")
 key("p")
 key("<Tab>")
-key("<C-s>")
 assert(not sidebar.refresh())
 fixture.equal(1, prompts)
 first(nil)

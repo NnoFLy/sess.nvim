@@ -555,7 +555,10 @@ local function snapshot_for_id(session_id, use_cache)
             end
         end
     end
-    return vim.deepcopy(result), focused, diagnostics, discovery_err
+    -- Identity probe failures can hide an agent from an otherwise usable list.
+    local discovery_incomplete = type(discovery_diagnostics) == "table"
+        and #discovery_diagnostics > 0
+    return vim.deepcopy(result), focused, diagnostics, discovery_err, discovery_incomplete
 end
 
 -- Read the agent list and focused agent together. The active picker polls this
@@ -581,8 +584,9 @@ function M.snapshot_active(session_id)
         return false, "invalid active session id", nil, nil, {}
     end
 
-    local result, focused, diagnostics, discovery_err = snapshot_for_id(session_id, true)
-    return discovery_err == nil, discovery_err, result, focused, diagnostics
+    local result, focused, diagnostics, discovery_err, discovery_incomplete =
+        snapshot_for_id(session_id, true)
+    return discovery_err == nil, discovery_err, result, focused, diagnostics, discovery_incomplete
 end
 
 function M.register(target, spec)

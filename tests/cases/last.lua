@@ -28,3 +28,85 @@ fixture.equal(c.id, api.state.prev().id)
 vim.cmd("Sess last")
 fixture.equal(c.id, api.state.current().id)
 fixture.equal(b.id, api.state.prev().id)
+
+local setup = [[
+assert(require("sess").setup({
+    store_path = vim.env.SESS_TEST_ROOT .. "/restart-store",
+    smart_auto_load = "all",
+    auto_save = false,
+}))
+local api = require("sess.api")
+]]
+fixture.startup(setup .. [[
+vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.schedule(function()
+    check(function()
+        for _, id in ipairs({ "a", "b", "c" }) do
+            local path = vim.env.SESS_TEST_ROOT .. "/" .. id
+            vim.fn.mkdir(path, "p")
+            assert(api.session.create(path, { id = id }))
+        end
+        assert(api.session.load("b"))
+        assert(api.session.load("a"))
+        assert(api.state.prev().id == "b")
+    end)
+end) end })
+]])
+
+fixture.startup(setup .. [[
+require("sess.ui.command").setup()
+vim.api.nvim_create_autocmd("User", {
+    pattern = "SessLoaded",
+    callback = function(event)
+        if event.data.current.id == "a" then
+            local previous = api.state.prev()
+            vim.schedule(function() check(function()
+                assert(api.state.current().id == "a")
+                vim.cmd("Sess last")
+                assert(api.state.current().id == "b", "expected the previous session from before restart")
+                assert(previous and previous.id == "b", "previous session should be visible to observers")
+                vim.cmd("Sess last")
+                assert(api.state.current().id == "a")
+            end) end)
+            return true
+        end
+    end,
+})
+]])
+
+fixture.startup(setup .. [[
+vim.api.nvim_create_autocmd("User", {
+    pattern = "SessLoaded",
+    callback = function(event)
+        if event.data.current.id == "a" then
+            vim.schedule(function() check(function()
+                assert(api.session.unload())
+                assert(api.state.current() == nil)
+                assert(api.state.prev().id == "a")
+                local ok, err, record = api.resume.exit()
+                assert(ok, err)
+                assert(record.current_id == nil and record.previous_id == "a")
+                local storage = require("sess.storage")
+                assert(storage.write_session("a", "invalid snapshot"))
+            end) end)
+            return true
+        end
+    end,
+})
+]])
+
+fixture.startup(setup .. [[
+vim.api.nvim_create_autocmd("User", {
+    pattern = "SessLoaded",
+    callback = function(event)
+        if event.data.current.id == "b" then
+            local previous = api.state.prev()
+            vim.schedule(function() check(function()
+                assert(api.state.current().id == "b")
+                assert(previous == nil, "malformed previous snapshot should be skipped")
+                assert(api.state.prev() == nil)
+            end) end)
+            return true
+        end
+    end,
+})
+]])

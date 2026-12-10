@@ -75,36 +75,97 @@ local compatibility_rules = {
     idle_input,
 }
 
-local codex_footer = "[ \t]+gpt%-[a-z0-9._-]+[^\n]- · [^\n]+"
+local codex_footer = "%f[^\n%z][ \t]+gpt%-[a-z0-9._-]+[^\n]- · [^\n]+"
+-- Codex 0.172 puts the interrupt shortcut inside the elapsed-time parentheses.
+-- The leading activity glyph can blink between • and ◦ or be hidden.
+local codex_timer = " %(%d[%dhm ]*s"
+local codex_interrupt = codex_timer .. " • [^()\n]+ to interrupt%)"
+local codex_title_spinner = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+local codex_title_working = {}
+for _, glyph in ipairs(codex_title_spinner) do
+    codex_title_working[#codex_title_working + 1] = {
+        regex = "%f[^%s%z]" .. glyph .. "%f[%s%z]",
+    }
+end
 local codex_rules = {
+    {
+        id = "transcript-viewer",
+        state = "unknown",
+        priority = 200,
+        region = "codex_footer",
+        skip_state_update = true,
+        evidence = false,
+        all = {
+            { contains = "↑/↓ to scroll" },
+            { contains = "pgup/pgdn to" },
+            { contains = "home/end to jump" },
+            { contains = "q to quit" },
+            { contains_any = { "esc to edit", "esc/← to edit" } },
+        },
+    },
+    {
+        id = "title-approval",
+        state = "blocked",
+        priority = 150,
+        region = "osc_title",
+        regex = "%f[%a]action required%f[%A]",
+        evidence = false,
+    },
+    {
+        id = "approval-footer",
+        state = "blocked",
+        priority = 125,
+        region = "last_non_empty",
+        any = {
+            { regex = "^%s*press enter to confirm or esc to cancel%s*$" },
+            { regex = "^%s*enter to submit answer%s*$" },
+            { regex = "^%s*enter to submit all%s*$" },
+        },
+    },
     {
         id = "approval",
         state = "blocked",
         priority = 100,
         region = "current_prompt",
         any = {
-            { contains = "action required" },
-            { contains = "allow command?" },
-            { contains = "would you like to run this command" },
-            { contains = "do you want to proceed" },
-            { contains = "do you want to allow" },
-            { contains = "esc to cancel" },
-            { contains = "enter to confirm" },
-            { contains = "enter to select" },
-            { contains = "[y/n]" },
-            { contains = "waiting for permission" },
-            { all = { { contains = "1. yes" }, { contains = "2. no" } } },
+            progress_line("action required%s*[:%s]"),
+            { regex = "^%s*action required%s*$" },
+            progress_line("allow command%?"),
+            progress_line("would you like to run this command%?"),
+            progress_line("do you want to proceed%?"),
+            progress_line("do you want to allow [^\n]+%?"),
+            { regex = "%[y/n%]%s*$" },
+            { all = { progress_line("1%. yes"), progress_line("2%. no") } },
         },
+    },
+    {
+        id = "title-working",
+        state = "working",
+        priority = 75,
+        region = "osc_title",
+        any = codex_title_working,
+        evidence = false,
     },
     {
         id = "working",
         state = "working",
         priority = 50,
-        region = "bottom_non_empty",
-        any = {
-            progress_line("working%.%.%."),
-            progress_line("•[^\n]* · esc to interrupt"),
-            progress_line(spinner .. "working"),
+        region = "codex_activity",
+        all = {
+            { ["not"] = { contains = "reconnect failed —" } },
+            {
+                any = {
+                    { regex = "^%s*working%.%.%.%s*$" },
+                    progress_line("•[^\n]* · esc to interrupt"),
+                    progress_line(spinner .. "working"),
+                    progress_line("•[ \t]+[^\n]+" .. codex_interrupt),
+                    progress_line("◦[ \t]+[^\n]+" .. codex_interrupt),
+                    progress_line("%a[^\n]*" .. codex_interrupt),
+                    { regex = "^%s*•[ \t]+%S[^\n]*" .. codex_timer .. "%)%s*$" },
+                    { regex = "^%s*◦[ \t]+%S[^\n]*" .. codex_timer .. "%)%s*$" },
+                    { regex = "^%s*%a[^\n]*" .. codex_timer .. "%)%s*$" },
+                },
+            },
         },
     },
     {
@@ -122,11 +183,12 @@ local codex_rules = {
         state = "idle",
         priority = 10,
         region = "current_prompt",
-        -- Codex can show a suggestion or draft on the prompt line. Match the
-        -- model status line below it, where the prompt region keeps indentation.
+        -- The startup composer can include shortcuts below the model status.
+        -- The same composer can show a suggestion, a draft, or an empty prompt.
         any = {
-            { any = with_footer("^" .. codex_footer, "⚠") },
-            { any = with_footer("\n" .. codex_footer, "⚠") },
+            { any = with_footer(codex_footer, "⚠") },
+            { regex = codex_footer .. "\n[ \t]*← for agents[^\n]*$" },
+            { regex = codex_footer .. "\n[ \t]*%? for shortcuts[^\n]*$" },
         },
         evidence = false,
     },
@@ -321,7 +383,7 @@ return {
     agy = { version = 1, default = "unknown", rules = compatibility_rules },
     claude = { version = 1, default = "unknown", rules = claude_rules },
     cline = { version = 1, default = "unknown", rules = compatibility_rules },
-    codex = { version = 1, default = "unknown", rules = codex_rules },
+    codex = { version = 2, default = "unknown", rules = codex_rules },
     copilot = { version = 1, default = "unknown", rules = compatibility_rules },
     cursor = { version = 1, default = "unknown", rules = compatibility_rules },
     devin = { version = 1, default = "unknown", rules = compatibility_rules },

@@ -100,8 +100,7 @@ function M.get_active_sessions()
     return vim.deepcopy(state.active_sessions)
 end
 
--- Restore the recorded order after loading the visible selection last. Only
--- exact permutations are accepted: membership and current selection are fixed.
+-- Only exact permutations are accepted: membership and current selection are fixed.
 ---@param ids Sess.SessionId[]
 ---@return boolean, string?
 function M.set_active_order(ids)
@@ -140,7 +139,13 @@ function M.get_resume_state()
     for _, session in ipairs(state.active_sessions) do
         ids[#ids + 1] = session.id
     end
-    return { version = 1, active_ids = ids, current_id = M.get_current_session_id() }
+    local current = M.get_current_session_id()
+    local record = { version = 1, active_ids = ids, current_id = current }
+    local previous = state.prev_session
+    if #ids > 0 and previous and previous.id ~= current then
+        record.previous_id = previous.id
+    end
+    return record
 end
 
 function M.get_agents(id)

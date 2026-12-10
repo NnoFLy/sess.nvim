@@ -38,7 +38,6 @@ local sidebar_highlights = {
     SessSidebarDone = "DiagnosticOk",
     SessSidebarUnknown = "DiagnosticInfo",
     SessSidebarTitle = "Title",
-    SessSidebarFooter = "NonText",
 }
 for group, link in pairs(sidebar_highlights) do
     local highlight = vim.api.nvim_get_hl(0, { name = group, link = true })
@@ -126,10 +125,10 @@ fixture.equal(10, vim.api.nvim_win_get_width(tab_sidebar_win))
 vim.wait(100)
 local sidebar_width = vim.api.nvim_win_get_width(tab_sidebar_win)
 local sidebar_lines = vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false)
-for index = #sidebar_lines - 2, #sidebar_lines do
+for _, line in ipairs(sidebar_lines) do
     assert(
-        vim.fn.strdisplaywidth(sidebar_lines[index]) <= sidebar_width,
-        "sidebar footer exceeds narrow width: " .. sidebar_lines[index]
+        vim.fn.strdisplaywidth(line) <= sidebar_width,
+        "sidebar line exceeds narrow width: " .. line
     )
 end
 vim.api.nvim_win_set_width(tab_sidebar_win, 55)

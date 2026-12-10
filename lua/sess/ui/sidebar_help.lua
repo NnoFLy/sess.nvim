@@ -8,6 +8,7 @@ local actions = {
     { "<Tab>", "Toggle parent session expansion", "row" },
     { "<S-Tab>", "Collapse all if any expanded; otherwise expand all" },
     { "<C-j> / <C-k>", "Next / previous session header" },
+    { ":Sess move up / down", "Move the selected session one position", "row" },
     { "r / <C-r>", "Refresh" },
     { "rr", "Rename session", "rename" },
     { "uu", "Safely unload session (Save/Discard/Cancel; Stop/Cancel)", "row" },
@@ -17,7 +18,6 @@ local actions = {
     { "p", "Toggle pin", "row" },
     { "<C-y>", "Copy full session cwd to + register", "row" },
     { "<C-o>", "Focus agent WITHOUT switching sessions", "focus" },
-    { "<C-s>", "Sort: default > recent > pinned > activity > name" },
     { "?", "Open this help" },
     { "q / <Esc>", "Close sidebar (in help: dismiss help)" },
 }

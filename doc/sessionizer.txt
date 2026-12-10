@@ -52,6 +52,12 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
         },
         terminal_icons = true,
         tabline = { enabled = true },
+        notifications = {
+            enabled = true,
+            done = true,
+            blocked = true,
+            refresh_interval = 1000,
+        },
         sidebar = {
             enabled = true,
             start_open = false,
@@ -88,6 +94,8 @@ Files/directories, stdin (including StdinReadPre), -S scripts/sessions, -c comma
 config/log/shada path beginning '+' is not a command. A terminal -- with no file
 is allowed. Late setup never performs catch-up loading. Existing native sessions
 or an already-started sess.nvim session also suppress automatic restoration.
+With "all", |:restart| can resume managed sessions when its carried-over
+v:this_session points to a Sess snapshot in the configured store.
 
 Plugin-created buffers (including modified named/unnamed, scratch/nofile and
 terminal buffers), splits, tabs, floats, local cwd scopes and view changes do NOT
@@ -127,11 +135,30 @@ stricter creation check never blocks restoration of an existing session.
 The reserved SessNvimInternal augroup is used for sess.nvim's managed
 autocommands. Use a different augroup for user autocommands.
 
+Agent notifications                                      *sess-notifications*
+
+    notifications.enabled enables the monitor. notifications.done controls
+    INFO notices when an agent finishes. notifications.blocked controls WARN
+    notices when an agent needs input. All three default to true.
+    notifications.refresh_interval is a positive integer below 2^53 in
+    milliseconds and defaults to 1000. Messages use vim.notify with the title
+    "sess.nvim".
+
+    The monitor checks detected and registered agents across all active
+    sessions while a Neovim UI is attached. It works with the sidebar closed.
+    The first reliable status for each agent is recorded silently. Each poll
+    groups later transitions into one notice per enabled status and lists the
+    agents and their sessions. Requests for input appear before completions.
+    Unknown or stale statuses and failed probes leave the last reliable
+    status intact.
+    Transitions between polls can go unreported.
+
 ==============================================================================
 RESUME                                                         *sess-resume*
 
 Each store has one version-1 data-only resume.json with ordered active_ids and
-an optional current_id belonging to that set. IDs are validated before filesystem
+an optional current_id belonging to that set. The optional previous_id can
+refer to a saved inactive session. IDs are validated before filesystem
 use; targets are resolved through the catalog. It contains no executable code,
 snapshot paths, or snapshot contents. Missing or intentionally empty history is
 a no-op in all mode. Malformed/incompatible/unsafe history is reported, never
@@ -143,6 +170,8 @@ load in recorded order except that the recorded current session loads last. If
 it is unavailable (or absent), the first survivor in recorded order loads last
 as the deterministic selection. Active order is preserved separately, including
 partial progress. With no survivors, startup stays untouched.
+All mode restores a usable previous session for |:Sess-last| when it is
+different from the selected session. Older records may lack that selection.
 
 Restoration uses ordinary lifecycle loads: outgoing saves, before hooks, commit,
 after hooks and User events, under one recursion guard. Each target is revalidated
@@ -212,6 +241,7 @@ COMMANDS                                                     *sess-commands*
 
 :Sess unmark @mark                                           *:Sess-unmark*
     Remove a mark. Stale marks remain until explicitly unmarked or replaced.
+    Restoring a deleted session makes its marks usable again.
 
 :Sess save                                                   *:Sess-save*
     Snapshot only the current session. No arguments; no implicit creation.
@@ -229,9 +259,23 @@ COMMANDS                                                     *sess-commands*
     Completed terminals offer Open history and Remove. See |sess-terminals|.
 
 :Sess last                                                   *:Sess-last*
-    Load the previous session. When no in-memory previous session exists,
-    such as after a fresh start, load the most recently used session other
-    than the current session.
+    Load the previous session, including the previous selection remembered
+    on a managed exit and restored by smart_auto_load = "all". When there is
+    no previous selection, load the most recently used session other than
+    the current session.
+
+:Sess next                                                   *:Sess-next*
+:Sess prev                                                   *:Sess-prev*
+    Move to the next or previous session header when the sidebar has focus.
+    From an editing window, switch to the next or previous active session in
+    sidebar order. Navigation wraps and works with the sidebar closed.
+
+:Sess move {up|down}                                         *:Sess-move*
+    Move a session one position. In the focused sidebar, move the selected
+    session or the parent of the selected tab or agent row. From an editing
+    window, move the current session, even with the sidebar closed. Moving
+    past either end is a no-op. A clean exit saves the order in resume.json for
+    smart_auto_load = "all".
 
 :Sess unload [target]                                        *:Sess-unload*
     Unload by id/name/path; default current. Close exclusive buffers and their
@@ -307,9 +351,10 @@ COMMANDS                                                     *sess-commands*
     changes. The attached session uses ● and the previous session uses ◆,
     matching the Telescope active picker. The cursor moves to the attached
     session on first open and after a switch. Refresh preserves the cursor
-    position, including on the title, separators, or footer.
-    When a terminal job exits or its buffer unloads, the sidebar refreshes and
-    removes the detected agent when its target is gone.
+    position, including on the title and separators.
+    The sidebar picks up agents started inside an already open persistent tmux
+    terminal. When a terminal job exits or its buffer unloads, the sidebar
+    refreshes and removes the detected agent when its target is gone.
     An undetermined agent status is displayed as unknown. A diagnostic from a
     completed refresh is reported once while it persists in the open sidebar.
     Session actions require the cursor on a session, tab, or agent row.
@@ -343,7 +388,9 @@ COMMANDS                                                     *sess-commands*
     toggle_key is false or an unclaimed normal-mode key, and refresh_interval
     is a positive integer in milliseconds.
 
-    Fixed buffer-local normal-mode mappings (no keymap configuration):
+    You can switch sessions while the sidebar refreshes in the background.
+
+    Sidebar normal-mode mappings:
       <CR>            Open the selected tab, switching sessions if needed.
                       On a session or agent row, load the session and focus
                       the selected or remembered agent if present.
@@ -363,8 +410,6 @@ COMMANDS                                                     *sess-commands*
       <C-y>           Copy full parent cwd to + register; report clipboard errors.
       <C-o>           Focus the selected agent in the current session. On a
                       tab row, focus the window in that tab.
-      <C-s>           Cycle default -> recent -> pinned -> activity -> name
-                      -> default using shared picker sorting.
       ?               Temporary, scrollable native help listing ALL actions.
                       Available actions come first; unavailable actions are
                       dimmed and grouped under a ▸ heading for each shared
@@ -377,9 +422,11 @@ COMMANDS                                                     *sess-commands*
     mutate the old selection. Errors are reported separately from successful
     diagnostics; cancellation preserves live state and sidebar visibility.
 
-    Sort, expansion, and the cursor view are remembered when the sidebar is
-    reopened in the same Neovim instance. The footer shows `sort: <state>`, a
-    blank line, then `? - Help`. Failed redraw retains the previous mode/view.
+    See |:Sess-next|, |:Sess-prev| and |:Sess-move| for commands you can bind
+    to your own keys.
+
+    Expansion and the cursor view are remembered when the sidebar is reopened
+    in the same Neovim instance.
     Pins and the previous-session marker use the shared symbols. The sidebar
     does not require Telescope or provide search/filter, create,
     restore-deleted or density controls.
@@ -516,15 +563,30 @@ or the default server. Relative -S sockets can be resolved on Linux using the
 client's working directory. Completed terminal history is excluded. Discovery
 is best-effort and never starts or stops terminal workloads.
 Known terminal agents also inspect recent output from the local terminal buffer
-and report idle, working, blocked, or unknown. In a manually attached tmux
+and report idle, working, blocked, done, or unknown. In a manually attached tmux
 client, the status bar or other panes can obscure the agent's prompt.
+The terminal probe skips trailing blank lines and looks for the current
+prompt in the preceding 25 lines. It trims retained scrollback to leave room
+for current status evidence in long transcripts.
 Idle detection recognizes prompt
 markers on the final non-empty line, including prompts with suggestions or
 drafts, and common prompt layouts for Codex, Claude, OpenCode, and Gemini CLI.
-Matched approval and working signals take precedence over idle matches. The
-active picker polls and redraws changed statuses while it is open.
-An explicit status supplied by an integration remains authoritative. The API
-returns (ok, err, result, diagnostics); list is sorted by agent id and all
+The Codex startup prompt can include a shortcuts footer. When a live agent
+observed as working returns to a recognized input prompt, discovery reports
+done. Further recognized prompt updates, including edits to a draft, preserve
+done. This is a screen-derived transition and depends on observing the working
+state during the same agent run.
+Matched approval and working signals take precedence over idle matches.
+Codex detection uses title spinners and approval titles from the terminal or
+the matched tmux pane. Screen detection recognizes elapsed timers when the
+interrupt shortcut is hidden or a warning appears above the composer. It
+ignores activity superseded by newer output and keeps the last observed status
+while the transcript viewer is open. The active picker polls and redraws
+changed statuses while it is open.
+A fresh lifecycle integration report takes precedence over screen matches,
+except when a current high-confidence approval is visible and the report has
+a non-blocking status.
+The API returns (ok, err, result, diagnostics); list is sorted by agent id and all
 results are defensive copies. register, update, unregister, list, focus, and
 focused do not write storage. `api.agent.explain(target, agent_id)` is a
 read-only query returning (ok, err, explanation, diagnostics). The explanation
@@ -544,8 +606,9 @@ targets and sequence ordering is independent per source. The most recently accep
 fresh source wins, with source name breaking an acceptance-time tie. Duplicate or
 older reports/releases return an error without mutation. A fresh sequenced lifecycle
 report is authoritative except that a high-confidence live screen blocker may
-override a non-blocking (`idle`, `working`, or `done`) report; a blocker never
-overrides a report already marked `blocked`. A release marks that source released,
+override a non-blocking (`idle`, `working`, or `done`) report. Failed, stale,
+or skipped screen observations leave the integration report in effect.
+A release marks that source released,
 lets screen detection resume, and retains its record for diagnostics and sequence
 ordering. `explanation.integration` identifies the selected fresh record, or the
 newest stale record when none is selected; it includes source, sequence,
@@ -713,8 +776,9 @@ metadata is never trusted as authoritative; records are reloaded from storage.
 
 api.session.create(cwd?, opts?)                  *sess-api.session.create*
     Save outgoing session, hide buffers, enter a fresh session for cwd.
-    opts: { name?, id?, hooks? }. Duplicate paths/names/ids fail before editor
-    changes. Commands additionally load an existing session for the same path.
+    opts: { name?, id?, hooks? }. Duplicate paths/names in readable records
+    and occupied IDs fail before editor changes. Commands additionally load
+    an existing session for the same path.
     Returns the created session and diagnostics; a lock-cleanup warning is
     reported once without turning an otherwise committed create into failure.
 
@@ -821,6 +885,18 @@ require("sess").set_mark(mark?)                  *sess.set_mark*
     mark mappings, but this function remains available for custom mappings.
 <
 
+require("sess").next_session()                    *sess.next_session*
+require("sess").prev_session()                    *sess.prev_session*
+    UI helpers for |:Sess-next| and |:Sess-prev|. Return (ok, err) and
+    report diagnostics from session loads. If there is no other target,
+    return true without changing the current session.
+
+require("sess").move_session(direction)            *sess.move_session*
+    UI helper for |:Sess-move|. Pass "up" or "down". Return (ok, err).
+    Requires a session, tab, or agent row when the sidebar is focused.
+    Outside the sidebar, requires a current session.
+    Moving past the end returns true without changing the order.
+
 require("sess").goto_mark(mark?)                 *sess.goto_mark*
     With an explicit mark, load it directly. A missing mark is assigned to the
     current session and reported to the user, preserving the direct-navigation
@@ -888,8 +964,11 @@ Queries:                                         *sess-api.session.queries*
 
     api.session.list() returns (ok, err, sessions, diagnostics). Store-wide
     failure returns false. Corrupt/version-incompatible records are skipped
-    with diagnostic strings. Healthy records remain usable. Create and rename
-    refuse uniqueness checks while records are corrupt. No automatic repair.
+    with diagnostic strings. Explicit create and restore report skipped
+    records and check name and directory uniqueness among readable records.
+    Rename and unmatched automatic startup still require a usable catalog.
+    A saved project path remains valid if it becomes a symlink. Directory
+    matching uses the current real path when available.
 
 State getters:                                            *sess-api.state*
     api.state.current(), api.state.prev(), api.state.active()
@@ -913,11 +992,15 @@ Active query:                                             *sess-api.active*
     refreshes; callers can reuse loaded marks. Pass the prior view as
     { previous_snapshot = snapshot } to preserve the agent list when discovery
     fails.
+    Pass { cache = false } to keep a completed asynchronous refresh from
+    replacing the cached results used by initial_snapshot().
     An optional { on_error = function(err) end } receives errors raised while
     building the snapshot and errors raised by the completion callback. Probe
     failures are reported in diagnostics and stale_by_id. If discovery
     succeeds, the snapshot uses the current agent list even when individual
-    status probes fail. Completion still runs when probes fail.
+    status probes fail. agent_membership_uncertain_by_id flags sessions whose
+    list may omit agents due to discovery failures. Completion still runs when
+    probes fail.
     api.active.initial_snapshot() returns the inexpensive session-header view
     used while a UI hydrates data.
 

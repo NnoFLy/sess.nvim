@@ -409,13 +409,19 @@ function M.new(probes)
 
         local cached = identity_cache[bufnr]
         local now = now_ms()
-        if use_cache
+        -- A managed shell can start an agent without changing its pane or job identity.
+        if
+            use_cache
             and cached
+            and (not workload or cached.agent)
             and cached.job_id == job_id
             and cached.terminal_name == terminal_name
             and cached.managed_key == managed_key
             and cached.expires_at > now
         then
+            if workload then
+                cached.pane_title = workload.title
+            end
             return cached.agent, cached, true
         end
 
@@ -522,6 +528,7 @@ function M.new(probes)
             terminal_name = terminal_name,
             managed_key = managed_key,
             pane_key = current_pane_key,
+            pane_title = pane and pane.title,
             agent = agent,
             identity = {
                 source = identity_source,
@@ -634,13 +641,27 @@ function M.new(probes)
             -- A current high-confidence approval prompt is safer than a
             -- non-blocking integration state. The integration still wins for
             -- blocked, and ordinary screen text never overrides it.
-            if integration.authority == "lifecycle"
+            if
+                integration.authority == "lifecycle"
                 and integration.state ~= "blocked"
+                and not observation_failed
                 and result
+                and result.source == "screen"
+                and not result.stale
+                and not result.skip_state_update
                 and result.state == "blocked"
                 and result.rule_priority
                 and result.rule_priority >= 100
-                and result.rule_region == "current_prompt"
+                and (
+                    result.rule_region == "current_prompt"
+                    or (
+                        result.manifest_id == "codex"
+                        and (
+                            result.rule_id == "title-approval"
+                            or result.rule_id == "approval-footer"
+                        )
+                    )
+                )
             then
                 result.authority = "derived"
                 result.diagnostics = diagnostics
@@ -676,6 +697,15 @@ function M.new(probes)
         end
 
         if result and is_valid_observation(result) then
+            if
+                result.state == "idle"
+                and result.source == "screen"
+                and previous
+                and previous.manifest_id == result.manifest_id
+                and (previous.state == "working" or previous.state == "done")
+            then
+                result.state = "done"
+            end
             result.authority = result.authority or "derived"
             result.diagnostics = diagnostics
             if integration then
@@ -723,16 +753,21 @@ function M.new(probes)
 
     local function changedtick(bufnr)
         if type(terminal.changedtick) ~= "function" then return nil, {} end
-        local ok, value = call(terminal, "changedtick", bufnr)
+        local ok, value, title = call(terminal, "changedtick", bufnr)
         if not ok then return nil, { "terminal changedtick probe failed: " .. diagnostic(value) } end
         if type(value) ~= "number" or value ~= value or value % 1 ~= 0 or value < 0 then
             return nil, { "terminal changedtick probe returned an invalid revision" }
         end
-        return value, {}
+        return value, {}, title
     end
 
     local function classify(bufnr, name, identity, use_cache, options)
-        local tick, tick_diagnostics = changedtick(bufnr)
+        local tick, tick_diagnostics, title = changedtick(bufnr)
+        local pane_title = identity and identity.pane_title
+        if type(pane_title) ~= "string" or #pane_title > MAX_SNAPSHOT_LINE_LENGTH then
+            pane_title = nil
+        end
+        title = pane_title or title
         local job_id = identity and identity.job_id
         local cached = status_cache[bufnr]
         if use_cache
@@ -742,11 +777,15 @@ function M.new(probes)
             and cached.name == name
             and cached.job_id == job_id
             and cached.changedtick == tick
+            and cached.title == title
         then
             return cached.value, cached.screen, true
         end
 
         local screen, snapshot_diagnostics = snapshot(bufnr)
+        if pane_title and #snapshot_diagnostics == 0 then
+            screen = vim.tbl_extend("force", screen, { osc_title = pane_title })
+        end
         local probe_diagnostics = {}
         for _, message in ipairs(tick_diagnostics) do probe_diagnostics[#probe_diagnostics + 1] = message end
         for _, message in ipairs(snapshot_diagnostics) do probe_diagnostics[#probe_diagnostics + 1] = message end
@@ -778,6 +817,7 @@ function M.new(probes)
                 name = name,
                 job_id = job_id,
                 changedtick = effective_tick,
+                title = title,
                 value = value,
                 screen = screen_summary,
             }
