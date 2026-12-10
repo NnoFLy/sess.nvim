@@ -135,6 +135,9 @@ repair or deletion. See `:help sess-resume` for ordering and failure details.
 
 `:Sess sidebar` toggles the optional native sidebar. It shows active sessions
 and agents, refreshes while open, and preserves selection across tab changes.
+It picks up agents that start or stop inside an open shell or tmux pane.
+Each session shows its name and indicators on the first line and its working
+directory on the second. Session actions work from either line.
 A recognized input prompt shows as idle on startup, including when it contains
 a suggestion or draft. When a working agent returns to a recognized prompt,
 it shows as done. An undetermined status displays as unknown.

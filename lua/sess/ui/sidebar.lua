@@ -29,7 +29,7 @@ local state = {
     selected_key = nil,
     view = nil,
     expanded = {},
-    row_lines = {},
+    line_rows = {},
     timer = nil,
     cancel_task = nil,
     refreshing = false,
@@ -173,6 +173,11 @@ local function set_transient(buf)
     vim.bo[buf].modifiable = true
 end
 
+local function row_at_line(line)
+    local index = state.line_rows[line]
+    return index and state.rows[index]
+end
+
 local function save_view()
     if
         state.rendering
@@ -187,11 +192,9 @@ local function save_view()
         return
     end
     state.view = view
-    for index, line in ipairs(state.row_lines) do
-        if line == view.lnum and state.rows[index] then
-            state.selected_key = state.rows[index].key
-            return
-        end
+    local row = row_at_line(view.lnum)
+    if row then
+        state.selected_key = row.key
     end
 end
 
@@ -277,6 +280,7 @@ local function row_options(width)
         show_pinned = true,
         show_previous = true,
         show_agent_summary = false,
+        path_on_second_line = true,
     }
 end
 
@@ -350,21 +354,27 @@ local function choose_selection(candidate)
     end
 end
 
-local function lines_for(candidate)
+local function lines_for(candidate, show_heading)
     local width = math.max(1, vim.api.nvim_win_get_width(state.win))
     local separator = string.rep("─", width)
     local lines = {}
-    if not tabline.heading_visible() then
+    if show_heading then
         lines[#lines + 1] = display.truncate_end("ACTIVE SESSIONS", width)
     end
     lines[#lines + 1] = separator
     local row_lines = {}
-    for _, row in ipairs(candidate) do
-        row_lines[#row_lines + 1] = #lines + 1
+    local line_rows = {}
+    for index, row in ipairs(candidate) do
+        row_lines[index] = #lines + 1
         lines[#lines + 1] = row.display or ""
+        line_rows[#lines] = index
+        if row.detail then
+            lines[#lines + 1] = row.detail
+            line_rows[#lines] = index
+        end
     end
     lines[#lines + 1] = separator
-    return lines, row_lines
+    return lines, row_lines, line_rows
 end
 
 local function apply_highlights(line_number, parts)
@@ -425,10 +435,9 @@ local function render(candidate, selected, force_selection, allow_scroll)
     if not valid_buffer(state.buf) or not valid_window(state.win) then
         return false, "sidebar window is unavailable"
     end
-    local lines, row_lines = lines_for(candidate)
+    local show_heading = not tabline.heading_visible()
+    local lines, row_lines, line_rows = lines_for(candidate, show_heading)
     local old_lines = vim.api.nvim_buf_get_lines(state.buf, 0, -1, false)
-    local old_rows = state.row_lines
-    local previous_heading = state.buffer_heading_visible
     local highlights_ok, old_highlights = saved_highlights()
     if not highlights_ok then
         return false, tostring(old_highlights)
@@ -438,11 +447,14 @@ local function render(candidate, selected, force_selection, allow_scroll)
         vim.bo[state.buf].modifiable = true
         vim.api.nvim_buf_clear_namespace(state.buf, namespace, 0, -1)
         vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, lines)
-        if not tabline.heading_visible() then
+        if show_heading then
             apply_highlights(0, { { text = lines[1], highlight = "SessSidebarTitle" } })
         end
         for index, row in ipairs(candidate) do
             apply_highlights(row_lines[index] - 1, row.display_parts)
+            if row.detail then
+                apply_highlights(row_lines[index], row.detail_parts)
+            end
         end
         vim.bo[state.buf].modifiable = false
     end)
@@ -453,15 +465,11 @@ local function render(candidate, selected, force_selection, allow_scroll)
             vim.api.nvim_buf_clear_namespace(state.buf, namespace, 0, -1)
             restore_highlights(old_highlights)
             vim.bo[state.buf].modifiable = false
-            state.row_lines = old_rows
         end)
         restore_view(state.view)
         state.rendering = false
         return false, tostring(err)
     end
-    state.row_lines = row_lines
-    state.rendered_width = vim.api.nvim_win_get_width(state.win)
-    state.buffer_heading_visible = not tabline.heading_visible()
     local cursor = 1
     if selected then
         for index, row in ipairs(candidate) do
@@ -475,15 +483,24 @@ local function render(candidate, selected, force_selection, allow_scroll)
         pcall(vim.api.nvim_win_set_cursor, state.win, { cursor, 0 })
     else
         local view = vim.deepcopy(state.view or { lnum = 1, topline = 1 })
-        local old_heading_lines = previous_heading and 1 or 0
-        local heading_lines = state.buffer_heading_visible and 1 or 0
+        local old_heading_lines = state.buffer_heading_visible and 1 or 0
+        local heading_lines = show_heading and 1 or 0
         local target = view.lnum + heading_lines - old_heading_lines
-        local on_row = vim.list_contains(old_rows, view.lnum)
+        local old_row = state.line_rows[view.lnum]
+        local on_row = old_row ~= nil
         if force_selection or on_row or not state.view then
             target = cursor
-        elseif view.lnum > old_heading_lines + 1 + #old_rows then
-            -- The bottom separator follows the rows, even when empty.
-            target = target + #row_lines - #old_rows
+            if
+                on_row
+                and state.line_rows[view.lnum - 1] == old_row
+                and not force_selection
+                and selected == state.selected_key
+            then
+                target = cursor + 1
+            end
+        elseif view.lnum == #old_lines then
+            -- The bottom separator follows the list, even when it is empty.
+            target = #lines
         end
         view.topline = math.min(view.topline, #lines)
         if
@@ -498,6 +515,9 @@ local function render(candidate, selected, force_selection, allow_scroll)
         view.lnum = math.min(view.lnum, #lines)
         restore_view(view)
     end
+    state.line_rows = line_rows
+    state.rendered_width = vim.api.nvim_win_get_width(state.win)
+    state.buffer_heading_visible = show_heading
     state.rendering = false
     return true
 end
@@ -805,12 +825,9 @@ local function selected_row()
     if not state.open or not valid_window(state.win) then
         return nil
     end
-    local line = vim.api.nvim_win_get_cursor(state.win)[1]
-    for index, row_line in ipairs(state.row_lines) do
-        local row = state.rows[index]
-        if row_line == line and row.session_id then
-            return row
-        end
+    local row = row_at_line(vim.api.nvim_win_get_cursor(state.win)[1])
+    if row and row.session_id then
+        return row
     end
 end
 
@@ -1358,12 +1375,11 @@ local function select_mouse()
     if position.winid ~= state.win then
         return false
     end
-    for index, line in ipairs(state.row_lines) do
-        if line == position.line and state.rows[index] then
-            state.selected_key = state.rows[index].key
-            vim.api.nvim_win_set_cursor(state.win, { line, 0 })
-            return true
-        end
+    local row = row_at_line(position.line)
+    if row then
+        state.selected_key = row.key
+        vim.api.nvim_win_set_cursor(state.win, { position.line, 0 })
+        return true
     end
     return false
 end

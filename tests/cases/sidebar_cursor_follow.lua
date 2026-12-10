@@ -33,16 +33,16 @@ local function wait_current_header(name)
 end
 
 local title = { 1, 0 }
-fixture.equal({ wait_current_header("second") + 1, 0 }, vim.api.nvim_win_get_cursor(sidebar_win()))
+fixture.equal({ wait_current_header("second") + 2, 0 }, vim.api.nvim_win_get_cursor(sidebar_win()))
 vim.api.nvim_win_set_cursor(sidebar_win(), title)
 assert(api.session.load("first"))
-fixture.equal({ wait_current_header("first") + 1, 0 }, vim.api.nvim_win_get_cursor(sidebar_win()))
+fixture.equal({ wait_current_header("first") + 2, 0 }, vim.api.nvim_win_get_cursor(sidebar_win()))
 
 sidebar.configure({ cursor_follow = "session" })
 assert(api.session.load("second"))
 local header = wait_current_header("second")
 fixture.equal({ header, 0 }, vim.api.nvim_win_get_cursor(sidebar_win()))
-assert(vim.api.nvim_buf_get_lines(buf, header, header + 1, false)[1]:find("> 1:", 1, true))
+assert(vim.api.nvim_buf_get_lines(buf, header + 1, header + 2, false)[1]:find("> 1:", 1, true))
 
 vim.api.nvim_win_set_cursor(sidebar_win(), title)
 vim.cmd.tabnew()

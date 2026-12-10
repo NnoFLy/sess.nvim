@@ -88,7 +88,7 @@ end
 
 -- Every session action on an agent row targets its parent, not the current
 -- session by implication. Input and delete confirmations identify that parent.
-cursor(4)
+cursor(5)
 vim.api.nvim_feedkeys("rr", "xt", false)
 fixture.equal({ "rename", "one", "new name" }, calls[#calls])
 assert(prompts[1]:find("one", 1, true))
@@ -117,7 +117,8 @@ fixture.equal({ "focus", "one", "agent" }, calls[#calls])
 key("<CR>")
 fixture.equal({ "load", "one" }, calls[#calls - 1])
 fixture.equal({ "focus", "one", "agent" }, calls[#calls])
-cursor(3)
+-- The working-directory line accepts the session just like the header.
+cursor(4)
 key("<CR>")
 fixture.equal({ "focus", "one", "remembered" }, calls[#calls])
 local warned = false
@@ -132,7 +133,7 @@ assert(warned, "successful diagnostics must not be errors")
 local count = #calls
 key("<C-o>")
 fixture.equal(count, #calls)
-cursor(4)
+cursor(5)
 api.state.current = function()
     return two
 end
@@ -167,13 +168,13 @@ fixture.equal(count, #calls)
 fixture.equal(prompt_count, #prompts)
 
 -- Tab on an agent toggles the parent; mixed expansion collapses all.
-cursor(4)
+cursor(5)
 key("<Tab>")
-fixture.equal(6, vim.api.nvim_buf_line_count(buf)) -- the current session still shows its tab
+fixture.equal(8, vim.api.nvim_buf_line_count(buf)) -- the current session still shows its tab
 key("<S-Tab>")
-fixture.equal(5, vim.api.nvim_buf_line_count(buf)) -- both collapsed
+fixture.equal(7, vim.api.nvim_buf_line_count(buf)) -- both collapsed
 key("<S-Tab>")
-fixture.equal(7, vim.api.nvim_buf_line_count(buf)) -- both expanded
+fixture.equal(9, vim.api.nvim_buf_line_count(buf)) -- both expanded
 local before = refreshes
 cursor(1)
 key("r")

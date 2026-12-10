@@ -364,12 +364,14 @@ COMMANDS                                                     *sess-commands*
     open. The attached session uses ● and the previous session uses ◆,
     matching the Telescope active picker. Refresh preserves manual expansion
     and the cursor position, including on the title and separators.
-    The sidebar picks up agents started inside an already open persistent tmux
-    terminal. When a terminal job exits or its buffer unloads, the sidebar
+    The sidebar picks up agents that start or stop inside an open shell or
+    tmux pane, including status changes reported through the pane title.
+    When a terminal job exits or its buffer unloads, the sidebar
     refreshes and removes the detected agent when its target is gone.
     An undetermined agent status is displayed as unknown. A diagnostic from a
     completed refresh is reported once while it persists in the open sidebar.
-    Session actions require the cursor on a session, tab, or agent row.
+    Each session shows its name and indicators above its working directory.
+    Session actions work from either line of a session, or from a tab or agent row.
     Child rows target their parent for session operations. Confirmations identify
     the target. View-wide actions work anywhere.
 

@@ -31,7 +31,10 @@ local function now_ms()
     return os.clock() * 1000
 end
 
-local IDENTITY_CACHE_TTL = 5000
+-- A live shell can change agents, and an external tmux pane can change its
+-- title, without changing the Neovim job or buffer. Share probes within a
+-- short window while allowing the next background polls to see those changes.
+local IDENTITY_CACHE_TTL = 250
 local MAX_DIAGNOSTIC_LENGTH = 240
 local MAX_SNAPSHOT_LINES = 200
 local MAX_SNAPSHOT_LINE_LENGTH = 1000
@@ -408,7 +411,6 @@ function M.new(probes)
         end
 
         local cached = identity_cache[bufnr]
-        local now = now_ms()
         -- A managed shell can start an agent without changing its pane or job identity.
         if
             use_cache
@@ -417,7 +419,7 @@ function M.new(probes)
             and cached.job_id == job_id
             and cached.terminal_name == terminal_name
             and cached.managed_key == managed_key
-            and cached.expires_at > now
+            and cached.expires_at > now_ms()
         then
             if workload then
                 cached.pane_title = workload.title
@@ -537,7 +539,7 @@ function M.new(probes)
             },
             diagnostics = identity_diagnostics,
             probe_failed = identity_probe_failed,
-            expires_at = now + IDENTITY_CACHE_TTL,
+            expires_at = now_ms() + IDENTITY_CACHE_TTL,
         }
         identity_cache[bufnr] = entry
         return agent, entry, false

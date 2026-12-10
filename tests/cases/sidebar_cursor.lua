@@ -29,9 +29,9 @@ assert(sidebar.open())
 local win = vim.api.nvim_get_current_win()
 local buf = vim.api.nvim_win_get_buf(win)
 local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-fixture.equal({ 4, 0 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal({ 5, 0 }, vim.api.nvim_win_get_cursor(win))
 assert(lines[3]:find("◆", 1, true))
-assert(lines[4]:find("●", 1, true))
+assert(lines[5]:find("●", 1, true))
 
 vim.api.nvim_win_set_cursor(win, { #lines, 4 })
 snapshot.current_id, previous = "one", snapshot.sessions[2]
@@ -39,11 +39,11 @@ assert(sidebar.refresh())
 fixture.equal({ 3, 0 }, vim.api.nvim_win_get_cursor(win))
 lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
 assert(lines[3]:find("●", 1, true))
-assert(lines[4]:find("◆", 1, true))
+assert(lines[5]:find("◆", 1, true))
 
-vim.api.nvim_win_set_cursor(win, { 4, 3 })
+vim.api.nvim_win_set_cursor(win, { 6, 3 })
 assert(sidebar.refresh())
-fixture.equal({ 4, 3 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal({ 6, 3 }, vim.api.nvim_win_get_cursor(win))
 
 -- Refresh must not pull the cursor back into the session rows when the user
 -- moves onto the title or separators.
@@ -70,7 +70,7 @@ end
 vim.fn.maparg("<C-j>", "n", false, true).callback()
 fixture.equal({ 3, 0 }, vim.api.nvim_win_get_cursor(win))
 vim.fn.maparg("<C-k>", "n", false, true).callback()
-fixture.equal({ 4, 0 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal({ 5, 0 }, vim.api.nvim_win_get_cursor(win))
 
 -- Retain the view on reopen until a different session is attached.
 local bottom_separator = { #lines, 4 }
@@ -101,18 +101,19 @@ fixture.equal(header, vim.api.nvim_win_get_cursor(0))
 assert(sidebar.close())
 snapshot.current_id, previous = "two", snapshot.sessions[1]
 assert(sidebar.open())
-fixture.equal({ 4, 0 }, vim.api.nvim_win_get_cursor(0))
+fixture.equal({ 5, 0 }, vim.api.nvim_win_get_cursor(0))
 
 -- A reattached session can still be the last one detached.
 previous = snapshot.sessions[2]
 assert(sidebar.refresh())
-assert(vim.api.nvim_buf_get_lines(buf, 3, 4, false)[1]:find("●", 1, true))
+assert(vim.api.nvim_buf_get_lines(buf, 4, 5, false)[1]:find("●", 1, true))
 
 -- Shrinking the sidebar before a highlight failure must preserve its view.
 win = vim.api.nvim_get_current_win()
 vim.api.nvim_win_set_cursor(win, bottom_separator)
 local view = vim.fn.winsaveview()
 local previous_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+local initial_sessions = snapshot.sessions
 snapshot.sessions, snapshot.current_id, previous = {}, nil, nil
 local add_highlight = vim.api.nvim_buf_add_highlight
 local failed = false
@@ -138,6 +139,14 @@ fixture.equal(empty_separator, vim.api.nvim_win_get_cursor(win))
 assert(sidebar.close())
 assert(sidebar.open())
 fixture.equal(empty_separator, vim.api.nvim_win_get_cursor(0))
+
+-- A session appearing without a switch keeps the cursor on the separator.
+snapshot.sessions = { initial_sessions[1] }
+assert(sidebar.refresh())
+fixture.equal(
+    { vim.api.nvim_buf_line_count(buf), empty_separator[2] },
+    vim.api.nvim_win_get_cursor(0)
+)
 assert(sidebar.close())
 
 -- A long list must keep its viewport when the current or selected row moves
@@ -162,12 +171,13 @@ vim.cmd.redraw()
 fixture.equal(topline, vim.fn.line("w0"))
 fixture.equal({ bottom, 0 }, vim.api.nvim_win_get_cursor(win))
 
-table.insert(sessions, table.remove(sessions, bottom - 2))
+local bottom_session = math.floor((bottom - 3) / 2) + 1
+table.insert(sessions, table.remove(sessions, bottom_session))
 assert(sidebar.refresh())
 vim.cmd.redraw()
 fixture.equal(topline, vim.fn.line("w0"))
 fixture.equal({ bottom, 0 }, vim.api.nvim_win_get_cursor(win))
 vim.fn.maparg("<C-j>", "n", false, true).callback()
-fixture.equal({ bottom + 1, 0 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal({ 3 + bottom_session * 2, 0 }, vim.api.nvim_win_get_cursor(win))
 assert(vim.fn.line("w0") > topline)
 assert(sidebar.close())

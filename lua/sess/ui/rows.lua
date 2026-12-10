@@ -180,7 +180,25 @@ local function agent_summary(agents, loaded, stale, separator)
     return "agents: " .. table.concat(statuses, " " .. separator .. " ")
 end
 
-local function session_parts(session, options)
+local function session_path_part(session, options)
+    local metadata = type(session.metadata) == "table" and session.metadata or {}
+    local cwd = display_path(metadata.cwd or session.path, options.path_style)
+    if options.path_width then
+        cwd = display.truncate_middle(cwd, options.path_width, options.symbols.ellipsis)
+    end
+    return {
+        text = cwd,
+        highlight = options.highlights.cwd,
+        truncate = "middle",
+        ellipsis = options.symbols.ellipsis,
+        shrink_priority = 1,
+        min_width = 1,
+        expendable = true,
+        omit_priority = options.path_width == nil and 3 or nil,
+    }
+end
+
+local function session_parts(session, options, hide_path)
     options = display_options(options)
     local symbols, highlights = options.symbols, options.highlights
     local tree = "  "
@@ -203,10 +221,6 @@ local function session_parts(session, options)
 
     local metadata = type(session.metadata) == "table" and session.metadata or {}
     local name = text(metadata.name or session.name)
-    local cwd = display_path(metadata.cwd or session.path, options.path_style)
-    if options.path_width then
-        cwd = display.truncate_middle(cwd, options.path_width, symbols.ellipsis)
-    end
 
     local parts = { { text = tree } }
     if
@@ -231,17 +245,10 @@ local function session_parts(session, options)
         shrink_priority = 3,
         min_width = 1,
     }
-    parts[#parts + 1] = { text = "  " }
-    parts[#parts + 1] = {
-        text = cwd,
-        highlight = highlights.cwd,
-        truncate = "middle",
-        ellipsis = symbols.ellipsis,
-        shrink_priority = 1,
-        min_width = 1,
-        expendable = true,
-        omit_priority = options.path_width == nil and 3 or nil,
-    }
+    if not hide_path then
+        parts[#parts + 1] = { text = "  " }
+        parts[#parts + 1] = session_path_part(session, options)
+    end
 
     local secondary = options.session_metadata or options.agent_status
     local secondary_index
@@ -343,7 +350,7 @@ local function active_session_row(session, view, options, widths)
         available_width = options.available_width,
         symbols = options.symbols,
         highlights = options.highlights,
-    })
+    }, options.path_on_second_line)
     local row = row_base("session", session, {
         key = M.session_key(session.id),
         depth = 0,
@@ -358,6 +365,16 @@ local function active_session_row(session, view, options, widths)
     row.value.current = current
     row.display_parts = parts
     row.display = parts_text(parts)
+    if options.path_on_second_line then
+        local width = options.available_width
+        -- Leave room for both ends of a truncated path before adding indent.
+        local indent = (not width or width > 4) and "  " or ""
+        row.detail_parts = display.fit_parts({
+            { text = indent },
+            session_path_part(session, options),
+        }, width)
+        row.detail = parts_text(row.detail_parts)
+    end
     row.search_fields = fields
     row.ordinal = group_ordinal
     row.active_group_fields = fields
@@ -552,6 +569,7 @@ function M.build_active(view, options)
                 highlights = options.highlights,
                 show_metadata = options.show_metadata,
                 path_style = options.path_style,
+                path_on_second_line = options.path_on_second_line,
                 show_pinned = options.show_pinned,
                 show_previous = options.show_previous,
                 show_agent_summary = options.show_agent_summary,

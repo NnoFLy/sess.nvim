@@ -267,7 +267,8 @@ tracks one entry per terminal buffer shown as a tab label. While visible, it
 refreshes names outside tabline evaluation, one buffer at a time, prioritizing
 the current tab. These checks reuse the discovery identity cache and skip
 screen status classification.
-The sidebar opts into pins and the previous-session marker on compact rows.
+The sidebar opts into pins and the previous-session marker and displays each
+session's directory on its own line. Both lines resolve to the same session row.
 Setup installs `ui/tabline.lua`'s
 native tabline integration by default (`tabline.enabled=true`), without changing
 visibility preferences. It decorates a nonempty existing format or top-level

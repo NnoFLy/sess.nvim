@@ -66,11 +66,11 @@ key("<C-M-k>")
 fixture.equal({ header("charlie"), 0 }, vim.api.nvim_win_get_cursor(0))
 
 -- A tab row moves its parent and stays selected after the group moves.
-vim.api.nvim_win_set_cursor(0, { header("charlie") + 1, 0 })
+vim.api.nvim_win_set_cursor(0, { header("charlie") + 2, 0 })
 key("<C-M-S-k>")
 order({ "alpha", "charlie", "bravo" })
 assert(header("charlie") < header("bravo"))
-fixture.equal({ header("charlie") + 1, 0 }, vim.api.nvim_win_get_cursor(0))
+fixture.equal({ header("charlie") + 2, 0 }, vim.api.nvim_win_get_cursor(0))
 key("<C-M-S-j>")
 key("<C-M-S-j>")
 order({ "alpha", "bravo", "charlie" })

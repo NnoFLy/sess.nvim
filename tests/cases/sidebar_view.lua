@@ -33,9 +33,16 @@ local function key(lhs)
 end
 local function order(expected)
     local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-    fixture.equal(#expected + 3, #lines)
+    fixture.equal(#expected * 2 + 3, #lines)
     for index, name in ipairs(expected) do
-        assert(lines[index + 2]:find(name, 1, true), vim.inspect(lines))
+        local header = index * 2 + 1
+        assert(lines[header]:find(name, 1, true), vim.inspect(lines))
+        local session = vim.iter(sessions):find(function(item)
+            return item.metadata.name == name
+        end)
+        local cwd = session.metadata.cwd
+        assert(not lines[header]:find(cwd, 1, true), vim.inspect(lines))
+        assert(lines[header + 1]:find(cwd, 1, true), vim.inspect(lines))
     end
     fixture.equal(lines[2], lines[#lines])
 end
@@ -50,15 +57,25 @@ local rows = require("sess.ui.rows")
 local default_rows = rows.build_active(snapshot, {})
 local pinned_rows = rows.build_active(snapshot, { show_pinned = true, show_metadata = false })
 assert(not default_rows[2].display:find("★", 1, true))
+assert(default_rows[2].display:find("/b", 1, true))
 assert(pinned_rows[2].display:find("★", 1, true))
 assert(pinned_rows[1].display:find("z", 1, true))
 local ascii =
     rows.build_active(snapshot, { show_pinned = true, show_metadata = false, icons = false })
 assert(ascii[2].display:find("*", 1, true))
 for width = 1, 24 do
-    local width_rows = rows.build_active(snapshot, { show_pinned = true, available_width = width })
+    local width_rows = rows.build_active(snapshot, {
+        show_pinned = true,
+        available_width = width,
+        path_on_second_line = true,
+    })
     for _, row in ipairs(width_rows) do
         assert(vim.fn.strdisplaywidth(row.display) <= width)
+        assert(vim.fn.strdisplaywidth(row.detail) <= width)
+        assert(vim.trim(row.detail) ~= "")
+        if width == 2 or width == 3 then
+            fixture.equal(row.session.metadata.cwd, row.detail)
+        end
     end
 end
 
