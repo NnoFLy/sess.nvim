@@ -1,5 +1,6 @@
 local api = require("sess.api")
 local editor = require("sess.editor")
+local git = require("sess.git")
 local operation_scope = require("sess.lifecycle.operation_scope")
 local icons = require("sess.ui.icons")
 local log = require("sess.log")
@@ -25,6 +26,7 @@ local state = {
     tab = nil,
     rendered_tab = nil,
     snapshot = nil,
+    git_enabled = false,
     rows = {},
     selected_key = nil,
     view = nil,
@@ -74,6 +76,11 @@ local sidebar_highlights = {
     SessSidebarDone = "DiagnosticOk",
     SessSidebarUnknown = "DiagnosticInfo",
     SessSidebarTitle = "Title",
+    SessSidebarGitBranch = "Identifier",
+    SessSidebarGitAhead = "Special",
+    SessSidebarGitStaged = "DiagnosticOk",
+    SessSidebarGitUnstaged = "DiagnosticWarn",
+    SessSidebarGitUntracked = "DiagnosticInfo",
 }
 
 for group, link in pairs(sidebar_highlights) do
@@ -559,12 +566,51 @@ local function session_tabs(session, current)
     return tabs
 end
 
+local function git_parts(status)
+    local parts = {
+        { text = "  ", omit_priority = 4 },
+        {
+            text = vim.fn.strtrans(status.branch),
+            highlight = "SessSidebarGitBranch",
+            truncate = "middle",
+            min_width = 1,
+            shrink_priority = 1,
+            expendable = true,
+        },
+    }
+    local counts = {
+        { count = status.ahead, prefix = "↑", highlight = "SessSidebarGitAhead" },
+        { count = status.staged, prefix = "+", highlight = "SessSidebarGitStaged" },
+        { count = status.unstaged, prefix = "~", highlight = "SessSidebarGitUnstaged" },
+        { count = status.untracked, prefix = "?", highlight = "SessSidebarGitUntracked" },
+    }
+    for index, value in ipairs(counts) do
+        if value.count and (index == 1 or value.count > 0) then
+            parts[#parts + 1] = {
+                text = " " .. value.prefix .. value.count,
+                highlight = value.highlight,
+                omit_priority = index - 1,
+            }
+        end
+    end
+    return parts
+end
+
 local function build(snapshot)
     if type(snapshot) ~= "table" then
         return nil, "active snapshot is malformed"
     end
     local width = vim.api.nvim_win_get_width(state.win)
     local options = row_options(width)
+    if state.git_enabled then
+        options.details_by_id = {}
+        for _, session in ipairs(snapshot.sessions or {}) do
+            local status = git.saved(session)
+            if status then
+                options.details_by_id[session.id] = git_parts(status)
+            end
+        end
+    end
     -- Apply defaults to newly observed sessions, preserving explicit false values.
     options.expanded = vim.tbl_extend("keep", state.expanded, initial_expansion(snapshot))
     if state.options.show_all_tabs then
@@ -643,6 +689,30 @@ local function redraw_view(snapshot, session_loaded)
         report_error(render_err)
     end
     return committed
+end
+
+local function on_git_session_enter(event)
+    if not state.options.enabled or not state.git_enabled then
+        return
+    end
+    local session = runtime.get_current_session()
+    local entered = type(event.data) == "table" and event.data.session
+    if not session or type(entered) ~= "table" or session.id ~= entered.id then
+        return
+    end
+
+    git.refresh(session, function()
+        if
+            M.is_open()
+            and state.snapshot
+            and state.snapshot.current_id == runtime.get_current_session_id()
+            and state.switch_refresh ~= state.instance
+            and not state.rendering
+            and not editor.is_transient_ui_suspended()
+        then
+            redraw_view()
+        end
+    end)
 end
 
 local function request_refresh(options)
@@ -1534,7 +1604,10 @@ local function install_only_mappings()
     end
 end
 
-function M.configure(options)
+function M.configure(options, git_enabled)
+    if git_enabled ~= nil then
+        state.git_enabled = git_enabled
+    end
     local previous_expansion = state.options.active_expand
     state.options = vim.tbl_deep_extend("force", vim.deepcopy(state.options), options or {})
     if state.options.active_expand ~= previous_expansion then
@@ -1650,6 +1723,7 @@ function M.open()
         end
         state.instance, state.pending_action = {}, nil
         state.refresh_diagnostics = {}
+        git.clear_cache()
         local win, err = create_window()
         if not win then
             state.open, state.win, state.tab = false, nil, nil
@@ -1876,6 +1950,12 @@ end
 
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
+    pattern = { "SessCreated", "SessLoaded" },
+    callback = on_git_session_enter,
+})
+
+vim.api.nvim_create_autocmd("User", {
+    group = sidebar_group,
     pattern = "SessLoaded",
     callback = function()
         queue_switch_refresh(true)
@@ -1885,7 +1965,15 @@ vim.api.nvim_create_autocmd("User", {
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
     pattern = { "SessCreated", "SessUnloaded", "SessDeleted", "SessRenamed" },
-    callback = function()
+    callback = function(event)
+        local session = type(event.data) == "table" and event.data.session
+        if
+            event.match == "SessDeleted"
+            and type(session) == "table"
+            and type(session.id) == "string"
+        then
+            git.forget(session.id)
+        end
         if not state.open then
             return
         end

@@ -247,6 +247,11 @@ resume reattaches the logically open view after committed or rolled-back
 operations. Persistent terminal views suppress tab autocmds during creation and
 notify the sidebar after a new view opens successfully so it can follow the
 current tab. Lifecycle events refresh current session rows after commit.
+When the Git integration is enabled, the sidebar observes session creation
+and load events and asks the Git module to update the session summary
+asynchronously. The module supersedes pending probes for the same session.
+Storage checks the session directory identity under the creation lock before
+writing the summary. Saved summaries remain available after a switch or restart.
 `cursor_follow` controls automatic selection on initial render and successful
 session switches. Tab mode also follows tab handle changes and uses the session
 header when the tab row is hidden. The `"none"` mode uses ordinary selection

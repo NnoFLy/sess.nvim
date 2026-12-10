@@ -13,7 +13,7 @@ local defaults = {
     exclude_filetypes = { "gitcommit" },
     store_path = vim.fn.stdpath("data") .. "/sess.nvim",
     hooks = {},
-    integrations = { tmux = {} },
+    integrations = { git = { enabled = false }, tmux = {} },
     marks = {
         enabled = true,
         keymaps = {
@@ -198,9 +198,21 @@ local function validate_integrations(integrations)
         return false, "integrations must be a table"
     end
     for name in pairs(integrations) do
-        if name ~= "tmux" then
+        if name ~= "git" and name ~= "tmux" then
             return false, "unknown integration: " .. tostring(name)
         end
+    end
+    local git = integrations.git
+    if type(git) ~= "table" then
+        return false, "integrations.git must be a table"
+    end
+    for name in pairs(git) do
+        if name ~= "enabled" then
+            return false, "unknown git integration option: " .. tostring(name)
+        end
+    end
+    if type(git.enabled) ~= "boolean" then
+        return false, "integrations.git.enabled must be a boolean"
     end
     local tmux = integrations.tmux
     if type(tmux) ~= "table" then
@@ -407,7 +419,7 @@ function M.setup(user_opts)
 
     configured = candidate
     loaded = true
-    require("sess.ui.sidebar").configure(candidate.sidebar)
+    require("sess.ui.sidebar").configure(candidate.sidebar, candidate.integrations.git.enabled)
     if candidate.tabline.enabled then
         require("sess.ui.tabline").install()
     end

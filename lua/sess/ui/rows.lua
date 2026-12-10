@@ -330,6 +330,7 @@ local function active_session_row(session, view, options, widths)
     if options.show_agent_summary ~= false then
         summary = agent_summary(agents, loaded, stale, options.symbols.separator)
     end
+    local detail_parts = options.details_by_id and options.details_by_id[session.id]
     local parts = session_parts(session, {
         expandable = true,
         expanded = options.expanded,
@@ -350,7 +351,7 @@ local function active_session_row(session, view, options, widths)
         available_width = options.available_width,
         symbols = options.symbols,
         highlights = options.highlights,
-    }, options.path_on_second_line)
+    }, options.path_on_second_line and not detail_parts)
     local row = row_base("session", session, {
         key = M.session_key(session.id),
         depth = 0,
@@ -365,7 +366,9 @@ local function active_session_row(session, view, options, widths)
     row.value.current = current
     row.display_parts = parts
     row.display = parts_text(parts)
-    if options.path_on_second_line then
+    if detail_parts then
+        row.detail_parts = display.fit_parts(detail_parts, options.available_width)
+    elseif options.path_on_second_line then
         local width = options.available_width
         -- Leave room for both ends of a truncated path before adding indent.
         local indent = (not width or width > 4) and "  " or ""
@@ -373,8 +376,8 @@ local function active_session_row(session, view, options, widths)
             { text = indent },
             session_path_part(session, options),
         }, width)
-        row.detail = parts_text(row.detail_parts)
     end
+    row.detail = row.detail_parts and parts_text(row.detail_parts) or nil
     row.search_fields = fields
     row.ordinal = group_ordinal
     row.active_group_fields = fields
@@ -570,6 +573,7 @@ function M.build_active(view, options)
                 show_metadata = options.show_metadata,
                 path_style = options.path_style,
                 path_on_second_line = options.path_on_second_line,
+                details_by_id = options.details_by_id,
                 show_pinned = options.show_pinned,
                 show_previous = options.show_previous,
                 show_agent_summary = options.show_agent_summary,

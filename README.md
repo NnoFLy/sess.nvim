@@ -60,6 +60,7 @@ require("sess").setup({
     smart_auto_load = "current", -- current | all | none
     auto_save = true,
     integrations = {
+        git = { enabled = false }, -- opt in for trusted repositories
         tmux = { server = nil }, -- or a socket name such as "sess"
     },
     exclude_filetypes = { "gitcommit" },
@@ -136,8 +137,21 @@ repair or deletion. See `:help sess-resume` for ordering and failure details.
 `:Sess sidebar` toggles the optional native sidebar. It shows active sessions
 and agents, refreshes while open, and preserves selection across tab changes.
 It picks up agents that start or stop inside an open shell or tmux pane.
-Each session shows its name and indicators on the first line and its working
-directory on the second. Session actions work from either line.
+Each session shows its name and indicators above its working directory. When
+a Git summary is available, the directory appears beside the name and the
+second line shows the branch and color-coded counts, such as
+`main ↑2 +1 ~3 ?4`. `↑` counts commits ahead of the configured upstream.
+`+` counts staged files, `~` counts unstaged files, and `?` counts untracked
+files. A file with both staged and unstaged changes contributes to both counts.
+Unmerged files count as unstaged. Changes inside submodule worktrees are
+excluded. Only nonzero file counts appear.
+
+Set `integrations.git.enabled = true` to show Git summaries for repositories
+you trust. Git status can run filters configured by a repository. Sess checks
+Git asynchronously from the session's working directory after creating or
+switching to a session. The last saved summary remains visible after you switch
+away and after a failed check.
+Session actions work from either line.
 A recognized input prompt shows as idle on startup, including when it contains
 a suggestion or draft. When a working agent returns to a recognized prompt,
 it shows as done. An undetermined status displays as unknown.

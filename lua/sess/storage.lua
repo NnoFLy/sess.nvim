@@ -18,6 +18,7 @@ local path_utils = require("sess.path")
 ---@field dir string
 ---@field metadata string
 ---@field session string
+---@field git_status string
 
 ---@class Sess.TrashEntry
 ---@field key string Stable trash directory name.
@@ -299,6 +300,7 @@ local function session_paths(id)
         dir = dir,
         metadata = join(dir, METADATA_FILE),
         session = join(dir, SESSION_FILE),
+        git_status = join(dir, "git.json"),
     }
 end
 
@@ -2288,6 +2290,82 @@ function M.rename(old_id, new_id)
 end
 
 -- Metadata
+
+local function valid_git_count(value)
+    return type(value) == "number" and value >= 0 and value % 1 == 0
+end
+
+local function valid_git_status(record)
+    return record.version == 1
+        and type(record.cwd) == "string"
+        and type(record.branch) == "string"
+        and #record.branch > 0
+        and #record.branch <= 4096
+        and not record.branch:find("%c")
+        and (record.ahead == nil or valid_git_count(record.ahead))
+        and valid_git_count(record.staged)
+        and valid_git_count(record.unstaged)
+        and valid_git_count(record.untracked)
+end
+
+function M.read_git_status(id, cwd)
+    local valid, err = validate_id(id)
+    if not valid then
+        return nil, err
+    end
+    local exists, exists_err = M.exists(id)
+    if not exists then
+        return nil, exists_err
+    end
+    local path = session_paths(id).git_status
+    local stat, stat_err, code = vim.uv.fs_lstat(path)
+    if not stat then
+        return nil, code ~= "ENOENT" and stat_err or nil
+    end
+    if stat.type ~= "file" then
+        return nil, "untrusted Git status path for session " .. id
+    end
+    local record, read_err = read_json(path, 16384)
+    if not record then
+        return nil, read_err
+    end
+    if not valid_git_status(record) then
+        return nil, "invalid saved Git status for session " .. id
+    end
+    return record.cwd == cwd and record or nil
+end
+
+function M.write_git_status(id, cwd, identity, status)
+    local record = vim.tbl_extend("force", status, { version = 1, cwd = cwd })
+    if not valid_git_status(record) then
+        return false, "invalid Git status for session " .. id
+    end
+    local written, err, _, lock_diagnostic = M.with_create_lock(function()
+        local live, identity_err = M.session_identity(id)
+        if not live then
+            return false, identity_err
+        end
+        if not vim.deep_equal(live, identity) then
+            return false, "session changed during Git status check: " .. id
+        end
+        local metadata, metadata_err = M.read_metadata(id)
+        if not metadata then
+            return false, metadata_err
+        end
+        if metadata.cwd ~= cwd then
+            return false, "working directory changed for session " .. id
+        end
+        local saved, read_err = M.read_git_status(id, cwd)
+        if read_err then
+            return false, read_err
+        end
+        if vim.deep_equal(saved, record) then
+            return true
+        end
+        return write_json(session_paths(id).git_status, record)
+    end)
+    return written, err or lock_diagnostic
+end
 
 ---@param id Sess.SessionId
 ---@return Sess.SessionMetadata?, string?

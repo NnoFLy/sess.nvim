@@ -18,6 +18,7 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
         smart_auto_load = "current", -- current | all | none
         auto_save = true,
         integrations = {
+            git = { enabled = false }, -- opt in for trusted repositories
             tmux = { server = nil }, -- or a tmux socket name, e.g. "sess"
         },
         exclude_filetypes = { "gitcommit" },
@@ -371,6 +372,18 @@ COMMANDS                                                     *sess-commands*
     An undetermined agent status is displayed as unknown. A diagnostic from a
     completed refresh is reported once while it persists in the open sidebar.
     Each session shows its name and indicators above its working directory.
+    When a Git summary is available, the directory appears beside the name.
+    The second line shows the branch and color-coded counts (main ↑2 +1 ~3 ?4).
+    ↑ counts commits ahead of the configured upstream, when available.
+    + counts staged files, ~ counts unstaged files, and ? counts untracked
+    files. A file with both staged and unstaged changes contributes to both
+    counts. Unmerged files count as unstaged. Changes inside submodule
+    worktrees are excluded. Only nonzero file counts appear.
+    Set integrations.git.enabled = true to show Git summaries for repositories
+    you trust. Git status can run filters configured by a repository.
+    Sess checks Git asynchronously from the session's working directory
+    after creating or switching to a session. The last saved summary remains
+    visible after switching away and after a failed check.
     Session actions work from either line of a session, or from a tab or agent row.
     Child rows target their parent for session operations. Confirmations identify
     the target. View-wide actions work anywhere.
