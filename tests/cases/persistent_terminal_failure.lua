@@ -186,7 +186,7 @@ end)
         end
         return start(args, ...)
     end
-    assert(require("sess.terminal.views").open(ending, true))
+    assert(require("sess.terminal.views").open(ending, { focus = true }))
     vim.fn.jobstart = start
     assert(ended)
     assert(vim.wait(3000, function()

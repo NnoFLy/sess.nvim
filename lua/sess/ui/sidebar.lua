@@ -1542,7 +1542,7 @@ function M.configure(options)
     end
 end
 
-function M.setup_preferences(group)
+function M.setup_preferences(group, exclude_filetypes)
     local saved, err = storage.read_sidebar_state()
     if err then
         report_error(err)
@@ -1578,6 +1578,9 @@ function M.setup_preferences(group)
     end
     return function()
         if not state.options.enabled or state.open then
+            return
+        end
+        if vim.tbl_contains(exclude_filetypes or {}, vim.bo.filetype) then
             return
         end
         local content_win = vim.api.nvim_get_current_win()

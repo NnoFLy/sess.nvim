@@ -7,6 +7,71 @@ local tmux = require("sess.terminal.tmux")
 local M = {}
 local views = {}
 
+local function can_dismiss(buf)
+    return vim.api.nvim_buf_is_valid(buf)
+        and vim.bo[buf].buftype == "terminal"
+        and not vim.bo[buf].modified
+        and not scope.is_busy()
+end
+
+local dismiss_namespace = vim.api.nvim_create_namespace("sess.terminal.dismiss")
+local escape_buf
+local function dismiss_on_key(key, typed)
+    local buf = vim.api.nvim_get_current_buf()
+    local previous_prefix = escape_buf == buf
+    escape_buf = nil
+    local association = views[buf]
+    if
+        key == ""
+        or not association
+        or not association.completed
+        or vim.api.nvim_get_mode().mode ~= "t"
+    then
+        return
+    end
+    local name = vim.fn.keytrans(key)
+    if name == "<C-\\>" or name == "<C-Bslash>" then
+        escape_buf = buf
+        return
+    end
+    if
+        typed == ""
+        or name == "<Cmd>"
+        or (previous_prefix and (name == "<C-N>" or name == "<C-O>"))
+        or not can_dismiss(buf)
+    then
+        return
+    end
+    vim.schedule(function()
+        if views[buf] == association and can_dismiss(buf) then
+            local ok, err = pcall(vim.api.nvim_buf_delete, buf, { force = true })
+            if not ok then
+                log.warn("could not close completed persistent terminal view: " .. tostring(err))
+            end
+        end
+    end)
+    return ""
+end
+
+local function mark_completed(association)
+    association.completed = true
+    vim.on_key(dismiss_on_key, dismiss_namespace)
+end
+
+local function forget_view(buf)
+    local completed = views[buf].completed
+    views[buf] = nil
+    if completed then
+        for _, association in pairs(views) do
+            if association.completed then
+                return
+            end
+        end
+        escape_buf = nil
+        vim.on_key(nil, dismiss_namespace)
+    end
+end
+
 function M.is_managed(buf)
     return views[buf] ~= nil
 end
@@ -44,9 +109,9 @@ function M.agent_workload(buf, job)
     return association.workload or false
 end
 
-local function display(action, record, kind, existing, reconnect)
+local function display(action, record, kind, existing, reconnect, placement)
     local origin = vim.api.nvim_get_current_win()
-    local buf, opened
+    local buf, opened_win, opened_tab
     local ok, err = pcall(function()
         if reconnect then
             vim.api.nvim_set_current_win(reconnect.win)
@@ -56,14 +121,17 @@ local function display(action, record, kind, existing, reconnect)
             buf = vim.api.nvim_create_buf(true, false)
             vim.api.nvim_win_set_buf(reconnect.win, buf)
         else
-            vim.cmd({ cmd = "tabnew", mods = { noautocmd = true } })
-            opened = vim.api.nvim_get_current_tabpage()
-            if
-                vim.api.nvim_win_is_valid(origin)
-                and opened == vim.api.nvim_win_get_tabpage(origin)
-            then
-                opened = nil
-                error("could not create a tab for the persistent terminal")
+            vim.cmd({
+                cmd = placement and "new" or "tabnew",
+                mods = vim.tbl_extend("force", placement or {}, { noautocmd = true }),
+            })
+            local win = vim.api.nvim_get_current_win()
+            if win == origin then
+                error("could not create a window for the persistent terminal")
+            end
+            opened_win = win
+            if not placement or placement.tab ~= nil then
+                opened_tab = vim.api.nvim_get_current_tabpage()
             end
             buf = vim.api.nvim_get_current_buf()
         end
@@ -85,7 +153,7 @@ local function display(action, record, kind, existing, reconnect)
             buffer = buf,
             once = true,
             callback = function()
-                views[buf] = nil
+                forget_view(buf)
             end,
         })
         vim.bo[buf].bufhidden = "hide"
@@ -102,16 +170,12 @@ local function display(action, record, kind, existing, reconnect)
         then
             pcall(vim.api.nvim_win_set_buf, reconnect.win, reconnect.buf)
         end
-        if opened and vim.api.nvim_tabpage_is_valid(opened) then
-            local windows = vim.api.nvim_tabpage_list_wins(opened)
-            if #windows == 1 and vim.api.nvim_win_get_buf(windows[1]) == buf then
-                local close = {
-                    cmd = "tabclose",
-                    count = vim.api.nvim_tabpage_get_number(opened),
-                    bang = true,
-                }
-                pcall(vim.cmd, close)
-            end
+        if
+            opened_win
+            and vim.api.nvim_win_is_valid(opened_win)
+            and vim.api.nvim_win_get_buf(opened_win) == buf
+        then
+            pcall(vim.api.nvim_win_close, opened_win, true)
         end
         if buf and vim.api.nvim_buf_is_valid(buf) then
             pcall(vim.api.nvim_buf_delete, buf, { force = true })
@@ -128,10 +192,10 @@ local function display(action, record, kind, existing, reconnect)
     then
         vim.bo[reconnect.buf].buflisted = false
     end
-    if opened then
+    if opened_tab then
         -- Tab creation suppresses autocmds while the view can still roll back.
         vim.schedule(function()
-            if vim.api.nvim_get_current_tabpage() == opened then
+            if vim.api.nvim_get_current_tabpage() == opened_tab then
                 local notified, notify_err = pcall(vim.api.nvim_exec_autocmds, "User", {
                     pattern = "SessTerminalViewOpened",
                     modeline = false,
@@ -194,16 +258,10 @@ local function watch_completion(buf, association)
                         and record
                     or nil
             end
-            if not completed or scope.is_busy() then
+            if completed then
+                mark_completed(association)
+            else
                 watch_completion(buf, association)
-            elseif vim.bo[buf].buftype == "terminal" and not vim.bo[buf].modified then
-                -- Only the local tmux client is in this buffer. The pane retains its output.
-                local ok, err = pcall(vim.api.nvim_buf_delete, buf, { force = true })
-                if not ok then
-                    log.warn(
-                        "could not close completed persistent terminal view: " .. tostring(err)
-                    )
-                end
             end
             if record and record.cwd and record.cwd ~= association.cwd then
                 association.cwd = record.cwd
@@ -239,7 +297,7 @@ local function existing_view(record)
     return nil, reconnect
 end
 
-local function attach(record, reconnect)
+local function attach(record, reconnect, placement, show_completed)
     local argv, attach_err = tmux.attach(record)
     if not argv then
         return false, attach_err
@@ -266,12 +324,39 @@ local function attach(record, reconnect)
         if not attached then
             error(client_err or "the tmux client could not attach to the terminal")
         end
+        if show_completed then
+            local current = tmux.resolve(record)
+            if current and not current.running then
+                -- A dead pane may still have the dimensions it had before this client attached.
+                error("the persistent terminal completed before its view was ready")
+            end
+        end
         association.workload = not association.exited and record or nil
         watch_completion(buf, association)
-    end, record, "live", nil, reconnect)
+    end, record, "live", nil, reconnect, placement)
 end
 
-function M.open(expected, focus, show_history)
+local function show_capture(record, label, placement)
+    local content, err = tmux.capture(record)
+    if not content then
+        return false, err
+    end
+    local completed = label == "completed"
+    return display(function(buf, association)
+        vim.api.nvim_buf_set_name(buf, ("[Sess %s %s:%d]"):format(label, record.id:sub(1, 8), buf))
+        local channel = vim.api.nvim_open_term(buf, {})
+        -- Allow for the visible pane and reflow when a capture came from a
+        -- wider client than this editor. Tmux remains the bound on input.
+        vim.bo[buf].scrollback = 100000
+        vim.api.nvim_chan_send(channel, content)
+        if completed then
+            mark_completed(association)
+        end
+    end, record, completed and "live" or "history", nil, nil, placement)
+end
+
+function M.open(expected, options)
+    options = options or {}
     local record, err = tmux.resolve(expected)
     if not record then
         return false, err
@@ -281,15 +366,16 @@ function M.open(expected, focus, show_history)
         if existing then
             local windows = vim.fn.win_findbuf(existing)
             if #windows > 0 then
-                if focus then
+                if options.focus then
                     vim.api.nvim_set_current_win(windows[1])
                 end
                 return true
             end
-            return display(nil, record, "live", existing)
+            return display(nil, record, "live", existing, nil, options.placement)
         end
 
-        local opened, open_err = attach(record, reconnect)
+        local opened, open_err =
+            attach(record, reconnect, options.placement, options.completed == "dismiss")
         if opened then
             return true
         end
@@ -300,25 +386,16 @@ function M.open(expected, focus, show_history)
         end
         record = completed
     end
-    if show_history then
+    if options.completed == "dismiss" then
+        return show_capture(record, "completed", options.placement)
+    elseif options.completed == "history" then
         return M.history(record)
     end
     return true
 end
 
 function M.history(record)
-    local content, err = tmux.capture(record)
-    if not content then
-        return false, err
-    end
-    return display(function(buf)
-        vim.api.nvim_buf_set_name(buf, ("[Sess history %s:%d]"):format(record.id:sub(1, 8), buf))
-        local channel = vim.api.nvim_open_term(buf, {})
-        -- Allow for the visible pane and reflow when a capture came from a
-        -- wider client than this editor. Tmux remains the bound on input.
-        vim.bo[buf].scrollback = 100000
-        vim.api.nvim_chan_send(channel, content)
-    end, record, "history")
+    return show_capture(record, "history")
 end
 
 function M.reconcile(owner, diagnostics)
@@ -336,7 +413,7 @@ function M.reconcile(owner, diagnostics)
     for _, record in ipairs(records) do
         known[record.id] = true
         if record.running then
-            local ok, open_err = M.open(record, false)
+            local ok, open_err = M.open(record)
             if not ok then
                 diagnostics[#diagnostics + 1] = "could not open persistent terminal "
                     .. record.id

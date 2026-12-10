@@ -1,5 +1,6 @@
-local function launch(body, sidebar_options, store, startup_mode)
-    return fixture.startup(string.format(
+local function launch(body, sidebar_options, store, startup_mode, editor)
+    editor = editor or {}
+    local config = string.format(
         [[
 local store = vim.env.SESS_TEST_ROOT .. %q
 local startup_mode = %q
@@ -7,6 +8,7 @@ assert(require("sess").setup({
     store_path = store,
     smart_auto_load = startup_mode,
     auto_save = false,
+    exclude_filetypes = %s,
     sidebar = %s,
 }))
 require("sess.ui.command").setup()
@@ -30,9 +32,11 @@ vim.api.nvim_create_autocmd("VimEnter", {
 ]],
         store or "/store",
         startup_mode or "none",
+        vim.inspect(editor.exclude_filetypes),
         sidebar_options or "{}",
         body
-    ))
+    )
+    return fixture.startup(config, editor.args)
 end
 
 local path = fixture.root .. "/store/sidebar.json"
@@ -126,3 +130,45 @@ assert(vim.api.nvim_win_get_width(win) < 55)
     "{ width = 20 }"
 )
 fixture.equal({ version = 1, open = true, width = 55 }, vim.json.decode(contents()))
+
+local commit_message = fixture.root .. "/COMMIT_EDITMSG"
+assert(vim.fn.writefile({ "Commit message" }, commit_message) == 0)
+local commit_editor = { args = { commit_message } }
+local stays_closed = [[
+assert(vim.bo.filetype == "gitcommit")
+assert(not sidebar.is_open())
+]]
+
+local saved_open = contents()
+launch(stays_closed, nil, nil, nil, commit_editor)
+fixture.equal(saved_open, contents())
+
+launch([[
+assert(sidebar.is_open())
+assert(sidebar.close())
+]])
+local saved_closed = contents()
+launch(stays_closed, "{ start_open = true }", nil, nil, commit_editor)
+fixture.equal(saved_closed, contents())
+
+launch(stays_closed .. [[
+vim.cmd("Sess sidebar")
+assert(sidebar.is_open())
+]], nil, nil, nil, commit_editor)
+fixture.equal({ version = 1, open = true, width = 55 }, vim.json.decode(contents()))
+
+local lua_file = fixture.root .. "/startup.lua"
+assert(vim.fn.writefile({ "return true" }, lua_file) == 0)
+local custom_editor = { args = { lua_file }, exclude_filetypes = { "lua" } }
+local saved_before_custom = contents()
+launch(
+    [[
+assert(vim.bo.filetype == "lua")
+assert(not sidebar.is_open())
+]],
+    nil,
+    nil,
+    nil,
+    custom_editor
+)
+fixture.equal(saved_before_custom, contents())

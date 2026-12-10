@@ -23,7 +23,8 @@ function M.setup(opts)
 
     local restore_sidebar
     if opts.sidebar and opts.sidebar.enabled then
-        restore_sidebar = require("sess.ui.sidebar").setup_preferences(group)
+        restore_sidebar =
+            require("sess.ui.sidebar").setup_preferences(group, opts.exclude_filetypes)
     end
     local after_startup = restore_sidebar
     local notifications = opts.notifications

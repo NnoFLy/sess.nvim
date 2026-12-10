@@ -7,6 +7,7 @@ vim.o.shell = "/bin/sh"
 local api = require("sess.api")
 local tmux = require("sess.terminal.tmux")
 local operations = require("sess.terminal.operations")
+local views = require("sess.terminal.views")
 
 local ok, err = xpcall(function()
     local cwd = fixture.directory("cwd")
@@ -51,10 +52,14 @@ local ok, err = xpcall(function()
     vim.api.nvim_chan_send(client, "printf 'FINAL OUTPUT\\n'; exit 0\r")
     assert(
         vim.wait(3000, function()
-            return not vim.api.nvim_buf_is_valid(live)
+            return views.agent_workload(live, client) == false
         end),
-        "completed pane left its Neovim view open"
+        "the finished pane still had a live workload"
     )
+    assert(vim.api.nvim_win_is_valid(live_win) and vim.api.nvim_win_is_valid(split))
+    local lines = vim.api.nvim_buf_get_lines(live, 0, -1, false)
+    assert(table.concat(lines, "\n"):find("FINAL OUTPUT", 1, true))
+    vim.api.nvim_buf_delete(live, { force = true })
     assert(not vim.api.nvim_win_is_valid(live_win) and not vim.api.nvim_win_is_valid(split))
     fixture.equal(file, vim.api.nvim_win_get_buf(original))
     fixture.equal({ "unsaved work" }, vim.api.nvim_buf_get_lines(file, 0, -1, false))
@@ -75,17 +80,28 @@ local ok, err = xpcall(function()
         return table.concat(lines, "\n"):find("FINAL OUTPUT", 1, true)
     end))
 
-    assert(operations.create(""))
+    local started, start_err, immediate = operations.create("printf 'IMMEDIATE OUTPUT\\n'; exit 7")
+    assert(started, start_err)
     local sole_win = vim.api.nvim_get_current_win()
     local sole_buf = vim.api.nvim_get_current_buf()
+    local sole_client = vim.b[sole_buf].terminal_job_id
     vim.cmd.tabonly()
-    vim.api.nvim_chan_send(vim.b[sole_buf].terminal_job_id, "exit 7\r")
-    assert(
-        vim.wait(3000, function()
-            return not vim.api.nvim_buf_is_valid(sole_buf)
-        end),
-        "completed pane stayed in the last window"
-    )
+    local visible = vim.wait(3000, function()
+        if views.agent_workload(sole_buf, sole_client) ~= false then
+            return false
+        end
+        local output = vim.api.nvim_buf_get_lines(sole_buf, 0, -1, false)
+        return table.concat(output, "\n"):find("IMMEDIATE OUTPUT", 1, true)
+    end)
+    if not visible then
+        local output = vim.api.nvim_buf_get_lines(sole_buf, 0, -1, false)
+        local retained = tmux.capture(immediate)
+        error(
+            "the short-lived command did not leave its output visible: "
+                .. vim.inspect({ output, retained })
+        )
+    end
+    vim.api.nvim_buf_delete(sole_buf, { force = true })
     assert(vim.api.nvim_win_is_valid(sole_win))
     assert(vim.iter(assert(operations.list())):any(function(terminal)
         return terminal.status == 7

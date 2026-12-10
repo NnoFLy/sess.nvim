@@ -123,9 +123,10 @@ Normal managed exits remember active membership and current selection in every
 mode, including `"none"`. They also remember the previous session for `:Sess last`
 when resuming in `"all"` mode. A never-managed one-off edit leaves history untouched;
 unloading every session remembers an empty set. `auto_save` and
-`exclude_filetypes` still control current-session exit snapshots, not membership
-bookkeeping. Required save failures prevent publication. The last successful
-managed exit wins; snapshots and membership are not one transaction.
+`exclude_filetypes` control current-session exit snapshots. Membership
+bookkeeping runs independently of those settings. Required save failures
+prevent publication. The last successful managed exit wins; snapshots and
+membership are not one transaction.
 
 Resume uses ordinary saved snapshots, not historical backups or live process
 recovery. Keep the store private: resume history is validated data, but ordinary
@@ -143,9 +144,11 @@ Resize the sidebar by dragging its split separator or running
 `:vertical resize <columns>` from the sidebar. On a clean exit, Sess.nvim saves
 visibility and the chosen width for the next Neovim launch using the same store.
 `sidebar.width` sets the initial width. Legacy `min_width` and `max_width`
-settings are ignored. `sidebar.start_open = true` always opens it
+settings are ignored. `sidebar.start_open = true` opens it
 at startup. With `false` (the default), it restores saved visibility and keeps
-focus in the editing window.
+focus in the editing window. If the startup buffer's filetype is in
+`exclude_filetypes` (`gitcommit` by default), the sidebar stays closed and the
+saved preference is preserved. `:Sess sidebar` can still open it on demand.
 The attached session uses `●` and the previous session uses `◆`, as in the
 Telescope active picker. `sidebar.cursor_follow` defaults to `"tab"` when omitted
 or set to `nil`. It selects the current tab on first open and on tab or session
@@ -333,13 +336,19 @@ installing the global shortcuts. You can still manage marks with `:Sess mark`,
 Use `:Sess term` for the configured Neovim shell, or give it a shell command.
 It requires a current Sess session and uses your originating window's working
 directory. Commands support shell quoting, expansion, pipelines, and redirection.
+The live view opens in a new tab by default. Use `:vert Sess term` for a vertical
+split, `:hor Sess term` for a horizontal split, or `:tab Sess term` to explicitly
+open a tab. Use modifiers such as `:aboveleft vert Sess term` to place a split
+or `:0tab Sess term` to open the first tab.
 
 `:Sess terms` opens a native list without Telescope and shows each terminal's
 process name when available. **Open** focuses or opens a running terminal.
 **Open history** takes a separate styled snapshot of retained output
 with normal-mode search and yank. Reopen it for newer output. When a workload
-exits, Sess closes its live windows automatically. Its exit result and history
-remain available in `:Sess terms`. **Stop** ends a running workload
+exits, its final output stays visible. Press Enter in Terminal mode to dismiss
+the local view, or use `Ctrl-\ Ctrl-N` to switch to Normal mode and inspect the
+output. Its exit result and history remain available in `:Sess terms`.
+**Stop** ends a running workload
 after confirmation and keeps its output. **Remove** confirms before discarding
 the terminal and its history, including stopping the workload if it is running.
 

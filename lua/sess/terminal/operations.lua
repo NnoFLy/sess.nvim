@@ -20,7 +20,7 @@ local function current(expected)
     return target.resolve(item)
 end
 
-M.create = scope.wrap(function(command)
+M.create = scope.wrap(function(command, placement)
     local item, err = current()
     if not item then
         return false, err
@@ -36,7 +36,8 @@ M.create = scope.wrap(function(command)
     if not record then
         return false, create_err
     end
-    local opened, open_err = views.open(record, true)
+    local opened, open_err =
+        views.open(record, { focus = true, placement = placement, completed = "dismiss" })
     local diagnostics = lock_diagnostic and { lock_diagnostic } or {}
     if not opened then
         return false,
@@ -64,7 +65,7 @@ M.act = scope.wrap(function(action, record, confirm)
         return false, err
     end
     if action == "open" then
-        return views.open(record, true, true)
+        return views.open(record, { focus = true, completed = "history" })
     end
     if action == "history" then
         return views.history(record)

@@ -252,8 +252,11 @@ COMMANDS                                                     *sess-commands*
     Snapshot only the current session. No arguments; no implicit creation.
 
 :Sess term [command]                                         *:Sess-term*
-    Create a persistent terminal for the current session and open a live tab
-    while its workload is running.
+    Create a persistent terminal for the current session and open its view.
+    The view opens in a new tab by default.
+    Use :vert Sess term for a vertical split, :hor Sess term for a horizontal
+    split, or :tab Sess term for a new tab. Split placement modifiers such as
+    :aboveleft and numbered :tab positions such as :0tab are supported.
     Use the originating window's effective cwd. Without command, open 'shell'.
     With command, run the text using 'shell' and 'shellcmdflag'. Shell quoting,
     expansion, pipelines, and redirection are available. See |sess-terminals|.
@@ -372,8 +375,11 @@ COMMANDS                                                     *sess-commands*
 
     sidebar.enabled enables the command and visibility restore. With
     sidebar.start_open = false (default), startup restores saved visibility
-    and starts closed when there is no saved setting. Set it to true to always
-    open at startup. On clean exit, changes to visibility and width are recorded
+    and starts closed when there is no saved setting. Set it to true to open
+    at startup. Both modes skip automatic opening when the current buffer's
+    filetype is in exclude_filetypes (gitcommit by default). Skipping preserves
+    the saved preference. Use :Sess sidebar to open it manually.
+    On clean exit, changes to visibility and width are recorded
     in sidebar.json under store_path, independently of auto_save and
     smart_auto_load. Invalid records are reported and skipped. A disabled
     sidebar leaves the record intact.
@@ -765,9 +771,11 @@ switching sessions, closing Neovim, and editor crashes leave the tmux workload
 and its output intact. Loading a session, including startup resume or a load of
 the current session, discovers terminals in tmux by the Sess session ID.
 It opens missing views of running workloads and keeps existing live views.
-When a workload exits, Sess automatically closes its live windows. If the
-terminal is in Neovim's last window, Sess closes the buffer and keeps the editor
-open. Discovery and attachment failures are diagnostics. Loading continues
+When a workload exits, its final output stays visible. Press Enter in Terminal
+mode to dismiss the local view, or use CTRL-\ CTRL-N to switch to Normal mode
+and inspect the output. If the terminal is in Neovim's last window, dismissing
+it closes the buffer and keeps the editor open.
+Discovery and attachment failures are diagnostics. Loading continues
 with the available editor state.
 After an attachment error, use |:Sess-terms| to open the running workload or
 view its retained output.

@@ -171,8 +171,11 @@ class Editor:
         values = ", ".join(json.dumps(arg) for arg in args)
         return self.eval(f"terminal_probe.{method}({values})")
 
+    def send_keys(self, keys, check=True):
+        run([NVIM, "--server", self.address, "--remote-send", keys], self.env, check)
+
     def quit(self, check=True):
-        run([NVIM, "--server", self.address, "--remote-send", "<Esc>:qa!<CR>"], self.env, check)
+        self.send_keys("<Esc>:qa!<CR>", check)
 
     def close(self):
         if self.process:
@@ -580,11 +583,41 @@ def plugin(fixture):
         until(pane, lambda state: state[:1] == original[:1] and state[2:4] == ["1", "9"])
         assert not session_processes(leader)
         for editor in (second, third):
+            until(lambda: editor.eval(
+                'require("sess.terminal.views").agent_workload(vim.api.nvim_get_current_buf(), '
+                'vim.b.terminal_job_id) == false'
+            ))
+            assert editor.call("state")["displayed"]
+        second.send_keys("i")
+        until(lambda: second.eval("vim.api.nvim_get_mode().mode") == "t")
+        second.eval("(function() vim.api.nvim_feedkeys('z', 'n', false); return true end)()")
+        second.send_keys("<C-\\><C-N>")
+        until(lambda: second.eval("vim.api.nvim_get_mode().mode") == "nt")
+        assert second.call("state")["displayed"]
+        for editor, key in ((second, "<CR>"), (third, "x")):
+            assert editor.call("state")["displayed"]
+            editor.send_keys("i")
+            until(lambda: editor.eval("vim.api.nvim_get_mode().mode") == "t")
+            editor.send_keys(key)
             until(lambda: editor.call("state"), lambda state: not state["valid"] and state["client"] != -1)
         assert "PLUGIN_READY" in tmux("capture-pane", "-p", "-e", "-S", "-", "-t", original[0])
         choose(third, 2, b"Remove this terminal and its retained history?", b"r")
         assert run([*client, "list-panes", "-a"], fixture.env, check=False).returncode
-        print("plugin: reconnected after SIGKILL, kept the smaller nested view, and closed both views on Stop while retaining tmux history until Remove")
+        print("plugin: both views stayed open after Stop and closed on local keypresses; tmux kept history until Remove")
+
+        completed_buf = third.eval(
+            "(function() vim.cmd([[vert Sess term printf 'FAST OUTPUT\\n'; exit 7]]); "
+            "return vim.api.nvim_get_current_buf() end)()"
+        )
+        until(lambda: third.eval(
+            f'vim.api.nvim_buf_get_lines({completed_buf}, 0, -1, false)'
+        ), lambda lines: any("FAST OUTPUT" in line for line in lines))
+        third.send_keys("i")
+        until(lambda: third.eval("vim.api.nvim_get_mode().mode") == "t")
+        third.send_keys("<CR>")
+        until(lambda: not third.eval(f"vim.api.nvim_buf_is_valid({completed_buf})"))
+        assert pane()[2] == "1"
+        print("plugin: an immediate exit left its output in the requested split until Enter")
     finally:
         run([*client, "kill-server"], fixture.env, check=False)
 

@@ -264,6 +264,7 @@ end
 ---@field line1 integer
 ---@field line2 integer
 ---@field count integer
+---@field smods? table
 local function context(args)
     return {
         args = vim.list_slice(args.fargs, 2),
@@ -274,6 +275,7 @@ local function context(args)
         line1 = args.line1,
         line2 = args.line2,
         count = args.line2 - args.line1 + 1,
+        smods = args.smods,
     }
 end
 

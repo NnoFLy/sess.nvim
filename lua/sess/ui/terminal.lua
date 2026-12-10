@@ -63,7 +63,18 @@ function M.confirm_session(request)
 end
 
 function M.create(ctx)
-    local ok, err, _, diagnostics = terminals.create(ctx.raw)
+    local mods = ctx.smods
+    local tab = mods and mods.tab and mods.tab >= 0 and mods.tab or nil
+    local placement
+    if mods and (tab or mods.vertical or mods.horizontal) then
+        placement = {
+            tab = tab,
+            vertical = mods.vertical,
+            horizontal = mods.horizontal,
+            split = mods.split ~= "" and mods.split or nil,
+        }
+    end
+    local ok, err, _, diagnostics = terminals.create(ctx.raw, placement)
     log.diagnostics(diagnostics)
     if not ok then
         log.error(err)
