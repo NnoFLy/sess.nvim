@@ -82,9 +82,16 @@ for _, agent in ipairs({ "codex", "claude", "opencode", "pi" }) do
     }) do
         screen(agent .. " " .. entry[1], agent, "recent", entry[2], default, "fallback")
     end
-    -- Text after a prompt marker is not evidence of working/running/thinking;
-    -- conservative manifests may fall back, but must not classify it as working.
-    screen(agent .. " user text at prompt", agent, "current_prompt", { marker .. " Explain working, running and thinking in this sentence" }, default, "fallback")
+    -- A draft on the final prompt line still means the agent is ready for input.
+    screen(
+        agent .. " user text at prompt",
+        agent,
+        "last_non_empty",
+        { marker .. " Explain working, running and thinking in this sentence" },
+        "idle",
+        "screen",
+        "idle-input"
+    )
 end
 screen("unknown agent generic text", "not-an-agent", "recent", { "❯ Allow command? [y/n]", "Working..." }, "unknown", "unknown")
 for _, control in ipairs({
@@ -148,6 +155,7 @@ for _, case in ipairs({
     { "/opt/bin/codex-cli", "codex" }, { "/opt/claude-code.js", "claude" },
     { "C:\\tools\\CODEX-CLI.EXE", "codex" }, { "C:\\tools\\opencode-cli.cmd", "opencode" },
     { "claude-code.bat", "claude" }, { "codex.mjs", "codex" }, { "opencode.cjs", "opencode" },
+    { "/opt/codex-x86_64-unknown-linux-musl", "codex" },
 }) do
     check("identity/alias/" .. case[1], function()
         assert(process.identify(case[1]) == case[2])
@@ -160,6 +168,15 @@ for _, case in ipairs({
     { "sudo", { "sudo", "-u", "fixture", "opencode-cli" }, "opencode" },
     { "timeout", { "timeout", "10s", "codex" }, "codex" },
     { "node", { "node", "/opt/codex-cli.js" }, "codex" },
+    { "executable path with spaces", { "/opt/tools with spaces/codex" }, "codex" },
+    { "node with option", { "node", "--no-warnings", "/opt/codex cli/codex.js" }, "codex" },
+    {
+        "Gemini npm entry",
+        { "node", "/opt/node_modules/@google/gemini-cli/dist/index.js" },
+        "gemini",
+    },
+    { "unrelated script", { "node", "/opt/gemini-cli/dist/index.js" } },
+    { "unrelated Codex helper", { "codex-app-server" } },
     { "python", { "python", "/opt/claude-code" }, "claude" },
     { "npx", { "npx", "--package", "fixture", "opencode" }, "opencode" },
     { "nested", { "env", "A=1", "exec", "sudo", "-u", "fixture", "timeout", "2", "node", "codex.js" }, "codex" },

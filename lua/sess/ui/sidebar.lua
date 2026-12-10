@@ -2,6 +2,7 @@ local api = require("sess.api")
 local editor = require("sess.editor")
 local icons = require("sess.ui.icons")
 local log = require("sess.log")
+local path = require("sess.path")
 local rows = require("sess.ui.rows")
 local display = require("sess.ui.display")
 local search = require("sess.ui.search")
@@ -43,6 +44,7 @@ local state = {
     pending_action = nil,
     instance = nil,
     refresh_token = nil,
+    refresh_diagnostics = {},
     sort = "default",
     rendering = false,
     window_lost = false,
@@ -155,6 +157,20 @@ local function notify_diagnostics(values)
             log.warn("sidebar: " .. diagnostic)
         end
     end
+end
+
+local function notify_refresh_diagnostics(values)
+    local previous, current, added = state.refresh_diagnostics, {}, {}
+    for _, diagnostic in ipairs(type(values) == "table" and values or {}) do
+        if type(diagnostic) == "string" and diagnostic ~= "" then
+            if not previous[diagnostic] and not current[diagnostic] then
+                added[#added + 1] = diagnostic
+            end
+            current[diagnostic] = true
+        end
+    end
+    state.refresh_diagnostics = current
+    notify_diagnostics(added)
 end
 
 local function set_transient(buf)
@@ -492,8 +508,9 @@ local function render(candidate, selected, force_selection)
     return true
 end
 
-local function session_tabs(id, current)
+local function session_tabs(session, current)
     local tabs = {}
+    local root = session.metadata and session.metadata.cwd
     if current then
         local selected = vim.api.nvim_get_current_tabpage()
         for number, handle in ipairs(vim.api.nvim_list_tabpages()) do
@@ -503,14 +520,14 @@ local function session_tabs(id, current)
                 handle = handle,
                 number = number,
                 name = tab_name.get(handle),
-                filename = tab_name.for_buffer(buf),
+                filename = tab_name.for_buffer(buf, root),
                 bufnr = buf,
                 winid = win,
                 selected = handle == selected,
             }
         end
     else
-        local view = runtime.get_view(id)
+        local view = runtime.get_view(session.id)
         for number, tab in ipairs(view and view.tabs or {}) do
             local win = editor.view_tab_editing_window(tab)
             local window = tab.windows[win]
@@ -519,7 +536,7 @@ local function session_tabs(id, current)
                 number = number,
                 view_tab_id = tab.id,
                 name = tab.name,
-                filename = tab_name.for_buffer(buf),
+                filename = tab_name.for_buffer(buf, root),
                 bufnr = buf,
                 winid = win,
             }
@@ -541,7 +558,7 @@ local function build(snapshot)
         for _, session in ipairs(snapshot.sessions or {}) do
             if options.expanded[rows.session_key(session.id)] then
                 options.tabs_by_id[session.id] =
-                    session_tabs(session.id, session.id == snapshot.current_id)
+                    session_tabs(session, session.id == snapshot.current_id)
             end
         end
     end
@@ -555,9 +572,6 @@ local function build(snapshot)
     end
     if type(candidate) ~= "table" or type(metadata) ~= "table" then
         return nil, "active rows are malformed"
-    end
-    if snapshot ~= state.snapshot then
-        notify_diagnostics(metadata.diagnostics)
     end
     return candidate
 end
@@ -609,7 +623,11 @@ local function request_refresh(options)
             if not alive() then
                 return nil
             end
-            return commit(snapshot, candidate)
+            local rendered, render_err = commit(snapshot, candidate)
+            if rendered and alive() then
+                notify_refresh_diagnostics(snapshot.diagnostics)
+            end
+            return rendered, render_err
         end)
         if alive() then
             state.refreshing = false
@@ -784,6 +802,13 @@ local function live_session(id)
     return nil, "selected session is no longer active"
 end
 
+local function refresh_terminal_rows()
+    if M.is_open() and not editor.is_transient_ui_suspended() then
+        cancel_refresh()
+        request_refresh()
+    end
+end
+
 -- The token spans prompts as well as lifecycle calls. Closing/reopening or a
 -- duplicate callback can never complete an action belonging to an old view.
 local function run_action(start)
@@ -796,6 +821,14 @@ local function run_action(start)
     local function alive()
         return state.open and state.instance == instance and state.pending_action == token
     end
+    local function release(refresh)
+        if state.pending_action == token then
+            state.pending_action = nil
+            if refresh and token.refresh_terminals then
+                refresh_terminal_rows()
+            end
+        end
+    end
     local function finish(callback)
         if completed or not alive() then
             return false
@@ -804,9 +837,7 @@ local function run_action(start)
         local called, ok, err, _, diagnostics = pcall(callback or function()
             return nil
         end)
-        if state.pending_action == token then
-            state.pending_action = nil
-        end
+        release(not called or not ok)
         if not called then
             log.error("sidebar: " .. tostring(ok))
             return false
@@ -836,9 +867,7 @@ local function run_action(start)
     end
     local called, err = pcall(start, finish, alive)
     if not called then
-        if state.pending_action == token then
-            state.pending_action = nil
-        end
+        release(true)
         log.error("sidebar: " .. tostring(err))
         return false
     end
@@ -924,6 +953,14 @@ local function focus_agent()
         return false
     end
     return session_action(function(session)
+        if row.kind == "tab" then
+            local tab = live_tab(row)
+            local win = tab and editor.editing_window(tab)
+            if not win then
+                return false, "selected tab is no longer available"
+            end
+            return api.agent._focus_in_window(session.id, row.agent_id, win)
+        end
         return api.agent.focus(session.id, row.agent_id)
     end)
 end
@@ -976,7 +1013,7 @@ local function delete_session()
         local current = api.state.current()
         local message = table.concat({
             'Delete session "' .. session.metadata.name .. '"?',
-            "Path: " .. session.metadata.cwd,
+            "Path: " .. (path.display(session.metadata.cwd) or "unavailable"),
             "State: " .. (current and current.id == session.id and "current" or "active"),
             "This moves the stored session to trash.",
         }, "\n")
@@ -1383,6 +1420,7 @@ function M.open()
             return false, tostring(snapshot)
         end
         state.instance, state.pending_action = {}, nil
+        state.refresh_diagnostics = {}
         local win, err = create_window()
         if not win then
             state.open, state.win, state.tab = false, nil, nil
@@ -1627,24 +1665,31 @@ vim.api.nvim_create_autocmd("User", {
     end,
 })
 
+local function follow_current_tab()
+    if state.open and not editor.is_transient_ui_suspended() then
+        if not help.close() then
+            report_error("failed to close sidebar help on tab change")
+            return
+        end
+        state.window_lost = false
+        local content_win = vim.api.nvim_get_current_win()
+        local attached, attach_err = attach_current()
+        if attached and valid_window(content_win) and content_win ~= state.win then
+            pcall(vim.api.nvim_set_current_win, content_win)
+        elseif attach_err then
+            report_error(attach_err)
+        end
+    end
+end
+
 vim.api.nvim_create_autocmd("TabEnter", {
     group = sidebar_group,
-    callback = function()
-        if state.open and not editor.is_transient_ui_suspended() then
-            if not help.close() then
-                report_error("failed to close sidebar help on tab change")
-                return
-            end
-            state.window_lost = false
-            local content_win = vim.api.nvim_get_current_win()
-            local attached, attach_err = attach_current()
-            if attached and valid_window(content_win) and content_win ~= state.win then
-                pcall(vim.api.nvim_set_current_win, content_win)
-            elseif attach_err then
-                report_error(attach_err)
-            end
-        end
-    end,
+    callback = follow_current_tab,
+})
+vim.api.nvim_create_autocmd("User", {
+    group = sidebar_group,
+    pattern = "SessTerminalViewOpened",
+    callback = follow_current_tab,
 })
 vim.api.nvim_create_autocmd("WinClosed", {
     group = sidebar_group,
@@ -1708,6 +1753,36 @@ vim.api.nvim_create_autocmd("BufWipeout", {
         end
     end,
 })
+
+local pending_terminal_refresh
+vim.api.nvim_create_autocmd({ "TermClose", "BufUnload" }, {
+    group = sidebar_group,
+    callback = function(event)
+        if
+            not state.open
+            or vim.v.exiting ~= vim.NIL
+            or pending_terminal_refresh == state.instance
+            or vim.bo[event.buf].buftype ~= "terminal"
+        then
+            return
+        end
+        local instance = state.instance
+        pending_terminal_refresh = instance
+        vim.schedule(function()
+            if pending_terminal_refresh == instance then
+                pending_terminal_refresh = nil
+            end
+            if state.instance == instance then
+                if state.pending_action then
+                    state.pending_action.refresh_terminals = true
+                else
+                    refresh_terminal_rows()
+                end
+            end
+        end)
+    end,
+})
+
 vim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, {
     group = sidebar_group,
     callback = function()
@@ -1720,36 +1795,57 @@ vim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, {
     end,
 })
 
-local tab_events = { "TabEnter", "TabClosed", "WinEnter", "WinClosed", "BufEnter", "BufFilePost" }
+local tab_events = {
+    "TabEnter",
+    "TabClosed",
+    "WinEnter",
+    "WinClosed",
+    "BufEnter",
+    "BufFilePost",
+    "TermOpen",
+    "TermRequest",
+}
 if vim.fn.exists("##TabMoved") == 1 then
     tab_events[#tab_events + 1] = "TabMoved"
 end
 local pending_tab_redraw
+local function redraw_tabs()
+    if
+        not state.options.show_all_tabs
+        or not state.open
+        or pending_tab_redraw == state.instance
+    then
+        return
+    end
+    local instance = state.instance
+    pending_tab_redraw = instance
+    vim.schedule(function()
+        if pending_tab_redraw == instance then
+            pending_tab_redraw = nil
+        end
+        if
+            state.instance == instance
+            and M.is_open()
+            and state.snapshot
+            and not editor.is_transient_ui_suspended()
+        then
+            redraw_view()
+        end
+    end)
+end
+
+vim.api.nvim_create_autocmd("User", {
+    group = sidebar_group,
+    pattern = "SessTerminalViewDirectoryChanged",
+    callback = redraw_tabs,
+})
+
 vim.api.nvim_create_autocmd(tab_events, {
     group = sidebar_group,
-    callback = function()
-        if
-            not state.options.show_all_tabs
-            or not state.open
-            or pending_tab_redraw == state.instance
-        then
-            return
+    callback = function(event)
+        if event.event ~= "TermRequest" or tab_name.is_title_request(event) then
+            redraw_tabs()
         end
-        local instance = state.instance
-        pending_tab_redraw = instance
-        vim.schedule(function()
-            if pending_tab_redraw == instance then
-                pending_tab_redraw = nil
-            end
-            if
-                state.instance == instance
-                and M.is_open()
-                and state.snapshot
-                and not editor.is_transient_ui_suspended()
-            then
-                redraw_view()
-            end
-        end)
     end,
 })
 

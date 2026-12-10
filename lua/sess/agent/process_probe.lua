@@ -12,6 +12,21 @@ local agents = {
     qodercli = "qodercli", qwen = "qwen",
 }
 
+local package_entries = {
+    ["/node_modules/@google/gemini-cli/dist/index.js"] = "gemini",
+}
+
+for _, target in ipairs({
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-musl",
+    "x86_64-unknown-linux-musl",
+    "aarch64-pc-windows-msvc",
+    "x86_64-pc-windows-msvc",
+}) do
+    agents["codex-" .. target] = "codex"
+end
+
 local shells = { bash = true, cmd = true, fish = true, nu = true, powershell = true, pwsh = true, sh = true, zsh = true }
 local wrappers = {
     env = true, exec = true, nohup = true, npm = true, npx = true, pnpm = true,
@@ -20,6 +35,7 @@ local wrappers = {
 }
 local MAX_TREE_DEPTH = 8
 local MAX_VISITED_PROCESSES = 256
+local MAX_TMUX_CLIENT_PROBES = 2
 local MAX_COMMAND_TOKENS = 64
 local MAX_COMMAND_BYTES = 32768
 local MAX_TOKEN_BYTES = 4096
@@ -37,16 +53,28 @@ local function basename(value)
     return value:match("([^/]+)$") or value
 end
 
-function M.identify(value)
-    if type(value) ~= "string" or #value > MAX_TOKEN_BYTES then return nil end
-    value = value:gsub("^%s+", "")
-    local command = value:match("^([^%s%z]+)")
-    if not command then return nil end
-    command = basename(command):lower()
+local function identify_token(value)
+    if type(value) ~= "string" or #value > MAX_TOKEN_BYTES then
+        return nil
+    end
+    local path = "/" .. value:gsub("\\", "/"):lower()
+    for entry, agent in pairs(package_entries) do
+        if path:sub(-#entry) == entry then
+            return agent
+        end
+    end
+    local command = basename(path)
     for _, extension in ipairs({ "%.cmd$", "%.exe$", "%.bat$", "%.js$", "%.mjs$", "%.cjs$" }) do
         command = command:gsub(extension, "")
     end
     return agents[command]
+end
+
+function M.identify(value)
+    if type(value) ~= "string" or #value > MAX_TOKEN_BYTES then
+        return nil
+    end
+    return identify_token(value:match("^%s*([^%s%z]+)"))
 end
 
 local function values(command)
@@ -103,7 +131,7 @@ function M.command_agent(command)
     if parse_diagnostic then return nil, parse_diagnostic end
     if #parts == 0 then return nil end
     local executable = basename(parts[1]):lower()
-    local agent = M.identify(parts[1])
+    local agent = identify_token(parts[1])
     if agent then return agent end
 
     -- Shell payloads are opaque text, not argv entries. Looking through them
@@ -123,16 +151,32 @@ function M.command_agent(command)
             ["--registry"] = true,
             ["--node-options"] = true,
         }
+        local runtime_value_options = {
+            ["-r"] = true,
+            ["--require"] = true,
+            ["--import"] = true,
+            ["--loader"] = true,
+            ["--experimental-loader"] = true,
+            ["--import-map"] = true,
+            ["--config"] = true,
+            ["--project"] = true,
+        }
+        local runtime_payload_options = {
+            ["-c"] = true,
+            ["-e"] = true,
+            ["-m"] = true,
+            ["--eval"] = true,
+            ["--command"] = true,
+            ["--module"] = true,
+        }
         while index <= #parts do
             local value = parts[index]
             if value == "--" then return index + 1 end
             if value:match("^[A-Za-z_][A-Za-z0-9_]*=") then
                 index = index + 1
             elseif value:sub(1, 1) == "-" then
-                if mode == "runtime"
-                    and (value == "-c" or value == "-e" or value == "--eval" or value == "--command")
-                then
-                    -- The following token is program text, not an executable.
+                if mode == "runtime" and runtime_payload_options[value] then
+                    -- Arguments to evaluated code or modules cannot identify a script.
                     return nil
                 end
                 local requires_value = (mode == "sudo"
@@ -141,27 +185,15 @@ function M.command_agent(command)
                     or (mode == "env" and (value == "-u" or value == "--unset" or value == "-C" or value == "--chdir"))
                     or ((mode == "exec" or mode == "nohup") and (value == "-a" or value == "--argv0"))
                     or ((mode == "package" or mode == "exec") and wrapper_value_options[value])
-                    or (mode == "runtime" and (
-                        value == "-m" or value == "--module" -- python module name
-                        or value == "-r" or value == "--require" -- node/ruby module
-                        or value == "--import" or value == "--loader" or value == "--experimental-loader"
-                        or value == "--import-map" or value == "--config" or value == "--project"
-                    ))
+                    or (mode == "runtime" and runtime_value_options[value])
                 if mode == "runtime" and not requires_value then
                     local option, attached = value:match("^([^=]+)=(.*)$")
-                    local attached_value = option and attached ~= "" and ({
-                        ["-m"] = true,
-                        ["--module"] = true,
-                        ["-r"] = true,
-                        ["--require"] = true,
-                        ["--import"] = true,
-                        ["--loader"] = true,
-                        ["--experimental-loader"] = true,
-                        ["--import-map"] = true,
-                        ["--config"] = true,
-                        ["--project"] = true,
-                    })[option]
-                    if not attached_value then
+                    local attached_value = option
+                        and attached ~= ""
+                        and runtime_value_options[option]
+                    local node_flag = executable == "node"
+                        and (value == "--no-warnings" or value == "--enable-source-maps")
+                    if not attached_value and not node_flag then
                         -- Runtime flags are not executable positions. Unknown
                         -- flags may consume a value, so stop rather than
                         -- inspecting a later token as though it were the script.
@@ -206,9 +238,11 @@ function M.command_agent(command)
         end
         command_index = next_command(2, mode)
     end
-    if not command_index then return nil end
+    if not command_index or command_index > #parts then
+        return nil
+    end
 
-    local candidate = M.identify(parts[command_index])
+    local candidate = identify_token(parts[command_index])
     if candidate then return candidate end
     -- A nested recognized wrapper (for example `env exec codex`) is safe to
     -- inspect because its command position is still structurally known.
@@ -222,15 +256,27 @@ function M.command_agent(command)
 end
 
 local function read_file(path)
-    local ok, lines = pcall(vim.fn.readfile, path, "b")
-    if not ok or type(lines) ~= "table" then return nil end
-    local bytes = 0
-    for _, line in ipairs(lines) do
-        if type(line) ~= "string" then return nil, probe_diagnostic("process file contents are malformed") end
-        bytes = bytes + #line
-        if bytes > MAX_COMMAND_BYTES then return nil, probe_diagnostic("process file contents were truncated") end
+    local fd = vim.uv.fs_open(path, "r", 0)
+    if not fd then
+        return nil
     end
-    return table.concat(lines, "\n")
+    local raw = vim.uv.fs_read(fd, MAX_COMMAND_BYTES + 1, 0)
+    vim.uv.fs_close(fd)
+    if raw and #raw > MAX_COMMAND_BYTES then
+        return nil, probe_diagnostic("process file contents were truncated")
+    end
+    return raw
+end
+
+local function read_argv(pid)
+    local raw, diagnostic = read_file("/proc/" .. pid .. "/cmdline")
+    if not raw or raw == "" then
+        return nil, diagnostic
+    end
+    if raw:sub(-1) ~= "\0" then
+        return nil, probe_diagnostic("process argv is not NUL-terminated")
+    end
+    return vim.split(raw:sub(1, -2), "\0", { plain = true })
 end
 
 local function valid_pid(pid)
@@ -238,22 +284,32 @@ local function valid_pid(pid)
 end
 
 function M.process(pid)
-    if not valid_pid(pid) then return nil, probe_diagnostic("process id is malformed") end
+    if not valid_pid(pid) then
+        return nil, probe_diagnostic("process id is malformed")
+    end
     local ok, process = pcall(vim.api.nvim_get_proc, pid)
     if ok and type(process) == "table" then
         -- nvim_get_proc() does not expose argv on all supported versions.
         -- Supplement the bounded process record with /proc cmdline when it is
         -- available so wrapper-launched agents can still be identified.
         if process.cmdline == nil and process.cmd == nil then
-            local command, read_diagnostic = read_file("/proc/" .. pid .. "/cmdline")
-            if command then process.cmdline = command end
-            if read_diagnostic then process.cmdline_diagnostic = read_diagnostic end
+            local command, read_diagnostic = read_argv(pid)
+            if command then
+                process.cmdline = command
+            end
+            if read_diagnostic then
+                process.cmdline_diagnostic = read_diagnostic
+            end
         end
+        process.executable = vim.uv.fs_readlink("/proc/" .. pid .. "/exe")
         return process
     end
-    local command, read_diagnostic = read_file("/proc/" .. pid .. "/cmdline")
-    if read_diagnostic then return nil, read_diagnostic end
-    return command and { cmdline = command } or nil
+    local command, read_diagnostic = read_argv(pid)
+    if read_diagnostic then
+        return nil, read_diagnostic
+    end
+    local executable = vim.uv.fs_readlink("/proc/" .. pid .. "/exe")
+    return (command or executable) and { cmdline = command, executable = executable } or nil
 end
 
 function M.children(pid)
@@ -286,56 +342,95 @@ function M.children(pid)
     return result
 end
 
-function M.tree_agent(pid)
+function M.tree_agent(pid, resolve_client)
     local seen = {}
     local visited = 0
     local diagnostics = {}
+    local client_probes = 0
     local function add_diagnostic(message)
-        if message and #diagnostics == 0 then diagnostics[1] = message end
+        if message and #diagnostics == 0 then
+            diagnostics[1] = message
+        end
     end
-    local function visit(current, depth)
-        if not current or seen[current] or depth > MAX_TREE_DEPTH or visited >= MAX_VISITED_PROCESSES then return nil end
+    local function visit(current, depth, follow_client)
+        if
+            not current
+            or seen[current]
+            or depth > MAX_TREE_DEPTH
+            or visited >= MAX_VISITED_PROCESSES
+        then
+            return nil
+        end
         seen[current] = true
         visited = visited + 1
         local process, process_diagnostic = M.process(current)
         add_diagnostic(process_diagnostic)
         local agent, command_diagnostic
         if process then
-            agent, command_diagnostic = M.command_agent(process.cmdline or process.cmd)
+            local command = process.cmdline or process.cmd
+            if command then
+                agent, command_diagnostic = M.command_agent(command)
+            end
             add_diagnostic(command_diagnostic or process.cmdline_diagnostic)
-            if not agent then
-                local name_diagnostic
-                agent, name_diagnostic = M.command_agent(process.name)
-                add_diagnostic(name_diagnostic)
+            agent = agent or identify_token(process.executable) or identify_token(process.name)
+            if agent then
+                return agent
+            end
+            local tmux = (process.executable and basename(process.executable) == "tmux")
+                or process.name == "tmux: client"
+                or process.name == "tmux"
+                or (
+                    type(command) == "table"
+                    and type(command[1]) == "string"
+                    and basename(command[1]) == "tmux"
+                )
+            if follow_client and tmux and client_probes < MAX_TMUX_CLIENT_PROBES then
+                client_probes = client_probes + 1
+                local pane = resolve_client(current, command)
+                if pane then
+                    -- Follow one client into its active pane. The pane's tree
+                    -- can contain another tmux client with a different screen.
+                    return visit(pane.pid, depth + 1, false), pane
+                end
             end
         end
-        if agent then return agent end
         local children, children_diagnostic = M.children(current)
         add_diagnostic(children_diagnostic)
         table.sort(children)
+        local unmatched_pane
         for _, child in ipairs(children) do
-            agent = visit(child, depth + 1)
-            if agent then return agent end
+            local found, pane = visit(child, depth + 1, follow_client)
+            if found then
+                return found, pane
+            end
+            unmatched_pane = unmatched_pane or pane
         end
+        return nil, unmatched_pane
     end
-    local agent = visit(pid, 0)
-    return agent, diagnostics[1]
+    local agent, pane = visit(pid, 0, resolve_client ~= nil)
+    return agent, diagnostics[1], pane
 end
 
-function M.job_agent(job_id)
-    if type(job_id) ~= "number" then return nil, probe_diagnostic("job id is malformed") end
+function M.job_agent(job_id, resolve_client)
+    if type(job_id) ~= "number" then
+        return nil, probe_diagnostic("job id is malformed")
+    end
     local diagnostic
     local called, info = pcall(vim.fn.job_info, job_id)
     if called and type(info) == "table" then
-        if info.status and info.status ~= "run" and info.status ~= "running" then return nil end
+        if info.status and info.status ~= "run" and info.status ~= "running" then
+            return nil
+        end
         local agent, command_diagnostic = M.command_agent(info.cmd)
         diagnostic = command_diagnostic
-        if agent then return agent, diagnostic end
+        if agent then
+            return agent, diagnostic
+        end
     end
     local got_pid, pid = pcall(vim.fn.jobpid, job_id)
     if got_pid and valid_pid(pid) then
-        local agent, tree_diagnostic = M.tree_agent(pid)
-        return agent, tree_diagnostic or diagnostic
+        local agent, tree_diagnostic, pane = M.tree_agent(pid, resolve_client)
+        return agent, tree_diagnostic or diagnostic, pane
     end
     return nil, diagnostic
 end

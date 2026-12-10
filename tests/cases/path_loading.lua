@@ -2,6 +2,19 @@ fixture.setup()
 
 local api = require("sess.api")
 local path = require("sess.ui.path")
+local format_path = require("sess.path").display
+
+local home = vim.uv.os_homedir()
+local home_project = vim.fs.joinpath(home, "workspace")
+fixture.equal("~", format_path(home))
+fixture.equal("~/workspace", format_path(home_project))
+fixture.equal("workspace", format_path(home_project, home_project))
+fixture.equal("./src/tasks", format_path(home_project .. "/src/tasks", home_project))
+fixture.equal("~/workspace-old", format_path(home_project .. "-old", home_project))
+fixture.equal("/outside", format_path("/outside", home_project))
+fixture.equal("./outside", format_path("/outside", "/"))
+fixture.equal("/", format_path("/", "/"))
+fixture.equal("relative", format_path("relative"))
 
 for _, prefix in ipairs({ "./", "../", "~/", "/" }) do
     assert(path.is_path(prefix), "expected path prefix to be recognized: " .. prefix)

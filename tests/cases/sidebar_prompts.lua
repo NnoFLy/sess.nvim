@@ -138,3 +138,31 @@ api.active.snapshot_async = function(done)
 end
 assert(sidebar.refresh())
 assert(sidebar.close())
+
+-- Duplicate diagnostics from several agents and repeated refreshes should
+-- warn once until a completed refresh shows the issue has cleared.
+local warnings, diagnostics = {}, { "terminal probe failed", "terminal probe failed" }
+vim.notify = function(message, level)
+    if level == vim.log.levels.WARN then
+        warnings[#warnings + 1] = message
+    end
+end
+api.active.snapshot_async = function(done)
+    local snapshot = api.active.initial_snapshot()
+    snapshot.diagnostics = diagnostics
+    done(snapshot)
+end
+open()
+assert(sidebar.refresh())
+diagnostics = { "mark read failed", "terminal probe failed" }
+assert(sidebar.refresh())
+diagnostics = {}
+assert(sidebar.refresh())
+diagnostics = { "terminal probe failed" }
+assert(sidebar.refresh())
+fixture.equal({
+    "[sess.nvim] sidebar: terminal probe failed",
+    "[sess.nvim] sidebar: mark read failed",
+    "[sess.nvim] sidebar: terminal probe failed",
+}, warnings)
+assert(sidebar.close())

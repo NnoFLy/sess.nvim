@@ -1,5 +1,7 @@
 local log = require("sess.log")
 local scope = require("sess.lifecycle.operation_scope")
+local path = require("sess.path")
+local state = require("sess.state")
 local tmux = require("sess.terminal.tmux")
 
 local M = {}
@@ -7,6 +9,39 @@ local views = {}
 
 function M.is_managed(buf)
     return views[buf] ~= nil
+end
+
+function M.label_parts(buf)
+    local association = views[buf]
+    if not association then
+        return nil
+    end
+    if association.kind == "history" then
+        local label = association.record.id:sub(1, 8)
+        local folder = association.record.start_cwd or association.root
+        if folder then
+            local directory = folder == association.root and "./"
+                or (folder == "/" and folder or vim.fs.basename(folder))
+            label = label .. " · " .. directory
+        end
+        return "history", label
+    end
+    if association.cwd and association.cwd == association.root then
+        return "live", "./"
+    end
+    return "live", path.display(association.cwd, association.root)
+end
+
+-- nil selects ordinary job discovery. False marks a managed view without a live pane.
+function M.agent_workload(buf, job)
+    local association = views[buf]
+    if not association then
+        return nil
+    end
+    if association.kind ~= "live" or association.job ~= job then
+        return false
+    end
+    return association.workload or false
 end
 
 local function display(action, record, kind, existing, reconnect)
@@ -38,7 +73,14 @@ local function display(action, record, kind, existing, reconnect)
             vim.bo[existing].buflisted = true
             return
         end
-        views[buf] = { record = record, kind = kind }
+        local session = state.get_current_session()
+        local root = session and session.id == record.owner and session.metadata.cwd or nil
+        views[buf] = {
+            record = record,
+            kind = kind,
+            root = root,
+            cwd = record.cwd or record.start_cwd or root,
+        }
         vim.api.nvim_create_autocmd("BufWipeout", {
             buffer = buf,
             once = true,
@@ -86,6 +128,20 @@ local function display(action, record, kind, existing, reconnect)
     then
         vim.bo[reconnect.buf].buflisted = false
     end
+    if opened then
+        -- Tab creation suppresses autocmds while the view can still roll back.
+        vim.schedule(function()
+            if vim.api.nvim_get_current_tabpage() == opened then
+                local notified, notify_err = pcall(vim.api.nvim_exec_autocmds, "User", {
+                    pattern = "SessTerminalViewOpened",
+                    modeline = false,
+                })
+                if not notified then
+                    log.warn("persistent terminal view opened: " .. tostring(notify_err))
+                end
+            end
+        end)
+    end
     return true
 end
 
@@ -127,9 +183,16 @@ local function watch_completion(buf, association)
             return
         end
 
-        tmux.check_completion(association.record, function(completed)
+        tmux.check_completion(association.record, function(completed, record, checked)
             if views[buf] ~= association or vim.v.exiting ~= vim.NIL then
                 return
+            end
+            if checked then
+                association.workload = not association.exited
+                        and record
+                        and record.running
+                        and record
+                    or nil
             end
             if not completed or scope.is_busy() then
                 watch_completion(buf, association)
@@ -140,6 +203,16 @@ local function watch_completion(buf, association)
                     log.warn(
                         "could not close completed persistent terminal view: " .. tostring(err)
                     )
+                end
+            end
+            if record and record.cwd and record.cwd ~= association.cwd then
+                association.cwd = record.cwd
+                local notified, notify_err = pcall(vim.api.nvim_exec_autocmds, "User", {
+                    pattern = "SessTerminalViewDirectoryChanged",
+                    modeline = false,
+                })
+                if not notified then
+                    log.warn("persistent terminal view directory changed: " .. tostring(notify_err))
                 end
             end
         end)
@@ -172,7 +245,14 @@ local function attach(record, reconnect)
         return false, attach_err
     end
     return display(function(buf, association)
-        local job = vim.fn.jobstart(argv, { term = true, env = { TMUX = "", TMUX_PANE = "" } })
+        local job = vim.fn.jobstart(argv, {
+            term = true,
+            env = { TMUX = "", TMUX_PANE = "" },
+            on_exit = function()
+                association.exited = true
+                association.workload = nil
+            end,
+        })
         if job <= 0 then
             error("could not start the tmux client")
         end
@@ -186,6 +266,7 @@ local function attach(record, reconnect)
         if not attached then
             error(client_err or "the tmux client could not attach to the terminal")
         end
+        association.workload = not association.exited and record or nil
         watch_completion(buf, association)
     end, record, "live", nil, reconnect)
 end

@@ -8,6 +8,8 @@ local tmux = require("sess.terminal.tmux")
 
 local ok, err = xpcall(function()
     local cwd = fixture.directory("cwd with spaces #{pane_pid};")
+    local child = fixture.directory("cwd with spaces #{pane_pid};/work|%")
+    local outside = fixture.directory("cwd with spaces #{pane_pid};-outside")
     fixture.equal({}, tmux.discover("owner"))
     local created, create_err = tmux.create(
         "owner",
@@ -20,6 +22,7 @@ local ok, err = xpcall(function()
     ]]
     )
     assert(created, create_err)
+    fixture.equal(cwd, created.start_cwd)
     local completed
     assert(
         vim.wait(1500, function()
@@ -40,17 +43,76 @@ local ok, err = xpcall(function()
     local api = require("sess.api")
     require("sess.ui.command").setup()
     assert(api.session.create(cwd, { id = "owner" }))
+    local sidebar = require("sess.ui.sidebar")
+    assert(sidebar.open())
+    local sidebar_buf = vim.api.nvim_get_current_buf()
+    local sidebar_win = vim.api.nvim_get_current_win()
+    -- The terminal tab must get the sidebar even without a polling tick.
+    sidebar.stop()
     local original_tab_count = #vim.api.nvim_list_tabpages()
-    vim.cmd([[Sess term printf '%s\n' 'MANAGED READY' | cat; while :; do sleep 60; done]])
+    vim.cmd(
+        [[Sess term printf '%s\n' 'MANAGED READY' | cat; while IFS= read -r dir; do cd -- "$dir" || exit; done]]
+    )
     local running = assert(tmux.discover("owner"))[1]
     assert(running and running.running)
     assert(not tmux.capture(completed))
     fixture.equal(original_tab_count + 1, #vim.api.nvim_list_tabpages())
     local live = vim.api.nvim_get_current_buf()
     fixture.equal("terminal", vim.bo[live].buftype)
+    local tabline = require("sess.ui.tabline")
+    local short_id = running.id:sub(1, 8)
+    local live_tab = vim.api.nvim_get_current_tabpage()
+    assert(
+        vim.wait(1000, function()
+            local windows = vim.fn.win_findbuf(sidebar_buf)
+            return #windows == 1 and vim.api.nvim_win_get_tabpage(windows[1]) == live_tab
+        end),
+        "the sidebar did not follow the new terminal tab"
+    )
+    assert(not vim.api.nvim_win_is_valid(sidebar_win))
+    fixture.equal(live, vim.api.nvim_get_current_buf())
+    local root_label = " ./"
+    fixture.equal(root_label, tabline.tab_name(live_tab))
+    vim.b[live].term_title = "Client title"
+    fixture.equal(root_label, tabline.tab_name(live_tab))
     assert(vim.wait(1000, function()
         return assert(tmux.capture(running)):find("MANAGED READY", 1, true)
     end))
+
+    local function sidebar_has(text)
+        return table
+            .concat(vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false), "\n")
+            :find(text, 1, true)
+    end
+    assert(vim.wait(1000, function()
+        return sidebar_has(root_label)
+    end))
+    local job = vim.b[live].terminal_job_id
+    local directory_observed = false
+    vim.api.nvim_create_autocmd("User", {
+        pattern = "SessTerminalViewDirectoryChanged",
+        once = true,
+        callback = function()
+            directory_observed = true
+            error("injected directory observer failure")
+        end,
+    })
+    vim.fn.chansend(job, child .. "\r")
+    assert(vim.wait(2000, function()
+        return sidebar_has(" ./work|%")
+    end))
+    assert(directory_observed)
+    fixture.equal(" ./work|%%", tabline.label(live_tab))
+    vim.fn.chansend(job, vim.uv.os_homedir() .. "\r")
+    assert(vim.wait(2000, function()
+        return sidebar_has(" ~")
+    end))
+    fixture.equal(" ~", tabline.tab_name(live_tab))
+    vim.fn.chansend(job, outside .. "\r")
+    assert(vim.wait(2000, function()
+        return tabline.tab_name(live_tab) == " " .. outside
+    end))
+    assert(sidebar.close())
 
     local choices = { 1, 2 }
     local select = vim.ui.select
@@ -61,6 +123,7 @@ local ok, err = xpcall(function()
     vim.ui.select = select
     local history = vim.api.nvim_get_current_buf()
     assert(history ~= live and vim.bo[history].buftype == "terminal")
+    fixture.equal(" " .. short_id .. " · ./", tabline.tab_name())
     assert(vim.wait(500, function()
         return table
             .concat(vim.api.nvim_buf_get_lines(history, 0, -1, false), "\n")
@@ -75,9 +138,14 @@ local ok, err = xpcall(function()
     assert(api.session.load("owner"))
     fixture.equal(count, #vim.api.nvim_list_tabpages())
     assert(assert(tmux.resolve(running)).running)
-    local live_win = vim.api.nvim_list_tabpages()[2]
-    live = vim.api.nvim_win_get_buf(vim.api.nvim_tabpage_get_win(live_win))
-    assert(vim.b[live].terminal_job_id ~= first_client)
+    live = vim.api.nvim_win_get_buf(vim.api.nvim_tabpage_get_win(live_tab))
+    fixture.equal(" " .. outside, tabline.tab_name(live_tab))
+    local reconnected_job = vim.b[live].terminal_job_id
+    assert(reconnected_job ~= first_client)
+    vim.fn.chansend(reconnected_job, cwd .. "\r")
+    assert(vim.wait(2000, function()
+        return tabline.tab_name(live_tab) == root_label
+    end))
     assert(api.session.save())
     fixture.equal(history, vim.api.nvim_get_current_buf())
     fixture.equal(count, #vim.api.nvim_list_tabpages())

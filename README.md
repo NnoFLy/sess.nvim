@@ -68,6 +68,7 @@ require("sess").setup({
         set_mark = "<C-q>",
         edit_marks = "<C-e>",
     },
+    terminal_icons = true,
     tabline = { enabled = true },
     sidebar = {
         enabled = true,
@@ -118,6 +119,10 @@ repair or deletion. See `:help sess-resume` for ordering and failure details.
 
 `:Sess sidebar` toggles the optional native sidebar. It shows active sessions
 and agents, refreshes while open, and preserves selection across tab changes.
+Agents with a recognized input prompt show as idle, including when the prompt
+contains a suggestion or draft. An undetermined status displays as unknown.
+Repeated diagnostics from completed refreshes appear once while they persist in
+the open sidebar.
 Resize the sidebar by dragging its split separator or running
 `:vertical resize <columns>` from the sidebar. On a clean exit, Sess.nvim saves
 visibility and the chosen width for the next Neovim launch using the same store.
@@ -134,13 +139,25 @@ session unless you have toggled it manually. The active picker starts collapsed.
 Expanded sessions show their tabs in order by default. The sidebar highlights
 the current tab and shows the layout captured when you left each other active
 session. If a tab's editing window shows an agent, its tab row displays the
-agent's status and uses the agent's name unless the tab has a custom name. Other
-tabs use a custom name or the editing window's filename. Press `rr` on a tab in
-the current session to name it, or submit an empty name to restore its default
-label. Custom names appear in the built-in native tabline and are saved for
-tabs included in the editor snapshot. A tab containing only persistent
-terminal or history views keeps its name during in-process session switches.
+agent's status and uses the agent's name unless the tab has a custom name. File
+tabs default to the editing window's filename. Regular terminals show a
+descriptive title from their shell or program when available. The default labels
+use Nerd Fonts icons with the starting folder for a regular terminal, the current
+folder for a live tmux terminal, and the short ID and starting folder for history.
+Set `terminal_icons = false` for the text prefixes `Term`, `Tmux`, and `Hist`.
+Terminal labels show `./` when their folder is the session root. Live tmux
+tabs show subfolders as `./some/path` and folders outside the session as absolute
+paths, abbreviating the home directory to `~`. The history ID comes from
+`:Sess terms`. Older terminals without a starting folder use the session folder.
+The built-in native tabline also shows detected agent names for terminal tabs
+and refreshes those names while visible. Press `rr` on a tab in the current
+session to name it, or submit an empty name to restore its default label.
+Custom names appear in the built-in native tabline and are saved for tabs
+included in the editor snapshot. A tab containing only persistent terminal or
+history views keeps its name during in-process session switches.
 Set `sidebar.show_all_tabs = false` to show only agents under expanded sessions.
+The sidebar refreshes when a terminal job exits or its buffer unloads, removing
+the detected agent when its target is gone.
 The cursor can move freely onto the title, separators, and footer without
 refresh snapping it back to a session or agent.
 The footer shows `sort: <state>`, a blank line, then `? - Help`.
@@ -155,7 +172,7 @@ All mappings are fixed, buffer-local normal-mode keys:
 | `rr` / `uu` / `dd` | Rename the selected session or a tab in the current session / safely unload the session / confirm session deletion. |
 | `<C-b>` / `um` | Assign / clear mark. |
 | `p` / `<C-y>` | Toggle pin / copy full cwd to the `+` register. |
-| `<C-o>` | Focus selected agent without switching (current session only). |
+| `<C-o>` | Focus the selected agent in the current session. A tab row focuses that tab's copy. |
 | `<C-s>` | Cycle sort: default → recent → pinned → activity → name. |
 | `?` / `q` / `<Esc>` | Scrollable help / close (in help, dismiss help). |
 
@@ -199,9 +216,10 @@ with multiple tabs, and `2` always shows it.
 When the native tabline is visible, `ACTIVE SESSIONS` moves above the sidebar,
 matching its displayed width and edge. It stays there across tab switches and
 resizing without flashing inside the sidebar. Tabs retain native click targets
-and selected-tab highlights. Sess's labels use custom names or filenames
-from each tab's focused editing window, remembering it while Sess transient
-UI is focused.
+and selected-tab highlights. Custom names take precedence. Otherwise, each tab
+uses the name of the detected agent, the terminal label, or the filename from
+its focused editing window. Sess remembers the editing window while its own UI
+has focus.
 Closing the sidebar leaves the tab list in place. Hidden, replaced, or externally
 drawn tablines keep the in-buffer heading instead. No tabline plugin is required;
 third-party provider configuration is unchanged.
@@ -346,8 +364,13 @@ Retrying looks up the remaining terminals. See [`:help sess-api`](doc/sessionize
 for the request fields and ordering.
 
 Agent state is runtime-only and is never stored in session snapshots. Detected
-and registered agents are shown by `:Sess active`. See [`:help sess-api`](doc/sessionizer.txt)
-for the agent integration API and full failure behavior.
+and registered agents are shown by `:Sess active`. Discovery checks ordinary
+terminal jobs, live persistent terminal panes, and the active pane of manually
+attached tmux clients when their server and client can be resolved.
+Status detection reads the local terminal display. A manually attached tmux
+client's status bar or other panes can obscure the agent's prompt.
+See [`:help sess-api`](doc/sessionizer.txt) for the agent integration API and full
+failure behavior.
 
 ## Hooks and events
 

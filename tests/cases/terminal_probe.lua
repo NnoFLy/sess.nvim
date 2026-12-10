@@ -1,6 +1,17 @@
+local terminal = vim.api.nvim_get_current_buf()
+vim.bo[terminal].bufhidden = "hide"
+local job = vim.fn.jobstart({ "/bin/sh", "-c", "exit 0" }, { term = true })
+assert(job > 0)
+assert(vim.fn.jobwait({ job }, 1000)[1] ~= -1)
+
 local probe = require("sess.agent.terminal_probe")
+assert(not probe.job_alive(terminal), "a terminal that exited before Sess loaded is unavailable")
 
 local bufnr = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_name(bufnr, "term:///tmp//123:sh -c echo status:codex")
+assert(probe.name(bufnr) == "sh -c echo status:codex")
+assert(require("sess.agent.process_probe").command_agent(probe.name(bufnr)) == nil)
+
 vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, {
     "\27]0;old title\7\27[31mstartup\27[0m",
     "transcript",

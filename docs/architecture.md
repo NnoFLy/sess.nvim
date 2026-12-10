@@ -132,6 +132,13 @@ workload.
 
 The agent API validates registrations and delegates focus to the editor adapter. Detection is composed from injectable adapters: `agent/process_probe.lua` reads process/job trees and identifies commands, `agent/terminal_probe.lua` reads terminal jobs/names/output, `agent/status.lua` performs pure output classification, and `agent/discovery.lua` combines probes with runtime views. The active picker performs best-effort discovery of known agent commands in live terminal buffers. Detected terminal agents classify recent visible output as idle, working, blocked, or unknown. This screen classifier is deliberately conservative and only supplies a fallback; an explicit integration status wins. Discovery is derived runtime state: it never starts/stops processes or writes records merely by opening the picker. Focus is explicitly limited to the current session. Unload and delete remove registered agent records only after destructive editor/storage work and runtime state have committed, before observers run. Failed or cancelled operations preserve them. The active picker reads only active runtime sessions, loads through the lifecycle API, and optionally focuses an existing target as a follow-up action.
 
+Persistent terminal views expose their live pane records to agent discovery
+from the same read-only tmux check that watches for completion. Ordinary jobs
+enter detection at the Neovim job PID. When the process probe encounters a tmux
+client, the terminal adapter can resolve its active pane by matching the client
+PID on that server. Both paths use the same bounded process probe and keep the
+local terminal buffer as the focus target.
+
 ### Storage
 
 Storage owns the on-disk representation, including metadata, snapshots, session directories, deleted-session entries, the `marks.json` registry, the `resume.json` selection, and the `sidebar.json` preferences. It is responsible for:
@@ -208,7 +215,9 @@ before accepting prompt results. `ui/sidebar_help.lua` owns only the temporary
 native scrollable help window and origin-focus restoration. Sidebar transient
 suspension dismisses help and removes its split before captures/layout changes;
 resume reattaches the logically open view after committed or rolled-back
-operations. Lifecycle events refresh current session rows after commit. The
+operations. Persistent terminal views suppress tab autocmds during creation and
+notify the sidebar after a new view opens successfully so it can follow the
+current tab. Lifecycle events refresh current session rows after commit. The
 sidebar selects the attached header when the current ID changes. With
 `show_all_tabs`, editor events rebuild the attached session's tab rows from
 live tabpage handles. Other active sessions use tabs from their captured
@@ -218,6 +227,15 @@ transient UI has focus. Opening a captured tab restores its session through
 the lifecycle with that tab selected, before terminals are reconciled and
 post-load observers run. Tab names are tab-local and are captured in runtime
 views and for tabs included in the saved snapshot.
+`tab_name.lua` formats default terminal labels for both native UIs. Managed
+terminal views supply the label kind and detail, while `ui/icons.lua` supplies
+the glyphs and abbreviated text. A managed view emits the internal
+`SessTerminalViewDirectoryChanged` event after updating its runtime directory.
+Both native UIs listen for it and redraw their labels. The built-in tabline
+tracks one entry per terminal buffer shown as a tab label. While visible, it
+refreshes names outside tabline evaluation, one buffer at a time, prioritizing
+the current tab. These checks reuse the discovery identity cache and skip
+screen status classification.
 The sidebar opts into pins and the previous-session marker on compact rows.
 Setup installs `ui/tabline.lua`'s
 native tabline integration by default (`tabline.enabled=true`), without changing

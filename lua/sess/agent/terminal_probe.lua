@@ -6,6 +6,7 @@ local MAX_BOTTOM_LINES = 25
 local MAX_CURRENT_PROMPT_LINES = 25
 local MAX_LINE_LENGTH = 1000
 local MAX_TITLE_LENGTH = 200
+local exited_jobs = {}
 
 local normalized
 
@@ -177,36 +178,48 @@ function M.job_id(bufnr)
     return ok and value or nil
 end
 
+vim.api.nvim_create_autocmd({ "TermOpen", "TermClose", "BufWipeout" }, {
+    group = vim.api.nvim_create_augroup("sess-agent-liveness", { clear = true }),
+    callback = function(event)
+        exited_jobs[event.buf] = event.event == "TermClose" and M.job_id(event.buf) or nil
+    end,
+})
+
+function M.job_exited(bufnr, job_id)
+    return job_id ~= nil and exited_jobs[bufnr] == job_id
+end
+
 function M.job_alive(bufnr)
     local job_id = M.job_id(bufnr)
     if type(job_id) ~= "number" or job_id % 1 ~= 0 or job_id < 1 then return false end
 
-    -- Some supported Neovim versions do not expose job_info(). In that case
-    -- retain the existing best-effort terminal behavior; when it is available,
-    -- an exited job must not be treated as a live terminal target.
-    if type(vim.fn.job_info) ~= "function" then return true end
-    local ok, info = pcall(vim.fn.job_info, job_id)
-    if not ok then
-        -- `job_info` is absent on older supported Neovim versions. Fall back
-        -- to the non-blocking jobwait API there; an unknown job id remains
-        -- best-effort so legacy injected probes keep working.
-        if tostring(info):find("Unknown function", 1, true) then
-            local wait_ok, result = pcall(vim.fn.jobwait, { job_id }, 0)
-            local code = wait_ok and type(result) == "table" and result[1] or nil
-            if code == -1 or code == -2 then return true end
-            if type(code) == "number" and code >= 0 then return false end
-            return true
-        end
+    -- Older Neovim versions may forget the job before the next probe.
+    if M.job_exited(bufnr, job_id) then
         return false
     end
-    if type(info) ~= "table" then return false end
-    return info.status == "run" or info.status == "running"
+
+    local ok, info = pcall(vim.fn.job_info, job_id)
+    if ok then
+        return type(info) == "table" and (info.status == "run" or info.status == "running")
+    end
+    -- Older Neovim versions have no job_info(). A forgotten job has no PID,
+    -- even if its terminal buffer predates the TermClose autocmd.
+    local pid_ok, pid = pcall(vim.fn.jobpid, job_id)
+    return pid_ok and type(pid) == "number" and pid > 0
 end
 
 function M.name(bufnr)
     local ok, value = pcall(vim.api.nvim_buf_get_name, bufnr)
     if not ok or type(value) ~= "string" then return nil end
-    return value:match("([^:]+)$")
+    return value:match("^term://.-//%d+:(.+)$")
+end
+
+function M.workload(bufnr, job_id)
+    return require("sess.terminal.views").agent_workload(bufnr, job_id)
+end
+
+function M.tmux_client(pid, argv)
+    return require("sess.terminal.tmux").client_pane(pid, argv)
 end
 
 function M.changedtick(bufnr)

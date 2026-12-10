@@ -13,6 +13,15 @@ local function text(value)
     return value == nil and "" or tostring(value)
 end
 
+local function display_path(value, style)
+    if style == "full" then
+        return text(value)
+    elseif style == "relative" then
+        return vim.fn.fnamemodify(text(value), ":~:.")
+    end
+    return path.display(value) or ""
+end
+
 local function copy(value)
     if type(value) ~= "table" then
         return value
@@ -194,12 +203,7 @@ local function session_parts(session, options)
 
     local metadata = type(session.metadata) == "table" and session.metadata or {}
     local name = text(metadata.name or session.name)
-    local cwd = text(metadata.cwd or session.path)
-    if options.path_style == "short" then
-        cwd = vim.fn.fnamemodify(cwd, ":~")
-    elseif options.path_style == "relative" then
-        cwd = vim.fn.fnamemodify(cwd, ":~:.")
-    end
+    local cwd = display_path(metadata.cwd or session.path, options.path_style)
     if options.path_width then
         cwd = display.truncate_middle(cwd, options.path_width, symbols.ellipsis)
     end
@@ -335,6 +339,7 @@ local function active_session_row(session, view, options, widths)
         status_highlight = stale and options.highlights.stale or nil,
         agent_status = summary,
         show_metadata = options.show_metadata,
+        path_style = options.path_style,
         available_width = options.available_width,
         symbols = options.symbols,
         highlights = options.highlights,
@@ -543,6 +548,7 @@ function M.build_active(view, options)
                 symbols = options.symbols,
                 highlights = options.highlights,
                 show_metadata = options.show_metadata,
+                path_style = options.path_style,
                 show_pinned = options.show_pinned,
                 show_previous = options.show_previous,
                 show_agent_summary = options.show_agent_summary,
@@ -559,19 +565,30 @@ function M.build_active(view, options)
                     tab_by_window[tab.winid] = index
                 end
             end
-            local tab_agents, standalone_agents = {}, {}
+            local tab_agents, buffer_agents, standalone_agents = {}, {}, {}
             for _, agent in ipairs(agents) do
                 if type(agent) == "table" then
                     local target = agent.target
                     local index
                     if type(target) == "table" then
-                        index = tab_by_window[target.winid]
-                        if not index or tabs[index].bufnr ~= target.bufnr then
+                        if target.winid then
+                            local exact = tab_by_window[target.winid]
+                            if exact and tabs[exact].bufnr == target.bufnr then
+                                index = exact
+                            end
+                        else
                             index = tab_by_buffer[target.bufnr]
                         end
                     end
                     if index and not tab_agents[index] then
                         tab_agents[index] = agent
+                        if
+                            target.bufnr
+                            and not target.winid
+                            and not buffer_agents[target.bufnr]
+                        then
+                            buffer_agents[target.bufnr] = agent
+                        end
                     else
                         standalone_agents[#standalone_agents + 1] = agent
                     end
@@ -580,7 +597,7 @@ function M.build_active(view, options)
             for index, tab in ipairs(tabs) do
                 rows[#rows + 1] = active_tab_row(
                     tab,
-                    tab_agents[index],
+                    tab_agents[index] or buffer_agents[tab.bufnr],
                     header,
                     options,
                     index == #tabs and #standalone_agents == 0
@@ -686,7 +703,7 @@ function M.build(view, options, expansion)
                     },
                     { text = "  " },
                     {
-                        text = text(metadata.cwd or entry.path),
+                        text = display_path(metadata.cwd or entry.path, options.path_style),
                         truncate = "middle",
                         ellipsis = options.symbols.ellipsis,
                         shrink_priority = 1,
@@ -730,7 +747,12 @@ function M.build(view, options, expansion)
                 })
                 row.path, row.prompt, row.directory = entry.path, entry.prompt, true
                 row.display_parts = entry.display_parts
-                    or { { text = text(entry.name or entry.path) } }
+                    or {
+                        {
+                            text = entry.name and text(entry.name)
+                                or display_path(entry.path, options.path_style),
+                        },
+                    }
                 row.display = parts_text(row.display_parts)
                 row.search_fields = entry.search_fields or safe_fields(entry)
                 row.ordinal = search.ordinal(row.search_fields)

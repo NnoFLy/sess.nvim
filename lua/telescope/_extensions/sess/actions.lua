@@ -5,6 +5,7 @@ local action_state = require("telescope.actions.state")
 
 local api = require("sess.api")
 local log = require("sess.log")
+local path = require("sess.path")
 local finders = require("telescope._extensions.sess.finders")
 local layout = require("telescope._extensions.sess.layout")
 local load_or_create = require("sess.ui.load_or_create")
@@ -1027,7 +1028,7 @@ function M.delete_session(prompt_bufnr)
     local key = selection.key(value)
     local metadata = session_metadata(value) or {}
     local name = metadata.name or id
-    local cwd = metadata.cwd or "unknown"
+    local cwd = path.display(metadata.cwd) or "unknown"
     local current = api.state.current()
     local deleting_current = current and current.id == id
     local state = deleting_current and "current" or "inactive"

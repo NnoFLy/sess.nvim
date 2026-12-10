@@ -96,6 +96,32 @@ local probe_buffer = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_win_set_buf(0, probe_buffer)
 vim.api.nvim_open_term(probe_buffer, {})
 vim.b[probe_buffer].terminal_job_id = 700
+
+local workload_available = false
+local workload_discovery = discovery.new({
+    terminal = {
+        job_id = function()
+            return 700
+        end,
+        name = function()
+            return "tmux"
+        end,
+        workload = function()
+            if workload_available then
+                error("injected workload probe failure")
+            end
+            return false
+        end,
+    },
+})
+local rows, diagnostics = workload_discovery:list(session.id)
+fixture.equal({}, rows)
+fixture.equal({}, diagnostics)
+workload_available = true
+rows, diagnostics = workload_discovery:list(session.id)
+fixture.equal({}, rows)
+assert(vim.tbl_contains(diagnostics, "terminal workload probe failed"))
+
 local function malformed_discovery(snapshot)
     local agent = discovery.new({
         process = {

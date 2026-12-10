@@ -85,6 +85,69 @@ vim.cmd.file(first_dir .. "/renamed.lua")
 wait_row("2: renamed.lua")
 vim.cmd.file(second_file)
 
+vim.cmd.tabnew()
+local terminal_tab = vim.api.nvim_get_current_tabpage()
+local terminal_buf = vim.api.nvim_get_current_buf()
+local terminal_job = vim.fn.jobstart(
+    { "/bin/sh", "-c", [[read -r title; printf '\033]2;%s\007' "$title"; read -r]] },
+    { term = true, cwd = first_dir }
+)
+assert(terminal_job > 0)
+wait_row("3:  ./")
+fixture.equal(" ./", tabline.tab_name(terminal_tab))
+vim.fn.chansend(terminal_job, "Build %#Demo#\n")
+wait_row("3: Build %#Demo#")
+fixture.equal("Build %%#Demo#", tabline.label(terminal_tab))
+rename("3: Build %#Demo#", "Build tab")
+fixture.equal("Build tab", tabline.tab_name(terminal_tab))
+rename("3: Build tab", "")
+wait_row("3: Build %#Demo#")
+assert(api.agent.register(one.id, {
+    id = "build-agent",
+    name = "build-agent",
+    status = "working",
+    bufnr = terminal_buf,
+}))
+vim.cmd("tab sbuffer " .. terminal_buf)
+local duplicate_tab = vim.api.nvim_get_current_tabpage()
+assert(sidebar.refresh())
+local _, terminal_row = wait_row("3: build-agent")
+local _, duplicate_row = wait_row("4: build-agent")
+assert(terminal_row:find("working", 1, true) and duplicate_row:find("working", 1, true))
+vim.api.nvim_set_current_tabpage(terminal_tab)
+assert(vim.wait(1000, function()
+    return act("<C-o>", "4: build-agent")
+end))
+fixture.equal(duplicate_tab, vim.api.nvim_get_current_tabpage())
+assert(vim.wait(1000, function()
+    return act("<C-o>", "3: build-agent")
+end))
+fixture.equal(terminal_tab, vim.api.nvim_get_current_tabpage())
+wait_row("4: build-agent")
+local terminal_win = editor.editing_window(terminal_tab)
+assert(api.agent.unregister(one.id, "build-agent"))
+assert(api.agent.register(one.id, {
+    id = "build-agent",
+    name = "build-agent",
+    status = "working",
+    bufnr = terminal_buf,
+    winid = terminal_win,
+}))
+vim.api.nvim_set_current_win(terminal_win)
+vim.cmd("rightbelow vsplit " .. vim.fn.fnameescape(first_file))
+local file_split = vim.api.nvim_get_current_win()
+assert(sidebar.refresh())
+wait_row("3: one.lua")
+wait_row("4: Build %#Demo#")
+assert(not row("4: build-agent"))
+assert(act("<C-o>", "build-agent"))
+fixture.equal(terminal_win, vim.api.nvim_get_current_win())
+vim.api.nvim_win_close(file_split, false)
+vim.api.nvim_set_current_tabpage(duplicate_tab)
+vim.cmd.tabclose()
+assert(api.agent.unregister(one.id, "build-agent"))
+vim.api.nvim_buf_delete(terminal_buf, { force = true })
+
 assert(vim.wait(1000, function()
     return act("<CR>", "1: one.lua")
 end))

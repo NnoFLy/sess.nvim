@@ -18,6 +18,7 @@ local regions = {
     current_prompt = true,
     before_current_prompt = true,
     bottom_non_empty = true,
+    last_non_empty = true,
     recent = true,
     top_non_empty = true,
     osc_title = true,
@@ -221,7 +222,7 @@ end
 
 local function screen_regions(screen)
     local recent = line_list(screen.recent_lines) or line_list(screen.bottom_lines) or {}
-    local bottom = line_list(screen.bottom_lines) or non_empty(recent)
+    local bottom = non_empty(line_list(screen.bottom_lines) or recent)
     local top = line_list(screen.top_lines) or {}
     local current_supplied = screen.current_prompt_lines ~= nil
     local current = line_list(screen.current_prompt_lines)
@@ -256,7 +257,8 @@ local function screen_regions(screen)
     return {
         current_prompt = current,
         before_current_prompt = before,
-        bottom_non_empty = non_empty(bottom),
+        bottom_non_empty = bottom,
+        last_non_empty = { bottom[#bottom] },
         recent = recent,
         top_non_empty = non_empty(top),
         osc_title = screen.osc_title and { clean(screen.osc_title) } or {},

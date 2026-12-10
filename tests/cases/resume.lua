@@ -26,13 +26,21 @@ vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.schedule(fun
 end) end })
 ]])
 fixture.startup(setup:gsub('smart_auto_load = "none"', 'smart_auto_load = "all"') .. [[
-vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.defer_fn(function()
+local scope = require("sess.lifecycle.operation_scope")
+local deadline = vim.uv.hrtime() + 2000000000
+local function check_restored()
+    if scope.is_busy() and vim.uv.hrtime() < deadline then
+        vim.defer_fn(check_restored, 10)
+        return
+    end
     check(function()
+        assert(not scope.is_busy(), "startup restore did not finish")
         assert(vim.deep_equal({ "a", "b" }, vim.tbl_map(function(s) return s.id end, api.state.active())))
         assert(api.state.current().id == "b")
         assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "contents b")
         assert(api.session.load("a"))
         assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "contents a")
     end)
-end, 30) end })
+end
+vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.schedule(check_restored) end })
 ]])

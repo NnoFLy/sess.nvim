@@ -50,6 +50,7 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
                 rename = "R",
             },
         },
+        terminal_icons = true,
         tabline = { enabled = true },
         sidebar = {
             enabled = true,
@@ -282,11 +283,12 @@ COMMANDS                                                     *sess-commands*
     running in terminal buffers (including pi, codex, claude, and opencode) are
     detected; integrations may also register agents explicitly. Enter loads
     the parent and focuses the selected agent's existing visible buffer. Status
-    refresh is best-effort: a failed probe leaves the last rows usable and emits
-    a diagnostic, while a selected agent that disappears falls back to its
-    parent session. The last completed snapshot is cached in memory, so reopening
-    the picker shows known agents immediately. A lazy refresh reconciles live data
-    and marks cached rows stale until it completes. Header arrows indicate
+    refresh is best-effort. If discovery fails, the picker can retain the last
+    agent list and emits a diagnostic. When discovery succeeds, the picker
+    updates the list even if an agent's status probe fails. A selected agent
+    that disappears falls back to its parent session. The picker caches the last
+    completed snapshot so it can show known agents immediately when reopened.
+    Cached rows are marked stale until the lazy refresh completes. Header arrows indicate
     expansion state, and summaries use text as well as symbols for loading, stale,
     blocked, and unknown data. By default `<C-r>` manually refreshes agent data
     when unclaimed by another active mapping; configure `active.refresh_key` with
@@ -306,6 +308,10 @@ COMMANDS                                                     *sess-commands*
     matching the Telescope active picker. The cursor moves to the attached
     session on first open and after a switch. Refresh preserves the cursor
     position, including on the title, separators, or footer.
+    When a terminal job exits or its buffer unloads, the sidebar refreshes and
+    removes the detected agent when its target is gone.
+    An undetermined agent status is displayed as unknown. A diagnostic from a
+    completed refresh is reported once while it persists in the open sidebar.
     Session actions require the cursor on a session, tab, or agent row.
     Child rows target their parent for session operations. Confirmations identify
     the target. View-wide actions work anywhere.
@@ -326,8 +332,8 @@ COMMANDS                                                     *sess-commands*
     show_all_tabs (default true) lists tabs in order under each expanded
     session. The current tab is highlighted. Other active sessions show the
     layout captured when you switched away. Tab labels use a custom name or
-    the editing window's filename. A tab displaying an agent includes that
-    agent's status and uses the agent's name as its default label. Set
+    the editing window's buffer label (see |sess-tabline|). A tab displaying an
+    agent includes its status and uses the agent's name as its default label. Set
     show_all_tabs to false to list only agents under expanded sessions.
     Use rr on a tab in the current session to set its name. Custom names
     follow the layout on session switches and are saved for tabs included in
@@ -355,8 +361,8 @@ COMMANDS                                                     *sess-commands*
       um              Clear parent's assigned mark; no-op when none.
       p               Toggle parent's pin (shown only on sidebar headers).
       <C-y>           Copy full parent cwd to + register; report clipboard errors.
-      <C-o>           Focus selected agent WITHOUT switching; current session
-                      only, not a session-header action.
+      <C-o>           Focus the selected agent in the current session. On a
+                      tab row, focus the window in that tab.
       <C-s>           Cycle default -> recent -> pinned -> activity -> name
                       -> default using shared picker sorting.
       ?               Temporary, scrollable native help listing ALL actions.
@@ -403,7 +409,24 @@ NATIVE TABLINE                                               *sess-tabline*
         0   Tabline hidden; sidebar keeps its in-buffer heading.
         1   Tabline visible only with multiple tabs; one tab keeps that heading.
         2   Tabline always visible.
-    Sess's own UI shows each tab's number and escaped custom name or filename.
+    Sess's own UI shows each tab's number and escaped label. Custom tab names
+    take precedence. It refreshes agent names for terminal tabs while visible,
+    including before a session is attached. Checks are spread across terminals,
+    so background titles can take longer to update with many open terminals.
+    File buffers use the basename. A regular terminal uses a descriptive title
+    from its shell or program when available. The sidebar and built-in tabline
+    use Nerd Fonts icons for default terminal labels. Set terminal_icons = false
+    to use these text labels instead:
+        Term · <starting folder>
+        Tmux · <current folder>
+        Hist · <short ID> · <starting folder>
+    terminal_icons is a boolean and defaults to true. Terminal labels show ./
+    when their folder is the session root. Live tmux tabs show subfolders as
+    ./some/path and outside folders as full paths, using ~ for home. If tmux
+    cannot report the current folder, the label keeps the last known folder or
+    falls back to the starting folder and then to the session folder. The history
+    ID matches |:Sess-terms|. Older terminals use the session folder if the
+    starting folder was unavailable.
     It uses native tab-number click targets and highlights the selected tab.
     This UI replaces Neovim's internal default, not an existing custom provider.
     Closing the sidebar leaves the supplied tab list in place.
@@ -445,13 +468,14 @@ NATIVE TABLINE                                               *sess-tabline*
 
     label(tabpage?) -> string
         Accepts a Neovim tabpage handle, NOT a tab number; defaults to current.
-        Returns its custom name or the basename from its focused non-floating,
-        non-transient editing window. While transient UI is focused, uses the
-        last-focused editing window/buffer pair if still valid in that tab;
-        otherwise another valid editing window, then [No Name]. Invalid tab
-        handles and unnamed buffers also yield [No Name]. Closed tabs are
-        forgotten. Percent signs are doubled for safe insertion into native
-        tabline format text; control bytes become spaces. Do not escape again.
+        Returns its custom name, agent name when available, or the buffer label
+        from its focused non-floating, non-transient editing window. While
+        transient UI is focused, uses the last-focused editing window/buffer pair if still valid
+        in that tab; otherwise another valid editing window, then [No Name].
+        Invalid tab handles and unnamed non-terminal buffers also yield
+        [No Name]. Closed tabs are forgotten. Percent signs are doubled for safe
+        insertion into native tabline format text; control bytes become spaces.
+        Do not escape again.
 
     render(content) -> string
         content is trusted native tabline format text (not a label), including
@@ -483,19 +507,32 @@ are not completed. Command-line escaping is preserved. Corrupt trash records
 are reported and skipped.
 
 Agents are detected from live terminal jobs or registered through api.agent and
-belong to active sessions only. Detection uses the terminal job command and,
-where available, its process tree; it is best-effort and never starts or stops
-processes. Known terminal agents also inspect recent visible terminal output and
-report idle, working, blocked, or unknown. The active picker polls and redraws
-changed statuses while it is open. This screen detection is a fallback: an
-explicit status supplied by an integration remains authoritative. The API
+belong to active sessions only. Discovery looks at the terminal job command and
+process tree where available. For persistent terminal views it uses the verified
+live tmux pane's process tree. For a manually attached tmux client it uses the
+active pane when the client can be matched on its server. The server comes from
+the client's explicit -L or -S argument when available, the inherited socket,
+or the default server. Relative -S sockets can be resolved on Linux using the
+client's working directory. Completed terminal history is excluded. Discovery
+is best-effort and never starts or stops terminal workloads.
+Known terminal agents also inspect recent output from the local terminal buffer
+and report idle, working, blocked, or unknown. In a manually attached tmux
+client, the status bar or other panes can obscure the agent's prompt.
+Idle detection recognizes prompt
+markers on the final non-empty line, including prompts with suggestions or
+drafts, and common prompt layouts for Codex, Claude, OpenCode, and Gemini CLI.
+Matched approval and working signals take precedence over idle matches. The
+active picker polls and redraws changed statuses while it is open.
+An explicit status supplied by an integration remains authoritative. The API
 returns (ok, err, result, diagnostics); list is sorted by agent id and all
 results are defensive copies. register, update, unregister, list, focus, and
 focused do not write storage. `api.agent.explain(target, agent_id)` is a
 read-only query returning (ok, err, explanation, diagnostics). The explanation
 identifies the effective status source, bounded sanitized evidence, identity,
 manifest and matched rule, screen summary, cache state, and diagnostics. The
-error return is reserved for target/agent operation errors; probe and observation
+identity source is "tmux-pane-process-tree" for a detected tmux agent, and
+its identity PID is the pane leader. The agent still targets the local buffer.
+The error return is reserved for target/agent operation errors; probe and observation
 failures remain non-fatal diagnostics in the fourth return value and in
 explanation.diagnostics. Explanation results are defensive copies and do not
 expose raw terminal output. `api.agent.report(target, agent_id, report)` and
@@ -867,18 +904,20 @@ Active query:                                             *sess-api.active*
     sessions, agents_by_id, focused_by_id, marks_by_id, current_id, and
     diagnostics. Telescope and other UIs should format this snapshot rather
     than repeatedly querying session, mark, and agent APIs. Pass a prior view
-    as { previous_snapshot = snapshot } to retain its marks when mark probing
-    fails; the failure remains in diagnostics.
+    as { previous_snapshot = snapshot } to retain its marks or agent list
+    when the corresponding probe fails; the failure remains in diagnostics.
     api.active.snapshot_async(callback, options) builds the same view
     incrementally, yielding between active sessions. It returns a cancellation
     function; the callback receives the completed snapshot unless the operation
     is cancelled. Pass { marks = false } to skip mark discovery for status-only
     refreshes; callers can reuse loaded marks. Pass the prior view as
-    { previous_snapshot = snapshot } to preserve agent data when a probe fails.
+    { previous_snapshot = snapshot } to preserve the agent list when discovery
+    fails.
     An optional { on_error = function(err) end } receives errors raised while
     building the snapshot and errors raised by the completion callback. Probe
-    failures are reported in diagnostics and stale_by_id; the prior agent data
-    is preserved when previous_snapshot is supplied, and completion still runs.
+    failures are reported in diagnostics and stale_by_id. If discovery
+    succeeds, the snapshot uses the current agent list even when individual
+    status probes fail. Completion still runs when probes fail.
     api.active.initial_snapshot() returns the inexpensive session-header view
     used while a UI hydrates data.
 
@@ -1026,7 +1065,7 @@ Install telescope.nvim and plenary.nvim, then: >
                     toggle_key = "<C-g>", -- false disables the density mapping
                     show_metadata = true,
                     show_agent_summary = true, -- active-session header counts
-                    path_style = "full", -- full | relative | short
+                    path_style = "short", -- full | relative | short
                     -- highlights = { current = "TelescopeResultsIdentifier" },
                 },
                 preview = {
@@ -1081,9 +1120,10 @@ during Telescope setup. The search table also accepts boolean `show_count` and
 The prompt contains only the `? - help` hint by default; search feedback settings
 remain accepted for compatibility but are not rendered there.
 The table also accepts show_metadata and show_agent_summary booleans, plus
-path_style "full", "relative", or "short". show_metadata controls last-used
-and age labels in regular detailed rows; show_agent_summary controls active
-session header counts.
+path_style "full", "relative", or "short". The default "short" abbreviates
+the home directory to ~. Choose "full" to display the complete path.
+show_metadata controls last-used and age labels in regular detailed rows.
+show_agent_summary controls active session header counts.
 `highlights` overrides semantic Telescope highlight group names by field;
 accepted fields include current, active, inactive, new, mark, name, cwd,
 metadata, agent, working, idle, blocked, done, unknown, focused, and stale.

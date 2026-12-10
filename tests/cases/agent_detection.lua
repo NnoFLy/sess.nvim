@@ -12,20 +12,67 @@ vim.b[terminal].terminal_job_id = 77
 assert(detector.identify("/opt/bin/codex-cli") == "codex")
 assert(detector.identify("/opt/bin/opencode-cli") == "opencode")
 
+local process = require("sess.agent.process_probe")
+assert(process.command_agent({ "node", "--" }) == nil)
+assert(process.command_agent({ "python3", "-m", "http.server", "codex" }) == nil)
+local original_process, original_children = process.process, process.children
+local argv = { { "bash" }, { "tmux" }, { "codex" }, { "bash" } }
+process.process = function(pid)
+    return { cmdline = argv[pid] }
+end
+process.children = function(pid)
+    return pid == 1 and { 2, 3 } or {}
+end
+local pane = { pid = 4 }
+local detected, _, detected_pane = process.tree_agent(1, function()
+    return pane
+end)
+fixture.equal("codex", detected)
+fixture.equal(nil, detected_pane)
+
+argv[3], argv[4] = { "tmux" }, { "codex" }
+detected, _, detected_pane = process.tree_agent(1, function(pid)
+    return pid == 3 and pane or nil
+end)
+fixture.equal("codex", detected)
+fixture.equal(pane, detected_pane)
+
+argv[4], argv[5] = { "bash" }, { "opencode" }
+local sibling_pane = { pid = 5 }
+detected, _, detected_pane = process.tree_agent(1, function(pid)
+    return pid == 2 and pane or sibling_pane
+end)
+fixture.equal("opencode", detected)
+fixture.equal(sibling_pane, detected_pane)
+process.process, process.children = original_process, original_children
+
 local original_jobpid = vim.fn.jobpid
-local original_readfile = vim.fn.readfile
+local uv = vim.uv
+local original_open, original_read, original_close = uv.fs_open, uv.fs_read, uv.fs_close
 local files = {
-    ["/proc/1001/cmdline"] = { "/usr/bin/env\0AGENT=1\0/opt/bin/codex-cli\0" },
-    ["/proc/1001/task/1001/children"] = {},
+    ["/proc/1001/cmdline"] = "/usr/bin/env\0AGENT=1\0/opt/bin/codex-cli\0",
+    ["/proc/1001/task/1001/children"] = "",
 }
 vim.fn.jobpid = function()
     return 1001
 end
-vim.fn.readfile = function(path, mode)
+uv.fs_open = function(path, flags, mode)
     if files[path] then
-        return files[path]
+        return path
     end
-    return original_readfile(path, mode)
+    return original_open(path, flags, mode)
+end
+uv.fs_read = function(fd, size, offset)
+    if files[fd] then
+        return files[fd]:sub(offset + 1, offset + size)
+    end
+    return original_read(fd, size, offset)
+end
+uv.fs_close = function(fd)
+    if files[fd] then
+        return true
+    end
+    return original_close(fd)
 end
 
 local ok, err, agents = api.agent.list(session.id)
@@ -34,17 +81,17 @@ assert(#agents == 1 and agents[1].name == "codex", vim.inspect(agents))
 
 -- A shell process can outlive the agent command while the agent remains its
 -- child. Discovery must inspect the process tree rather than only argv[0].
-files["/proc/1001/cmdline"] = { "/bin/sh\0-c\0wait\0" }
-files["/proc/1001/task/1001/children"] = { "1002" }
-files["/proc/1002/cmdline"] = { "/usr/sbin/opencode\0" }
-files["/proc/1002/task/1002/children"] = {}
+files["/proc/1001/cmdline"] = "/bin/sh\0-c\0wait\0"
+files["/proc/1001/task/1001/children"] = "1002"
+files["/proc/1002/cmdline"] = "/usr/sbin/opencode\0"
+files["/proc/1002/task/1002/children"] = ""
 
 ok, err, agents = api.agent.list(session.id)
 assert(ok, err)
 assert(#agents == 1 and agents[1].name == "opencode", vim.inspect(agents))
 
 vim.fn.jobpid = original_jobpid
-vim.fn.readfile = original_readfile
+uv.fs_open, uv.fs_read, uv.fs_close = original_open, original_read, original_close
 
 -- Discovery consumes structured snapshots, retains the last usable status on a
 -- failed probe, and invalidates it when the terminal job is replaced.
@@ -323,12 +370,17 @@ assert(rows[1].status == "working", vim.inspect(rows))
 
 -- A temporary identity-probe failure retains the known live agent row and
 -- exposes the failure instead of silently making the agent disappear.
-local identity_failed = false
+local identity_failure
 local flaky_identity = discovery.new({
     process = {
         identify = detector.identify,
         job_agent = function()
-            if identity_failed then error("temporary identity failure") end
+            if identity_failure == "throw" then
+                error("temporary identity failure")
+            end
+            if identity_failure == "incomplete" then
+                return nil, "process child list was truncated"
+            end
             return "codex"
         end,
         command_agent = function() return nil end,
@@ -350,8 +402,33 @@ local flaky_identity = discovery.new({
 })
 rows = flaky_identity:list(session.id)
 assert(#rows == 1 and rows[1].name == "codex", vim.inspect(rows))
-identity_failed = true
+identity_failure = "throw"
 rows = flaky_identity:list(session.id)
 assert(#rows == 1 and rows[1].name == "codex", vim.inspect(rows))
 assert(rows[1].probe_failed)
 assert(rows[1].diagnostics and rows[1].diagnostics[1]:find("identity probe failed", 1, true))
+
+identity_failure = "incomplete"
+rows = flaky_identity:list(session.id)
+fixture.equal(1, #rows)
+fixture.equal("codex", rows[1].name)
+assert(rows[1].probe_failed)
+assert(rows[1].diagnostics[1]:find("process child list was truncated", 1, true))
+
+local fresh_discovery = discovery.new({
+    process = {
+        job_agent = function()
+            return nil, "process child list was truncated"
+        end,
+    },
+    terminal = {
+        job_id = function()
+            return 404
+        end,
+        name = function()
+            return nil
+        end,
+    },
+})
+local _, diagnostics = fresh_discovery:list(session.id)
+assert(diagnostics[1]:find("process child list was truncated", 1, true))

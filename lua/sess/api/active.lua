@@ -186,8 +186,9 @@ local function add_agents(result, session, previous)
             append_diagnostic(result, diagnostic)
         end
     end
-    stale = stale or probe_failed
-    result.stale_by_id[session.id] = stale or nil
+    result.stale_by_id[session.id] = stale or probe_failed or nil
+    -- When discovery succeeds, its membership is current even if some status
+    -- probes failed. Reusing the whole prior list would bring back closed agents.
     if stale and previous then
         result.agents_by_id[session.id] = vim.deepcopy(
             (previous.agents_by_id or {})[session.id] or {}
@@ -214,7 +215,7 @@ function M.snapshot(options)
         add_marks(result)
     end
     for _, session in ipairs(result.sessions) do
-        add_agents(result, session)
+        add_agents(result, session, options.previous_snapshot)
     end
     local completed = complete_snapshot(result)
     if options.marks ~= false then

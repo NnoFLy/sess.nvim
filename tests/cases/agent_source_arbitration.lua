@@ -59,6 +59,10 @@ assert(rows[1].status == "blocked" and rows[1].source == "integration", vim.insp
 screen.current = {}
 screen.bottom = { "unrecognized output" }
 screen.tick = 3
+rows = discovered:list(session.id)
+assert(rows[1].status == "unknown" and rows[1].source == "fallback", vim.inspect(rows))
+fixture.equal(nil, rows[1].probe_failed)
+fixture.equal(nil, rows[1].diagnostics)
 rows = discovered:list(session.id, { integration = {
     status = "working",
     expires_at = 0,

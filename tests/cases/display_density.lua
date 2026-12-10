@@ -51,6 +51,28 @@ assert(compact:find("/projects/density", 1, true))
 assert(compact:find("@d", 1, true))
 assert(compact:find("★", 1, true))
 
+local home_session = vim.deepcopy(session)
+home_session.metadata.cwd = vim.fs.joinpath(vim.uv.os_homedir(), "density")
+fixture.equal("short", config.values.display.path_style)
+local shortened =
+    finders.format_session_display(home_session, { display = { available_width = 120 } })
+assert(shortened:find("~/density", 1, true))
+local full = finders.format_session_display(home_session, {
+    display = { available_width = 120, path_style = "full" },
+})
+assert(full:find(home_session.metadata.cwd, 1, true))
+local active_full = finders.build_active_entries(
+    { home_session },
+    {},
+    {},
+    nil,
+    {},
+    {},
+    nil,
+    { available_width = 120, path_style = "full", highlights = {} }
+)
+assert(active_full[1].display:find(home_session.metadata.cwd, 1, true), active_full[1].display)
+
 local detailed = finders.format_session_display(session, {
     display = {
         mode = "detailed",

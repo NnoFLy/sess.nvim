@@ -56,8 +56,12 @@ end
 
 local function valid_terminal(bufnr)
     local ok, valid = pcall(vim.api.nvim_buf_is_valid, bufnr)
-    if not ok or not valid then return false end
-    local type_ok, buftype = pcall(function() return vim.bo[bufnr].buftype end)
+    if not ok or not valid or not vim.api.nvim_buf_is_loaded(bufnr) then
+        return false
+    end
+    local type_ok, buftype = pcall(function()
+        return vim.bo[bufnr].buftype
+    end)
     return type_ok and buftype == "terminal"
 end
 
@@ -65,9 +69,31 @@ local function call(probe, name, ...)
     if type(probe) ~= "table" or type(probe[name]) ~= "function" then
         return false, name .. " probe is unavailable"
     end
-    local ok, value, extra = pcall(probe[name], ...)
+    local ok, value, extra, detail = pcall(probe[name], ...)
     if not ok then return false, value end
-    return true, value, extra
+    return true, value, extra, detail
+end
+
+local function pane_key(pane)
+    return pane and table.concat({ pane.server, pane.pane, pane.pid, pane.command or "" }, "|")
+        or nil
+end
+
+local function valid_pane(pane)
+    return type(pane) == "table"
+        and type(pane.server) == "number"
+        and pane.server > 0
+        and pane.server % 1 == 0
+        and type(pane.pid) == "number"
+        and pane.pid > 0
+        and pane.pid % 1 == 0
+        and type(pane.pane) == "string"
+        and #pane.pane <= 16
+        and pane.pane:match("^%%%d+$")
+        and (
+            pane.command == nil
+            or (type(pane.command) == "string" and #pane.command <= MAX_IDENTITY_LENGTH)
+        )
 end
 
 local snapshot_fields = {
@@ -343,22 +369,42 @@ function M.new(probes)
             terminal_name = nil
         end
 
+        local workload
+        if type(terminal.workload) == "function" then
+            local ok, result = call(terminal, "workload", bufnr, job_id)
+            if ok and (result == nil or result == false or valid_pane(result)) then
+                workload = result
+            else
+                workload = false
+                identity_probe_failed = true
+                add_diagnostic(identity_diagnostics, "terminal workload probe failed")
+            end
+        end
+        local managed_key = pane_key(workload)
+
         -- Target validity must be checked before identity/status cache reuse.
         -- Otherwise an exited job can expose a cached observation until the
         -- identity TTL expires.
-        if not target_validated and type(terminal.job_alive) == "function" then
-            local alive_ok, alive = pcall(terminal.job_alive, bufnr)
-            if not alive_ok or alive ~= true then
-                identity_cache[bufnr] = nil
-                status_cache[bufnr] = nil
-                previous_observation[bufnr] = nil
-                return nil, {
+        local alive = workload ~= false
+        if alive and not target_validated and type(terminal.job_alive) == "function" then
+            local ok, running = pcall(terminal.job_alive, bufnr)
+            alive = ok and running == true
+        end
+        if not alive then
+            identity_cache[bufnr] = nil
+            status_cache[bufnr] = nil
+            previous_observation[bufnr] = nil
+            local reason = workload == false and "persistent terminal workload is unavailable"
+                or "terminal job is no longer running"
+            return nil,
+                {
                     job_id = job_id,
                     terminal_name = terminal_name,
                     unavailable = true,
-                    diagnostics = { "terminal job is no longer running" },
-                }, false
-            end
+                    probe_failed = identity_probe_failed,
+                    diagnostics = add_diagnostic(identity_diagnostics, reason),
+                },
+                false
         end
 
         local cached = identity_cache[bufnr]
@@ -367,6 +413,7 @@ function M.new(probes)
             and cached
             and cached.job_id == job_id
             and cached.terminal_name == terminal_name
+            and cached.managed_key == managed_key
             and cached.expires_at > now
         then
             return cached.agent, cached, true
@@ -374,32 +421,65 @@ function M.new(probes)
 
         -- A new job is a new identity, even when the terminal buffer was
         -- reused. Never carry screen observations across that boundary.
-        if cached and ((job_ok and cached.job_id ~= job_id)
-            or (name_ok and cached.terminal_name ~= terminal_name)) then
+        if
+            cached
+            and (
+                (job_ok and cached.job_id ~= job_id)
+                or (name_ok and cached.terminal_name ~= terminal_name)
+                or cached.managed_key ~= managed_key
+            )
+        then
             status_cache[bufnr] = nil
             previous_observation[bufnr] = nil
         end
 
         local agent
         local identity_source = "unknown"
-        local agent_ok, value, job_diagnostic = call(process, "job_agent", job_id)
+        local agent_ok, value, job_diagnostic, pane
+        if workload then
+            pane = workload
+            agent_ok, value, job_diagnostic = call(process, "tree_agent", workload.pid)
+        else
+            agent_ok, value, job_diagnostic, pane =
+                call(process, "job_agent", job_id, terminal.tmux_client)
+            if agent_ok and pane ~= nil and not valid_pane(pane) then
+                agent_ok, value, pane = false, "tmux client probe returned an invalid pane", nil
+            end
+        end
         if agent_ok then
             agent = value
-            if job_diagnostic then add_diagnostic(identity_diagnostics, job_diagnostic) end
-            if agent then identity_source = "job-process-tree" end
+            if job_diagnostic then
+                identity_probe_failed = not agent or identity_probe_failed
+                add_diagnostic(
+                    identity_diagnostics,
+                    "job identity probe incomplete: " .. diagnostic(job_diagnostic)
+                )
+            end
+            if agent then
+                identity_source = pane and "tmux-pane-process-tree" or "job-process-tree"
+            end
         else
             identity_probe_failed = true
             add_diagnostic(identity_diagnostics, "job identity probe failed: " .. diagnostic(value))
         end
-        if not agent and terminal_name then
-            local command_ok, command_agent, command_diagnostic = call(process, "command_agent", terminal_name)
+        if not agent and not pane and terminal_name then
+            local command_ok, command_agent, command_diagnostic =
+                call(process, "command_agent", terminal_name)
             if command_ok then
                 agent = command_agent
-                if command_diagnostic then add_diagnostic(identity_diagnostics, command_diagnostic) end
-                if agent then identity_source = "terminal-name" end
+                if command_diagnostic then
+                    identity_probe_failed = not agent or identity_probe_failed
+                    add_diagnostic(identity_diagnostics, command_diagnostic)
+                end
+                if agent then
+                    identity_source = "terminal-name"
+                end
             else
                 identity_probe_failed = true
-                add_diagnostic(identity_diagnostics, "terminal command identity probe failed: " .. diagnostic(command_agent))
+                add_diagnostic(
+                    identity_diagnostics,
+                    "terminal command identity probe failed: " .. diagnostic(command_agent)
+                )
             end
         end
         if agent ~= nil and (type(agent) ~= "string" or agent == "" or #agent > MAX_OBSERVATION_FIELD_LENGTH) then
@@ -417,24 +497,35 @@ function M.new(probes)
             and cached.agent
             and cached.job_id == job_id
             and (not name_ok or cached.terminal_name == terminal_name)
+            and cached.managed_key == managed_key
+            and cached.pane_key == pane_key(pane)
         then
             agent = cached.agent
             identity_source = cached.identity and cached.identity.source or "unknown"
             add_diagnostic(identity_diagnostics, "retained previous agent identity after probe failure")
         end
 
-        local pid
-        if type(job_id) == "number" then
+        local current_pane_key = pane_key(pane)
+        if cached and (cached.pane_key ~= current_pane_key or cached.agent ~= agent) then
+            status_cache[bufnr] = nil
+            previous_observation[bufnr] = nil
+        end
+        local pid = pane and pane.pid
+        if not pid and type(job_id) == "number" then
             local pid_ok, value = pcall(vim.fn.jobpid, job_id)
-            if pid_ok and type(value) == "number" and value > 0 then pid = value end
+            if pid_ok and type(value) == "number" and value > 0 then
+                pid = value
+            end
         end
         local entry = {
             job_id = job_id,
             terminal_name = terminal_name,
+            managed_key = managed_key,
+            pane_key = current_pane_key,
             agent = agent,
             identity = {
                 source = identity_source,
-                command = terminal_name or agent,
+                command = pane and (pane.command or agent) or terminal_name or agent,
                 pid = pid,
             },
             diagnostics = identity_diagnostics,
@@ -624,7 +715,9 @@ function M.new(probes)
         end
         unknown.probe_failed = observation_failed
         unknown.diagnostics = diagnostics
-        if #unknown.diagnostics == 0 then unknown.diagnostics[1] = "status observation unavailable" end
+        if observation_failed and #diagnostics == 0 then
+            diagnostics[1] = "status observation unavailable"
+        end
         return unknown
     end
 
@@ -775,24 +868,37 @@ function M.new(probes)
     return {
         identify = process.identify,
         explain = explain,
+        terminal_agent = function(bufnr)
+            if valid_terminal(bufnr) then
+                local name = discover(bufnr, true, false)
+                return name
+            end
+        end,
         list = function(_, session_id, options)
             options = options or {}
-            local result = {}
+            local result, diagnostics = {}, {}
             for _, bufnr in ipairs(session_buffers(session_id)) do
                 if valid_terminal(bufnr) then
-                    local agent, identity = discover(
-                        bufnr,
-                        options.cache == true,
-                        options.target_validated == true
-                    )
-                    if agent then result[#result + 1] = row(bufnr, agent, identity, options) end
+                    local agent, identity =
+                        discover(bufnr, options.cache == true, options.target_validated == true)
+                    if agent then
+                        result[#result + 1] = row(bufnr, agent, identity, options)
+                    elseif identity and identity.probe_failed then
+                        for _, message in ipairs(identity.diagnostics) do
+                            if #diagnostics >= MAX_OBSERVATION_DIAGNOSTICS then
+                                diagnostics[MAX_OBSERVATION_DIAGNOSTICS] = "diagnostics truncated"
+                                break
+                            end
+                            add_diagnostic(diagnostics, message)
+                        end
+                    end
                 else
                     identity_cache[bufnr] = nil
                     status_cache[bufnr] = nil
                     previous_observation[bufnr] = nil
                 end
             end
-            return result
+            return result, diagnostics
         end,
         status = function(_, bufnr, name, options)
             if not valid_terminal(bufnr) then return nil end
@@ -807,6 +913,7 @@ end
 
 local default = M.new()
 M.identify = default.identify
+M.terminal_agent = default.terminal_agent
 M.list = function(session_id, options) return default:list(session_id, options) end
 M.status = function(bufnr, name, options) return default:status(bufnr, name, options) end
 M.explain = function(bufnr, name, options) return default.explain(bufnr, name, options) end

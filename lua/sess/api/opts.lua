@@ -20,6 +20,7 @@ local defaults = {
         edit_marks = "<C-e>",
     },
     mark_window = window.defaults(),
+    terminal_icons = true,
     tabline = { enabled = true },
     sidebar = {
         enabled = true,
@@ -268,6 +269,10 @@ function M.setup(user_opts)
         return false, "auto_save must be boolean"
     end
 
+    if type(candidate.terminal_icons) ~= "boolean" then
+        return false, "terminal_icons must be boolean"
+    end
+
     local valid_integrations, integrations_err = validate_integrations(candidate.integrations)
     if not valid_integrations then
         return false, integrations_err
@@ -317,6 +322,10 @@ end
 
 function M.get()
     return vim.deepcopy(configured or defaults)
+end
+
+function M.terminal_icons_enabled()
+    return (configured or defaults).terminal_icons
 end
 
 return M

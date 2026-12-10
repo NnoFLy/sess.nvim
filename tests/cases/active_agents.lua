@@ -70,6 +70,25 @@ assert(
 )
 catalog.list = original_list
 
+local detector = require("sess.agent.detect")
+local original_detector_list = detector.list
+local before_scan_failure = api.active.snapshot({ marks = false })
+detector.list = function()
+    error("process scan failed")
+end
+local after_scan_failure = api.active.snapshot({
+    marks = false,
+    previous_snapshot = before_scan_failure,
+})
+assert(after_scan_failure.stale_by_id[session.id])
+assert(after_scan_failure.diagnostics[1]:find("process scan failed", 1, true))
+fixture.equal(before_scan_failure.agents_by_id, after_scan_failure.agents_by_id)
+local scan_ok, scan_err, scan_rows, scan_diagnostics = api.agent.list()
+assert(scan_ok, scan_err)
+fixture.equal({}, scan_rows)
+assert(scan_diagnostics[1]:find("process scan failed", 1, true))
+detector.list = original_detector_list
+
 local ok, err, registered = api.agent.register(nil, {
     id = "pi",
     name = "pi",

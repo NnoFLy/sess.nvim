@@ -1,4 +1,5 @@
 local icons = require("telescope._extensions.sess.icons")
+local path = require("sess.path")
 
 local M = {}
 
@@ -10,14 +11,6 @@ local function date(value)
     end
     local ok, result = pcall(os.date, "%Y-%m-%d %H:%M", value)
     return ok and result or "unknown"
-end
-
-local function path_for_display(value)
-    if type(value) ~= "string" or value == "" then
-        return "unavailable"
-    end
-    local ok, result = pcall(vim.fn.fnamemodify, value, ":~")
-    return ok and result or value
 end
 
 local function state_text(value, context)
@@ -183,7 +176,7 @@ function M.format(value, context)
     local metadata = type(value.metadata) == "table" and value.metadata or {}
     local lines = {}
     add_field(lines, "Session", metadata.name or value.name or "unavailable")
-    add_field(lines, "Path", path_for_display(metadata.cwd or value.path))
+    add_field(lines, "Path", path.display(metadata.cwd or value.path))
 
     if value.deleted_at or value.key then
         add_field(lines, "State", "deleted")

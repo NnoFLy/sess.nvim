@@ -5,6 +5,7 @@ local M = { history_limit = 2000 }
 local uv = vim.uv
 local legacy_prefix = "sess-v1-"
 local bootstrap_window = "sess-bootstrap"
+local pane_command = "s/[^a-zA-Z0-9._+-]/?/g:pane_current_command"
 local fields = table.concat({
     "session_name",
     "session_id",
@@ -19,8 +20,9 @@ local fields = table.concat({
     "pane_dead_signal",
     "pane_dead_time",
     "pid",
-    "s/[^a-zA-Z0-9._+-]/?/g:pane_current_command",
+    pane_command,
     "==:#{window_name}," .. bootstrap_window,
+    "s/[^a-f0-9]/?/g:@sess-start-cwd",
 }, "}|#{")
 local format = "#{" .. fields .. "}"
 
@@ -69,12 +71,12 @@ local function argv(args, socket)
     return vim.list_extend({ "tmux", socket and "-S" or "-L", socket or server_name(), "-u" }, args)
 end
 
-local function invoke(args, options)
+local function invoke(args, options, timeout)
     if vim.fn.executable("tmux") ~= 1 then
         return nil, "tmux is required for persistent terminals"
     end
     local ok, result = pcall(function()
-        return vim.system(args, options):wait(3000)
+        return vim.system(args, options):wait(timeout or 3000)
     end)
     if not ok then
         return nil, "cannot run tmux: " .. tostring(result)
@@ -97,12 +99,27 @@ local function ownership(name, prefix)
     end
 end
 
+local function absolute_path(value)
+    if value:sub(1, 1) == "/" and not value:find("\0", 1, true) then
+        return vim.fs.normalize(value, { expand_env = false })
+    end
+end
+
+local function decode_path(encoded)
+    if encoded:match("^[a-f0-9]+$") and #encoded % 2 == 0 then
+        local decoded = encoded:gsub("..", function(byte)
+            return string.char(tonumber(byte, 16))
+        end)
+        return absolute_path(decoded)
+    end
+end
+
 local function record(line, prefix)
     local values = vim.split(line, "|", { plain = true })
     local name, session, windows, window, panes, linked, pane, pid, dead, status, signal, finished, server, command, bootstrap =
         unpack(values, 1, 15)
     local token, owner = ownership(name, prefix)
-    if #values ~= 15 or not token then
+    if #values ~= 16 or not token then
         return nil, owner
     end
     if
@@ -137,6 +154,7 @@ local function record(line, prefix)
         signal = tonumber(signal),
         finished = tonumber(finished),
         command = command ~= "" and command:sub(1, 48) or nil,
+        start_cwd = decode_path(values[16]),
     }
 end
 
@@ -231,7 +249,10 @@ local function resolve_query(expected)
     if type(expected.pane) ~= "string" or not expected.pane:match("^%%%d+$") then
         return nil, changed
     end
-    local args = { "-N", "display-message", "-p", "-t", expected.pane, format }
+    -- The directory is the entire payload after the identity line, so filename
+    -- characters cannot be interpreted as metadata fields or additional panes.
+    local args =
+        { "-N", "display-message", "-p", "-t", expected.pane, format .. "\n#{pane_current_path}" }
     if expected.legacy then
         local uid = uv.getuid and uv.getuid()
         local socket
@@ -247,9 +268,10 @@ local function resolve_query(expected)
 end
 
 local function resolve_output(expected, output, prefix)
-    local line = output:match("^([^\n]+)\n$")
+    local line, cwd = output:match("^([^\n]+)\n(.*)\n$")
     local value = line and record(line, prefix)
     if value and M.same(expected, value) and (expected.running or not value.running) then
+        value.cwd = absolute_path(cwd)
         return value
     end
 end
@@ -282,19 +304,115 @@ function M.check_completion(expected, callback)
         return
     end
     local on_exit = vim.schedule_wrap(function(result)
-        local value = result.code == 0
-            and result.stdout
-            and resolve_output(expected, result.stdout, prefix)
-        if not value or value.running then
-            callback(false)
+        if result.code ~= 0 or not result.stdout then
+            local missing = result.code == 1
+                and vim.trim(result.stderr or "") == "can't find pane: " .. expected.pane
+            callback(false, nil, missing)
             return
         end
-        callback(not value.pid or value.pid == expected.pid)
+        local value = resolve_output(expected, result.stdout, prefix)
+        local completed = value
+            and not value.running
+            and (not value.pid or value.pid == expected.pid)
+        callback(completed == true, value and value.running and value or nil, true)
     end)
-    local started = pcall(vim.system, argv(args, socket), { timeout = 3000 }, on_exit)
+    local started =
+        pcall(vim.system, argv(args, socket), { timeout = 3000, env = { LC_ALL = "C" } }, on_exit)
     if not started then
         callback(false)
     end
+end
+
+local function client_endpoint(command)
+    if type(command) ~= "table" then
+        return nil
+    end
+    local socket, name
+    local index = 2
+    while type(command[index]) == "string" do
+        -- tmux accepts grouped global flags such as -uLname and -uS path.
+        local arg, consumed = command[index]:gsub("^%-[2CDlNuUvV]+", "-")
+        local flag, value = arg:match("^(-[LSfTc])(.*)$")
+        if flag then
+            if value == "" then
+                index = index + 1
+                value = command[index]
+                if type(value) ~= "string" then
+                    return nil
+                end
+            end
+            if flag == "-S" then
+                socket = value
+            end
+            if flag == "-L" then
+                name = value
+            end
+        elseif arg ~= "-" or consumed == 0 then
+            break
+        end
+        index = index + 1
+    end
+    if socket then
+        return "-S", socket
+    end
+    if name then
+        return "-L", name
+    end
+end
+
+local function client_pane(pid, flag, endpoint)
+    if flag == "-S" then
+        if endpoint:sub(1, 1) ~= "/" or not uv.getuid then
+            return nil
+        end
+        local stat = uv.fs_lstat(endpoint)
+        if not stat or stat.type ~= "socket" or stat.uid ~= uv.getuid() then
+            return nil
+        end
+    elseif not endpoint:match("^[%w_.-]+$") or endpoint == "." or endpoint == ".." then
+        return nil
+    end
+    local format = "#{client_pid}|#{pane_id}|#{pane_pid}|#{pane_dead}|#{pid}|#{"
+        .. pane_command
+        .. "}"
+    local output = invoke(
+        { "tmux", flag, endpoint, "-N", "list-clients", "-F", format },
+        { env = { LC_ALL = "C" } },
+        200
+    )
+    for line in (output or ""):gmatch("[^\n]+") do
+        local client, pane, pane_pid, server, name =
+            line:match("^(%d+)|(%%%d+)|(%d+)|0|(%d+)|([%w._+?-]*)$")
+        if
+            client
+            and tonumber(client) == pid
+            and tonumber(pane_pid) > 0
+            and tonumber(server) > 0
+        then
+            return {
+                pane = pane,
+                pid = tonumber(pane_pid),
+                server = tonumber(server),
+                command = name,
+            }
+        end
+    end
+end
+
+function M.client_pane(pid, command)
+    local flag, endpoint = client_endpoint(command)
+    if flag then
+        if flag == "-S" and endpoint:sub(1, 1) ~= "/" then
+            local cwd = uv.fs_readlink("/proc/" .. pid .. "/cwd")
+            if not cwd or cwd:sub(1, 1) ~= "/" then
+                return nil
+            end
+            endpoint = cwd .. "/" .. endpoint
+        end
+        return client_pane(pid, flag, endpoint)
+    end
+    local inherited = (vim.env.TMUX or ""):match("^(.*),%d+,%d+$")
+    return (inherited and client_pane(pid, "-S", inherited)) or client_pane(pid, "-L", "default")
 end
 
 -- tmux's argv parser treats a trailing semicolon as a command separator.
@@ -343,6 +461,12 @@ local function shell_words(option)
     return words
 end
 
+local function hex(value)
+    return (value:gsub(".", function(byte)
+        return ("%02x"):format(byte:byte())
+    end))
+end
+
 function M.create(owner, cwd, shell, command, command_flags)
     if not (uv.getuid and uv.getuid()) then
         return nil, "persistent terminals require a local Unix session store"
@@ -378,9 +502,7 @@ function M.create(owner, cwd, shell, command, command_flags)
     if not random then
         return nil, "cannot generate terminal identity: " .. tostring(random_err)
     end
-    local id = random:gsub(".", function(byte)
-        return ("%02x"):format(byte:byte())
-    end)
+    local id = hex(random)
     local name = prefix .. id .. "-" .. owner
     local target = "=" .. name .. ":"
     -- Set the session's history limit before creating the workload pane.
@@ -403,6 +525,7 @@ function M.create(owner, cwd, shell, command, command_flags)
         { "destroy-unattached", "off" },
         { "detach-on-destroy", "on" },
         { "history-limit", tostring(M.history_limit) },
+        { "@sess-start-cwd", hex(cwd) },
     }) do
         vim.list_extend(args, { ";", "set-option", "-t", target, option[1], option[2] })
     end

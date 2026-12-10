@@ -20,6 +20,13 @@ local MAX_REPORT_SOURCES = 32
 local MAX_API_DIAGNOSTICS = 64
 local report_statuses = { idle = true, working = true, blocked = true, done = true, unknown = true }
 
+vim.api.nvim_create_autocmd({ "TermOpen", "TermClose", "BufWipeout" }, {
+    group = vim.api.nvim_create_augroup("sess-agent-liveness-cache", { clear = true }),
+    callback = function(event)
+        terminal_liveness_cache[event.buf] = nil
+    end,
+})
+
 local function now_ms()
     local uv = vim.uv or vim.loop
     if uv and uv.hrtime then return uv.hrtime() / 1000000 end
@@ -335,10 +342,14 @@ end
 
 local function terminal_job_alive(bufnr, use_cache)
     local job_id = terminal_probe.job_id(bufnr)
+    if not vim.api.nvim_buf_is_loaded(bufnr) or terminal_probe.workload(bufnr, job_id) == false then
+        return false
+    end
+    local cached = terminal_liveness_cache[bufnr]
     local now = now_ms()
     if use_cache then
-        local cached = terminal_liveness_cache[bufnr]
-        if cached
+        if
+            cached
             and cached.job_id == job_id
             and now - cached.checked_at < TERMINAL_LIVENESS_CACHE_TTL
         then
@@ -411,13 +422,18 @@ local function all_agents(session_id, use_cache)
         target_validated = use_cache == true,
     }
     local discovery_diagnostic
-    local discovered_ok, discovered_agents = pcall(detector.list, session_id, probe_options)
+    local discovered_ok, discovered_agents, discovery_diagnostics =
+        pcall(detector.list, session_id, probe_options)
     if not discovered_ok then
         discovery_diagnostic = "agent discovery failed: " .. tostring(discovered_agents)
         discovered_agents = {}
     elseif type(discovered_agents) ~= "table" then
         discovery_diagnostic = "agent discovery returned malformed agents"
         discovered_agents = {}
+    end
+    if discovery_diagnostic then
+        discovery_diagnostic =
+            truncate_text(strip_report_controls(discovery_diagnostic), MAX_REPORT_INFO_LENGTH)
     end
     for _, agent in ipairs(discovered_agents) do
         if type(agent) == "table" and agent.id and agent.target and agent.target.bufnr
@@ -446,7 +462,9 @@ local function all_agents(session_id, use_cache)
         local terminal_job_unavailable = terminal_target and not terminal_alive
         local selected_report, _, integration_diagnostics = integration_details(session_id, agent.id, agent)
         local diagnostics = vim.deepcopy(integration_diagnostics)
-        if discovery_diagnostic then append_diagnostic(diagnostics, discovery_diagnostic) end
+        if discovery_diagnostic then
+            append_diagnostic(diagnostics, discovery_diagnostic)
+        end
         probe_options.integration = nil
         if selected_report then
             agent.status = selected_report.status
@@ -463,7 +481,8 @@ local function all_agents(session_id, use_cache)
             agent.authority = "none"
             local message = "registered agent target is unavailable; integration status is stale"
             if terminal_job_unavailable then
-                message = "registered agent terminal job is no longer running; integration status is stale"
+                message =
+                    "registered agent terminal job is no longer running or its workload is unavailable; integration status is stale"
             end
             diagnostics[#diagnostics + 1] = message
         elseif selected_report and not terminal_target then
@@ -500,16 +519,18 @@ local function all_agents(session_id, use_cache)
             agent.authority = "manual"
         end
         if #diagnostics > 0 then agent.diagnostics = vim.deepcopy(diagnostics) end
-        result[#result + 1] = agent
+        if registered_agent or terminal_alive then
+            result[#result + 1] = agent
+        end
     end
     table.sort(result, function(a, b)
         return a.id < b.id
     end)
-    return result
+    return result, discovery_diagnostic, discovery_diagnostics
 end
 
 local function snapshot_for_id(session_id, use_cache)
-    local result = all_agents(session_id, use_cache)
+    local result, discovery_err, discovery_diagnostics = all_agents(session_id, use_cache)
     local focused_id = state.get_focused_agent_id(session_id)
     local focused
     if focused_id then
@@ -522,12 +543,19 @@ local function snapshot_for_id(session_id, use_cache)
     end
 
     local diagnostics = {}
-    for _, agent in ipairs(result) do
-        for _, message in ipairs(agent.diagnostics or {}) do
+    if type(discovery_diagnostics) == "table" then
+        for _, message in ipairs(discovery_diagnostics) do
             append_diagnostic(diagnostics, message)
         end
     end
-    return vim.deepcopy(result), focused, diagnostics
+    for _, agent in ipairs(result) do
+        for _, message in ipairs(agent.diagnostics or {}) do
+            if message ~= discovery_err then
+                append_diagnostic(diagnostics, message)
+            end
+        end
+    end
+    return vim.deepcopy(result), focused, diagnostics, discovery_err
 end
 
 -- Read the agent list and focused agent together. The active picker polls this
@@ -538,8 +566,11 @@ function M.snapshot(target)
         return false, err, nil, nil, diagnostics
     end
 
-    local result, focused, agent_diagnostics = snapshot_for_id(item.id, false)
+    local result, focused, agent_diagnostics, discovery_err = snapshot_for_id(item.id, false)
     diagnostics = vim.list_extend(diagnostics or {}, agent_diagnostics)
+    if discovery_err then
+        append_diagnostic(diagnostics, discovery_err)
+    end
     return true, nil, result, focused, diagnostics
 end
 
@@ -550,8 +581,8 @@ function M.snapshot_active(session_id)
         return false, "invalid active session id", nil, nil, {}
     end
 
-    local result, focused, diagnostics = snapshot_for_id(session_id, true)
-    return true, nil, result, focused, diagnostics
+    local result, focused, diagnostics, discovery_err = snapshot_for_id(session_id, true)
+    return discovery_err == nil, discovery_err, result, focused, diagnostics
 end
 
 function M.register(target, spec)
@@ -755,21 +786,11 @@ function M.unregister(target, agent_id)
 end
 
 function M.list(target)
-    local item, err, _, diagnostics = resolve(target)
-    if not item then return false, err, nil, diagnostics end
-    local result = all_agents(item.id)
-    diagnostics = vim.deepcopy(diagnostics or {})
-    for _, agent in ipairs(result) do
-        if type(agent.diagnostics) == "table" then
-            for _, message in ipairs(agent.diagnostics) do
-                append_diagnostic(diagnostics, message)
-            end
-        end
-    end
-    return true, nil, vim.deepcopy(result), diagnostics
+    local ok, err, result, _, diagnostics = M.snapshot(target)
+    return ok, err, result, diagnostics
 end
 
-function M.focus(target, agent_id)
+local function focus(target, agent_id, preferred_win)
     if scope.is_busy() then return false, "session transition already in progress" end
     local item, err, _, diagnostics = resolve(target)
     if not item then return false, err, nil, diagnostics end
@@ -790,7 +811,18 @@ function M.focus(target, agent_id)
         return false, "agent not found: " .. tostring(agent_id), nil, diagnostics
     end
 
-    local focused, win_or_err = editor.focus_buffer(agent.target.bufnr, agent.target.winid)
+    if
+        preferred_win
+        and (
+            not vim.api.nvim_win_is_valid(preferred_win)
+            or vim.api.nvim_win_get_buf(preferred_win) ~= agent.target.bufnr
+            or (agent.target.winid and agent.target.winid ~= preferred_win)
+        )
+    then
+        return false, "agent window is no longer available", nil, diagnostics
+    end
+    local focused, win_or_err =
+        editor.focus_buffer(agent.target.bufnr, preferred_win or agent.target.winid)
     if not focused then
         return true, nil, agent, vim.list_extend(diagnostics or {}, { win_or_err or "agent target is unavailable" })
     end
@@ -798,12 +830,20 @@ function M.focus(target, agent_id)
     agent.target.winid = win_or_err
     -- Focusing must not register derived status as an explicit override.
     local registered = state.get_agents(item.id)[agent.id]
-    if registered then
+    if registered and registered.target.winid then
         registered.target.winid = win_or_err
         state.set_agent(item.id, registered)
     end
     state.set_focused_agent(item.id, agent.id)
     return true, nil, vim.deepcopy(agent), diagnostics
+end
+
+function M.focus(target, agent_id)
+    return focus(target, agent_id)
+end
+
+function M._focus_in_window(target, agent_id, win)
+    return focus(target, agent_id, win)
 end
 
 local function bounded_text(value, limit)

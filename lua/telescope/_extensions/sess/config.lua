@@ -57,7 +57,7 @@ config.values = {
         toggle_key = "<C-g>",
         show_metadata = true,
         show_agent_summary = true,
-        path_style = "full",
+        path_style = "short",
         highlights = default_highlights,
     },
     preview = {

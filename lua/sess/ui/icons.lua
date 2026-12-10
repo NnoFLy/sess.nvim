@@ -1,4 +1,3 @@
--- Symbols shared by picker adapters and the picker-independent row model.
 local symbols = {
     ellipsis = "…",
     separator = "·",
@@ -60,6 +59,26 @@ local ascii_symbols = {
 }
 
 local M = vim.deepcopy(symbols)
+
+local terminal_icons = {
+    regular = "", -- nf-oct-terminal
+    live = "", -- nf-cod-terminal_tmux
+    history = "", -- nf-cod-history
+}
+
+local terminal_titles = {
+    regular = "Term",
+    live = "Tmux",
+    history = "Hist",
+}
+
+function M.terminal_label(kind, detail, use_icon)
+    local title = use_icon and terminal_icons[kind] or terminal_titles[kind]
+    if detail then
+        return title .. (use_icon and " " or " · ") .. detail
+    end
+    return title
+end
 
 ---@param options table?
 ---@return table
