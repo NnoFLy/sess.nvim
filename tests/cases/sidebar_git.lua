@@ -125,18 +125,19 @@ local highlights = vim.api.nvim_buf_get_extmarks(
     { detail - 1, -1 },
     { details = true }
 )
-fixture.equal(
-    {
-        "SessSidebarGitBranch",
-        "SessSidebarGitAhead",
-        "SessSidebarGitStaged",
-        "SessSidebarGitUnstaged",
-        "SessSidebarGitUntracked",
-    },
-    vim.tbl_map(function(mark)
-        return mark[4].hl_group
-    end, highlights)
-)
+local text_highlights = {}
+for _, mark in ipairs(highlights) do
+    if mark[4].hl_group then
+        text_highlights[#text_highlights + 1] = mark[4].hl_group
+    end
+end
+fixture.equal({
+    "SessSidebarGitBranch",
+    "SessSidebarGitAhead",
+    "SessSidebarGitStaged",
+    "SessSidebarGitUnstaged",
+    "SessSidebarGitUntracked",
+}, text_highlights)
 
 local win = vim.fn.bufwinid(buf)
 vim.api.nvim_set_current_win(win)

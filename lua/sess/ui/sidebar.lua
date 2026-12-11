@@ -13,6 +13,7 @@ local tabline = require("sess.ui.tabline")
 local runtime = require("sess.state")
 local storage = require("sess.storage")
 local tab_name = require("sess.tab_name")
+local terminal_views = require("sess.terminal.views")
 
 local M = {}
 
@@ -33,6 +34,7 @@ local state = {
     expanded = {},
     line_rows = {},
     timer = nil,
+    git_timer = nil,
     cancel_task = nil,
     refreshing = false,
     pending_action = nil,
@@ -56,6 +58,7 @@ local state = {
 local namespace = vim.api.nvim_create_namespace("sess-sidebar")
 local sidebar_group = vim.api.nvim_create_augroup("sess-sidebar", { clear = false })
 local sidebar_buffer_name = "Sess Sidebar"
+local session_backgrounds = { "SessSidebarStripe", "SessSidebarStripeAlt" }
 
 -- Sidebar rendering must remain usable when Telescope is not installed. Keep
 -- these links defaulted so users can override them without losing semantic
@@ -81,11 +84,43 @@ local sidebar_highlights = {
     SessSidebarGitStaged = "DiagnosticOk",
     SessSidebarGitUnstaged = "DiagnosticWarn",
     SessSidebarGitUntracked = "DiagnosticInfo",
+    SessSidebarCursorLine = "SessSidebarCursorLineDefault",
+    SessSidebarStripe = "SessSidebarStripeDefault",
+    SessSidebarStripeAlt = "SessSidebarStripeAltDefault",
 }
 
-for group, link in pairs(sidebar_highlights) do
-    vim.api.nvim_set_hl(0, group, { default = true, link = link })
+local function tint_background(bg, fg, amount)
+    local tint = 0
+    for _, shift in ipairs({ 16, 8, 0 }) do
+        local bg_channel = bit.band(bit.rshift(bg, shift), 0xff)
+        local fg_channel = bit.band(bit.rshift(fg, shift), 0xff)
+        local channel = math.floor(bg_channel + (fg_channel - bg_channel) * amount + 0.5)
+        tint = tint + bit.lshift(channel, shift)
+    end
+    return tint
 end
+
+local function setup_highlights()
+    for group, link in pairs(sidebar_highlights) do
+        vim.api.nvim_set_hl(0, group, { default = true, link = link })
+    end
+
+    local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
+    local dark = vim.o.background == "dark"
+    local bg = normal.bg or (dark and 0 or 0xffffff)
+    local fg = normal.fg or (dark and 0xffffff or 0)
+    vim.api.nvim_set_hl(0, "SessSidebarStripeDefault", { bg = tint_background(bg, fg, 0.08) })
+    vim.api.nvim_set_hl(0, "SessSidebarStripeAltDefault", { bg = tint_background(bg, fg, 0.04) })
+
+    -- On shaded rows the line highlight supplies the background, so the
+    -- cursor line needs a text attribute to stay visible.
+    local cursorline = vim.api.nvim_get_hl(0, { name = "CursorLine", link = false })
+    cursorline.underline = true
+    vim.api.nvim_set_hl(0, "SessSidebarCursorLineDefault", cursorline)
+end
+
+setup_highlights()
+vim.api.nvim_create_autocmd("ColorScheme", { group = sidebar_group, callback = setup_highlights })
 
 local function valid_buffer(buf)
     return type(buf) == "number" and vim.api.nvim_buf_is_valid(buf)
@@ -238,8 +273,17 @@ local function cancel_refresh()
     end
 end
 
+local function cancel_git_refresh()
+    local timer = state.git_timer
+    state.git_timer = nil
+    if timer and not timer:is_closing() then
+        timer:close()
+    end
+end
+
 local function stop_polling()
     remove_timer()
+    cancel_git_refresh()
     cancel_refresh()
 end
 
@@ -384,7 +428,12 @@ local function lines_for(candidate, show_heading)
     return lines, row_lines, line_rows
 end
 
-local function apply_highlights(line_number, parts)
+local function apply_highlights(line_number, parts, background)
+    if background then
+        vim.api.nvim_buf_set_extmark(state.buf, namespace, line_number, 0, {
+            line_hl_group = background,
+        })
+    end
     local byte = 0
     for _, part in ipairs(parts or {}) do
         local text = part.text or ""
@@ -427,6 +476,11 @@ local function restore_highlights(marks)
                 end_col
             )
         end
+        if details.line_hl_group then
+            vim.api.nvim_buf_set_extmark(state.buf, namespace, mark[2], mark[3], {
+                line_hl_group = details.line_hl_group,
+            })
+        end
     end
 end
 
@@ -457,10 +511,17 @@ local function render(candidate, selected, force_selection, allow_scroll)
         if show_heading then
             apply_highlights(0, { { text = lines[1], highlight = "SessSidebarTitle" } })
         end
+        local session_index = 0
         for index, row in ipairs(candidate) do
-            apply_highlights(row_lines[index] - 1, row.display_parts)
+            local background
+            if row.kind == "session" then
+                background = session_backgrounds[session_index % #session_backgrounds + 1]
+                session_index = session_index + 1
+            end
+            local line = row_lines[index] - 1
+            apply_highlights(line, row.display_parts, background)
             if row.detail then
-                apply_highlights(row_lines[index], row.detail_parts)
+                apply_highlights(line + 1, row.detail_parts, background)
             end
         end
         vim.bo[state.buf].modifiable = false
@@ -542,7 +603,7 @@ local function session_tabs(session, current)
                 number = number,
                 name = tab_name.get(handle),
                 filename = tab_name.for_buffer(buf, root),
-                bufnr = buf,
+                bufnr = terminal_views.live_buffer(buf),
                 winid = win,
                 selected = handle == selected,
             }
@@ -558,7 +619,7 @@ local function session_tabs(session, current)
                 view_tab_id = tab.id,
                 name = tab.name,
                 filename = tab_name.for_buffer(buf, root),
-                bufnr = buf,
+                bufnr = terminal_views.live_buffer(buf),
                 winid = win,
             }
         end
@@ -691,28 +752,77 @@ local function redraw_view(snapshot, session_loaded)
     return committed
 end
 
+local function redraw_git_status()
+    if
+        M.is_open()
+        and state.snapshot
+        and state.snapshot.current_id == runtime.get_current_session_id()
+        and state.switch_refresh ~= state.instance
+        and not state.rendering
+        and not editor.is_transient_ui_suspended()
+    then
+        redraw_view()
+    end
+end
+
 local function on_git_session_enter(event)
     if not state.options.enabled or not state.git_enabled then
         return
     end
     local session = runtime.get_current_session()
     local entered = type(event.data) == "table" and event.data.session
-    if not session or type(entered) ~= "table" or session.id ~= entered.id then
+    if session and type(entered) == "table" and session.id == entered.id then
+        cancel_git_refresh()
+        git.refresh(session, redraw_git_status)
+    end
+end
+
+local function queue_git_refresh(event)
+    if not state.options.enabled or not state.git_enabled or not M.is_open() then
         return
     end
-
-    git.refresh(session, function()
-        if
-            M.is_open()
-            and state.snapshot
-            and state.snapshot.current_id == runtime.get_current_session_id()
-            and state.switch_refresh ~= state.instance
-            and not state.rendering
-            and not editor.is_transient_ui_suspended()
-        then
-            redraw_view()
+    local session = runtime.get_current_session()
+    if not session then
+        return
+    end
+    local cwd = session.metadata.cwd
+    if event and event.event == "BufWritePost" then
+        if not valid_buffer(event.buf) then
+            return
         end
-    end)
+        local file = path.canonical_absolute(vim.api.nvim_buf_get_name(event.buf))
+        if not file then
+            return
+        end
+        local root = vim.fs.root(path.canonical_absolute(cwd) or cwd, ".git")
+        if not root or vim.fs.root(vim.fs.dirname(file), ".git") ~= root then
+            return
+        end
+    end
+
+    local instance = state.instance
+    local function is_current()
+        local current = runtime.get_current_session()
+        return state.instance == instance
+            and vim.v.exiting == vim.NIL
+            and state.options.enabled
+            and state.git_enabled
+            and M.is_open()
+            and not editor.is_transient_ui_suspended()
+            and current ~= nil
+            and current.id == session.id
+            and current.metadata.cwd == cwd
+    end
+
+    cancel_git_refresh()
+    local timer
+    timer = vim.defer_fn(function()
+        if state.git_timer == timer then
+            state.git_timer = nil
+            git.refresh(session, redraw_git_status, is_current)
+        end
+    end, 250)
+    state.git_timer = timer
 end
 
 local request_refresh
@@ -836,6 +946,7 @@ local function create_window()
         vim.wo[win].wrap = false
         vim.api.nvim_set_option_value("scrolloff", 0, { win = win, scope = "local" })
         vim.wo[win].cursorline = true
+        vim.opt_local.winhighlight:append({ CursorLine = "SessSidebarCursorLine" })
         vim.wo[win].winfixwidth = true
         vim.wo[win].statusline = ""
     end)
@@ -1770,6 +1881,7 @@ function M.open()
         state.was_opened = true
         start_polling()
         request_refresh()
+        queue_git_refresh()
         return true
     end)
 end
@@ -1974,6 +2086,11 @@ vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
     pattern = { "SessCreated", "SessLoaded" },
     callback = on_git_session_enter,
+})
+
+vim.api.nvim_create_autocmd({ "BufWritePost", "FocusGained", "TermLeave" }, {
+    group = sidebar_group,
+    callback = queue_git_refresh,
 })
 
 vim.api.nvim_create_autocmd("User", {

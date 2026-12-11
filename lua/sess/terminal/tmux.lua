@@ -658,7 +658,7 @@ end
 
 function M.attach(expected)
     local target = "=" .. expected.name .. ":"
-    -- Apply these on attach so existing managed sessions also gain live scrolling.
+    -- Keep application mouse reporting available through the attached client.
     local action = "set-option -t "
         .. target
         .. " key-table root; set-option -t "
@@ -698,8 +698,38 @@ local function execute(expected, action, required_state)
     return output
 end
 
+local function capture_action(expected)
+    return "capture-pane -p -e -S - -t " .. expected.pane
+end
+
 function M.capture(expected)
-    return execute(expected, "capture-pane -p -e -S - -t " .. expected.pane)
+    return execute(expected, capture_action(expected))
+end
+
+function M.capture_scrollback(expected, wheel)
+    local action = capture_action(expected)
+    if not wheel then
+        return execute(expected, action, "running")
+    end
+    local output, err = execute(
+        expected,
+        "if-shell -F -t "
+            .. expected.pane
+            .. " '#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}'"
+            .. " { display-message -p forward }"
+            .. " { display-message -p capture; "
+            .. action
+            .. " }",
+        "running"
+    )
+    if not output or output == "forward\n" then
+        return nil, err
+    end
+    local content = output:match("^capture\n(.*)$")
+    if not content then
+        return nil, "tmux did not confirm the capture target"
+    end
+    return content
 end
 
 function M.remove(expected)

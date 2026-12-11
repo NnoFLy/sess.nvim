@@ -2364,7 +2364,7 @@ function M.write_git_status(id, cwd, identity, status)
         end
         return write_json(session_paths(id).git_status, record)
     end)
-    return written, err or lock_diagnostic
+    return written, err or lock_diagnostic, written and record or nil
 end
 
 ---@param id Sess.SessionId

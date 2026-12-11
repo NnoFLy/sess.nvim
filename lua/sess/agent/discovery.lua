@@ -2,12 +2,14 @@ local state = require("sess.state")
 local default_process = require("sess.agent.process_probe")
 local default_terminal = require("sess.agent.terminal_probe")
 local default_status = require("sess.agent.status")
+local terminal_views = require("sess.terminal.views")
 
 local M = {}
 
 local function session_buffers(session_id)
     local result, seen = {}, {}
     local function add(bufnr)
+        bufnr = terminal_views.live_buffer(bufnr)
         if not seen[bufnr] then
             seen[bufnr] = true
             result[#result + 1] = bufnr

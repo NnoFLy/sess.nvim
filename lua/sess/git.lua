@@ -149,40 +149,64 @@ function M.clear_cache()
     summaries = {}
 end
 
-function M.refresh(session, on_change)
+-- Live requests coalesce behind a running probe and recheck sidebar ownership
+-- before starting or publishing a result.
+function M.refresh(session, on_change, is_current)
     local id, cwd = session.id, session.metadata.cwd
-    M.forget(id)
+    local pending = probes[id]
+    if is_current and not is_current() then
+        return
+    end
+    if is_current and pending and pending.cwd == cwd then
+        pending.follow_up = function()
+            M.refresh(session, on_change, is_current)
+        end
+        return
+    end
+    if pending or not is_current then
+        M.forget(id)
+    end
     local identity, err = storage.session_identity(id)
     if not identity then
         log.warn("sidebar Git status: " .. err)
         return
     end
-    local probe = {}
+    local probe = { cwd = cwd }
     probes[id] = probe
     local function is_latest()
         return probes[id] == probe and vim.v.exiting == vim.NIL
+    end
+    local function finish(status)
+        if not is_latest() then
+            return
+        end
+        probes[id] = nil
+        if status and (not is_current or is_current()) then
+            local previous = M.saved(session)
+            local written, write_err, record = storage.write_git_status(id, cwd, identity, status)
+            if write_err then
+                log.warn("sidebar Git status: " .. write_err)
+            end
+            if written then
+                summaries[id] = { cwd = cwd, status = record }
+                if not vim.deep_equal(previous, record) then
+                    on_change()
+                end
+            end
+        end
+        if probe.follow_up then
+            probe.follow_up()
+        end
     end
     vim.schedule(function()
         if not is_latest() then
             return
         end
-        probe.cancel = M.read(cwd, function(status)
-            if not is_latest() then
-                return
-            end
-            probes[id] = nil
-            if not status then
-                return
-            end
-            local written, write_err = storage.write_git_status(id, cwd, identity, status)
-            if write_err then
-                log.warn("sidebar Git status: " .. write_err)
-            end
-            if written then
-                summaries[id] = { cwd = cwd, status = status }
-                on_change()
-            end
-        end)
+        if is_current and not is_current() then
+            finish(nil)
+            return
+        end
+        probe.cancel = M.read(cwd, finish)
     end)
 end
 

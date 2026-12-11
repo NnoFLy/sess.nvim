@@ -139,8 +139,12 @@ and agents, refreshes while open, and preserves selection across tab changes.
 Managed terminal views also refresh the sidebar when they open or report new
 output, pane titles, or workload changes.
 It picks up agents that start or stop inside an open shell or tmux pane.
-Each session shows its name and indicators above its working directory. When
-a Git summary is available, the directory appears beside the name and the
+Each session shows its name and indicators above its working directory.
+With RGB colors enabled, both rows of a session header share a background
+tint that alternates by session. Transparent colorschemes use a dark or light
+fallback base.
+Customize the tints with `SessSidebarStripe` and `SessSidebarStripeAlt`.
+When a Git summary is available, the directory appears beside the name and the
 second line shows the branch and color-coded counts, such as
 `main ↑2 +1 ~3 ?4`. `↑` counts commits ahead of the configured upstream.
 `+` counts staged files, `~` counts unstaged files, and `?` counts untracked
@@ -149,8 +153,11 @@ Unmerged files count as unstaged. Changes inside submodule worktrees are
 excluded. Only nonzero file counts appear.
 
 Git summaries are enabled by default. Sess checks Git asynchronously from the
-session's working directory after creating or switching to a session. The last
-saved summary remains visible after you switch away and after a failed check.
+session's working directory after creating or switching to a session. While the
+sidebar is open, it also refreshes the current session when you save a file in
+its Git worktree, return focus to Neovim, or leave Terminal mode. Opening the
+sidebar refreshes the current session too. The last saved summary remains
+visible after you switch away and after a failed check.
 Git status can run repository-configured filters. Set
 `integrations.git.enabled = false` to disable these checks and summaries.
 Session actions work from either line.
@@ -371,9 +378,23 @@ output. Its exit result and history remain available in `:Sess terms`.
 after confirmation and keeps its output. **Remove** confirms before discarding
 the terminal and its history, including stopping the workload if it is running.
 
-With Neovim mouse reporting enabled, scroll up in Terminal mode to enter tmux
-copy mode and browse the live workload's scrollback. Press `q` to return to live
-input with the default tmux bindings.
+While a workload is running, press `Ctrl-\ Ctrl-N` or scroll up in the focused
+terminal window to browse retained output in Normal mode. Wheel scrolling
+requires Neovim mouse reporting. Full-screen and mouse-aware programs keep their
+wheel input in Terminal mode. Use normal motions, search, or Visual mode to inspect
+and yank text.
+Press `i`, `I`, `a`, or `A`, or use `:startinsert` to resume live input.
+Each visit captures fresh output in the same window, including scrollback from
+before reconnecting. Output stays fixed while you browse. The in-place history
+view skips `TermOpen` so automatic Terminal-mode entry stays scoped to the live
+terminal.
+
+Set `remap = true` on a custom Terminal-mode shortcut so it invokes Sess's
+buffer-local scrollback mapping.
+
+```lua
+vim.keymap.set("t", "<M-[>", "<C-\\><C-N>", { remap = true, silent = true })
+```
 
 Set `integrations.tmux.server` to `"sess"` to use the server selected by `tmux -L sess`.
 Omit it or set it to `nil` to use tmux's main server (`default`), even when

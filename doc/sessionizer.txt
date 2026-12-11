@@ -374,6 +374,12 @@ COMMANDS                                                     *sess-commands*
     An undetermined agent status is displayed as unknown. A diagnostic from a
     completed refresh is reported once while it persists in the open sidebar.
     Each session shows its name and indicators above its working directory.
+    With RGB colors enabled, both rows of a session header share a background
+    tint that alternates by session. The tints use the Normal background when
+    available and fall back to black or white according to 'background'.
+    Override SessSidebarStripe and SessSidebarStripeAlt to customize them.
+    SessSidebarCursorLine controls the cursor highlight, which
+    uses an underline by default so it stays visible on shaded rows.
     When a Git summary is available, the directory appears beside the name.
     The second line shows the branch and color-coded counts (main ↑2 +1 ~3 ?4).
     ↑ counts commits ahead of the configured upstream, when available.
@@ -383,6 +389,9 @@ COMMANDS                                                     *sess-commands*
     worktrees are excluded. Only nonzero file counts appear.
     Git summaries are enabled by default. Sess checks Git asynchronously from
     the session's working directory after creating or switching to a session.
+    Opening the sidebar refreshes the current session. While the sidebar is
+    open, saving a file in the current session's Git worktree, regaining focus,
+    or leaving Terminal mode also requests a debounced refresh of that session.
     The last saved summary remains visible after switching away and after a
     failed check. Git status can run repository-configured filters. Set
     integrations.git.enabled = false to disable these checks and summaries.
@@ -797,9 +806,21 @@ with the available editor state.
 After an attachment error, use |:Sess-terms| to open the running workload or
 view its retained output.
 
-With 'mouse' enabled for Terminal mode, scroll up in the live pane to enter
-tmux copy mode and browse its scrollback. Press q to return to live input
-with the default tmux bindings.
+While a workload is running, CTRL-\ CTRL-N or wheel-up in the focused
+terminal window opens retained output in Normal mode in the same window.
+Wheel-up requires 'mouse'. In Terminal mode, it is passed through to tmux
+when the pane is in a full-screen application, reports mouse input, or is in
+copy mode.
+The history supports Normal and Visual mode motions, search, and yank.
+Use i, I, a, A, or |:startinsert| to resume live input. Scrolling to the
+bottom keeps the view in Normal mode. Each visit takes a fresh snapshot of
+the output retained by tmux, including lines produced before reconnecting.
+The workload stays attached and the snapshot stays fixed while browsing.
+The in-place history view skips |TermOpen| so automatic Terminal-mode entry
+stays scoped to the live terminal.
+Use `remap = true` when mapping a custom Terminal-mode shortcut to
+CTRL-\ CTRL-N with |vim.keymap.set()| so the shortcut invokes the buffer-local
+scrollback mapping.
 
 Open history captures the pane and up to 2,000 tmux scrollback lines at that
 moment. It preserves colors, text attributes, and native search and yank.

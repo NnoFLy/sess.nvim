@@ -5,6 +5,7 @@ local state = require("sess.state")
 local scope = require("sess.lifecycle.operation_scope")
 local manifests = require("sess.agent.manifests")
 local terminal_probe = require("sess.agent.terminal_probe")
+local terminal_views = require("sess.terminal.views")
 
 local M = {}
 local allowed = { id = true, name = true, info = true, status = true, bufnr = true, winid = true }
@@ -819,7 +820,7 @@ local function focus(target, agent_id, preferred_win)
         preferred_win
         and (
             not vim.api.nvim_win_is_valid(preferred_win)
-            or vim.api.nvim_win_get_buf(preferred_win) ~= agent.target.bufnr
+            or terminal_views.live_buffer(vim.api.nvim_win_get_buf(preferred_win)) ~= agent.target.bufnr
             or (agent.target.winid and agent.target.winid ~= preferred_win)
         )
     then

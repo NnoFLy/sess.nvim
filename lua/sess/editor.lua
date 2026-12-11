@@ -1,6 +1,7 @@
 local M = {}
 
 local tab_name = require("sess.tab_name")
+local terminal_views = require("sess.terminal.views")
 
 local parking
 local buffer_protectors = {}
@@ -1248,15 +1249,25 @@ function M.focus_buffer(bufnr, preferred_winid)
 
     local function contains(win)
         local ok, value = pcall(vim.api.nvim_win_get_buf, win)
-        return ok and value == bufnr
+        return ok and (value == bufnr or terminal_views.live_buffer(value) == bufnr)
     end
 
     local function focus(win)
         local ok, err = pcall(vim.api.nvim_set_current_win, win)
-        if ok then
-            return true, win
+        if not ok then
+            return false, tostring(err)
         end
-        return false, tostring(err)
+        if not contains(win) then
+            return false, "agent window is no longer available"
+        end
+        local shown = vim.api.nvim_win_get_buf(win)
+        if shown ~= bufnr then
+            local called, resumed, resume_err = pcall(terminal_views.resume_history, win, shown)
+            if not called or not resumed then
+                return false, called and resume_err or tostring(resumed)
+            end
+        end
+        return true, win
     end
 
     if preferred_winid then

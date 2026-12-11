@@ -113,6 +113,17 @@ win = vim.api.nvim_get_current_win()
 vim.api.nvim_win_set_cursor(win, bottom_separator)
 local view = vim.fn.winsaveview()
 local previous_lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+local namespace = vim.api.nvim_get_namespaces()["sess-sidebar"]
+local function shaded_lines()
+    local lines = {}
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(buf, namespace, 0, -1, { details = true })) do
+        if mark[4].line_hl_group then
+            lines[#lines + 1] = mark[2] + 1
+        end
+    end
+    return lines
+end
+fixture.equal({ 3, 4, 5, 6 }, shaded_lines())
 local initial_sessions = snapshot.sessions
 snapshot.sessions, snapshot.current_id, previous = {}, nil, nil
 local add_highlight = vim.api.nvim_buf_add_highlight
@@ -128,10 +139,12 @@ assert(sidebar.refresh())
 vim.api.nvim_buf_add_highlight = add_highlight
 assert(failed)
 fixture.equal(previous_lines, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+fixture.equal({ 3, 4, 5, 6 }, shaded_lines())
 fixture.equal(view, vim.fn.winsaveview())
 
 -- Unloading the last visible row keeps the cursor on the bottom separator.
 assert(sidebar.refresh())
+fixture.equal({}, shaded_lines())
 local empty_separator = { vim.api.nvim_buf_line_count(buf), bottom_separator[2] }
 fixture.equal(empty_separator, vim.api.nvim_win_get_cursor(win))
 assert(sidebar.refresh())

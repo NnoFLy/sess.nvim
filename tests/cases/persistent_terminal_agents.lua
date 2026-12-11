@@ -135,6 +135,18 @@ local ok, err = xpcall(function()
     wait_for_status("idle")
     assert(sidebar.close())
 
+    local agent_win = vim.api.nvim_get_current_win()
+    vim.fn.maparg("<Plug>(SessTerminalScrollback)", "n", false, true).callback()
+    local history = vim.api.nvim_get_current_buf()
+    assert(history ~= first and views.live_buffer(history) == first)
+    wait_for_agent(first, managed.pid, "tmux-pane-process-tree")
+    local focused, focus_err, focused_agent =
+        api.agent._focus_in_window(session.id, "terminal:" .. first, agent_win)
+    assert(focused, focus_err)
+    fixture.equal(agent_win, focused_agent.target.winid)
+    fixture.equal(first, vim.api.nvim_get_current_buf())
+    assert(not vim.api.nvim_buf_is_valid(history))
+
     local function pane_check_returns(result)
         local system = vim.system
         local checked = false

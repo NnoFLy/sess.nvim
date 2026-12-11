@@ -622,13 +622,188 @@ def plugin(fixture):
         run([*client, "kill-server"], fixture.env, check=False)
 
 
+def scrollback(fixture):
+    client = ["tmux", "-L", "default"]
+
+    def tmux(*args):
+        return run([*client, *args], fixture.env).stdout
+
+    def enter(editor):
+        if editor.eval("vim.fn.mode()") != "t":
+            editor.send_keys("i")
+        until(lambda: editor.eval("vim.fn.mode()") == "t")
+
+    def buffer(editor):
+        return editor.eval("vim.api.nvim_get_current_buf()")
+
+    def keyboard_history(editor, live, key="<C-\\><C-N>"):
+        editor.send_keys(key)
+        return until(lambda: buffer(editor), lambda current: current != live)
+
+    def visible_output(editor, marker):
+        return until(
+            lambda: editor.eval("vim.api.nvim_buf_get_lines(0, 0, -1, false)"),
+            lambda lines: any(marker in line for line in lines),
+        )
+
+    def session(editor, action):
+        editor.eval(f"(function() assert(require('sess.api').session.{action}); return true end)()")
+
+    try:
+        first = fixture.editor("first")
+        first.call("setup_plugin", True)
+        first.call("send", "stty -echo; printf 'EARLY MARKER\\n'; seq 100; printf 'READY MARKER\\n'")
+        lines_with(first, "READY MARKER")
+        first.quit()
+        assert first.process.wait(timeout=5) == 0
+
+        editor = fixture.editor("reconnected")
+        editor.eval(r"""(function()
+            vim.o.eventignore = "CursorHold"
+            for _, key in ipairs({ "<M-[>", "<C-M-[>" }) do
+                vim.keymap.set("t", key, "<C-\\><C-N>", { remap = true })
+            end
+            vim.api.nvim_create_autocmd("TermOpen", {
+                callback = function(event)
+                    local function start()
+                        vim.schedule(function()
+                            if vim.api.nvim_get_current_buf() == event.buf then
+                                vim.cmd.startinsert()
+                            end
+                        end)
+                    end
+                    vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter" }, {
+                        buffer = event.buf,
+                        callback = start,
+                    })
+                    start()
+                end,
+            })
+            return true
+        end)()""")
+        editor.call("setup_plugin", False)
+        live = buffer(editor)
+        window = editor.eval("vim.api.nvim_get_current_win()")
+        clients = tmux("list-clients", "-F", "#{client_pid}")
+        editor.eval("(function() vim.o.mouse = 'a'; return true end)()")
+        until(lambda: editor.eval("vim.fn.mode()") == "t")
+        history = keyboard_history(editor, live, "<M-[>")
+        visible_output(editor, "EARLY MARKER")
+        assert editor.eval("vim.api.nvim_get_current_win()") == window
+        assert editor.eval("vim.fn.mode()") == "n"
+        assert editor.eval("vim.o.eventignore") == "CursorHold"
+        assert tmux("list-clients", "-F", "#{client_pid}") == clients
+        bottom = editor.eval("vim.fn.line('w0')")
+        assert bottom > 1
+        editor.send_keys("gg/EARLY MARKER<CR>yy")
+        until(lambda: "EARLY MARKER" in editor.eval("vim.fn.getreg('\"')"))
+
+        session(editor, "load('pty')")
+        assert buffer(editor) == history
+        assert tmux("list-clients", "-F", "#{client_pid}") == clients
+        editor.call("send", "printf 'OUTPUT WHILE BROWSING\\n'")
+        lines_with(editor, "OUTPUT WHILE BROWSING")
+        assert not any("OUTPUT WHILE BROWSING" in line for line in editor.call("history_lines", history))
+        editor.send_keys(":startinsert<CR>")
+        until(lambda: buffer(editor) == live and editor.eval("vim.fn.mode()") == "t")
+        assert not editor.eval(f"vim.api.nvim_buf_is_valid({history})")
+
+        os.write(editor.master, b"\x1b[<64;6;5M")
+        wheel_history = until(lambda: buffer(editor), lambda current: current != live)
+        visible_output(editor, "OUTPUT WHILE BROWSING")
+        tail = editor.eval("vim.fn.line('w0')")
+        editor.send_keys("G")
+        until(lambda: editor.eval("vim.fn.line('w0')") > tail)
+        enter(editor)
+        assert buffer(editor) == live
+        assert not editor.eval(f"vim.api.nvim_buf_is_valid({wheel_history})")
+        editor.send_keys("printf 'TYPED AFTER HISTORY\\n'<CR>")
+        lines_with(editor, "TYPED AFTER HISTORY")
+
+        os.write(editor.master, b"\x1b[91;7u")  # CSI-u encoding of Ctrl-Alt-[
+        history = until(lambda: buffer(editor), lambda current: current != live)
+        visible_output(editor, "TYPED AFTER HISTORY")
+        assert editor.eval("""(function()
+            local terminals = require("sess.terminal.operations")
+            assert(terminals.act("open", assert(terminals.list())[1]))
+            return true
+        end)()""")
+        assert buffer(editor) == live
+        assert not editor.eval(f"vim.api.nvim_buf_is_valid({history})")
+
+        neighbor, row, col = editor.eval(r"""(function()
+            local api = vim.api
+            local buf = api.nvim_create_buf(false, true)
+            api.nvim_buf_set_lines(buf, 0, -1, false, vim.split(string.rep("neighbor\n", 120), "\n"))
+            local win = api.nvim_open_win(buf, false, { split = "right", win = 0 })
+            api.nvim_win_set_cursor(win, { 120, 0 })
+            local pos = vim.fn.win_screenpos(win)
+            return { win, pos[1] + 4, pos[2] + 5 }
+        end)()""")
+        enter(editor)
+        topline = f"vim.fn.getwininfo({neighbor})[1].topline"
+        before = editor.eval(topline)
+        os.write(editor.master, f"\x1b[<64;{col};{row}M".encode())
+        until(lambda: editor.eval(topline) < before)
+        assert buffer(editor) == live and editor.eval("vim.fn.mode()") == "t"
+        editor.eval(f"(function() vim.api.nvim_win_close({neighbor}, true); return true end)()")
+
+        editor.call(
+            "send",
+            r"saved=$(stty -g); stty raw -echo; printf '\033[?1000h\033[?1006hAPP READY\r\n'; "
+            r"dd bs=1 count=10 2>/dev/null | od -An -tx1; "
+            r"""printf '\033[?1000l\033[?1006l'; stty "$saved" """,
+        )
+        lines_with(editor, "APP READY")
+        os.write(editor.master, b"\x1b[<64;6;5M")
+        lines_with(editor, "1b 5b 3c 36 34 3b 36 3b 35 4d")
+        assert buffer(editor) == live and editor.eval("vim.fn.mode()") == "t"
+
+        assert editor.eval("""(function()
+            local tmux = require("sess.terminal.tmux")
+            local log = require("sess.log")
+            terminal_probe.capture = tmux.capture_scrollback
+            terminal_probe.warn = log.warn
+            tmux.capture_scrollback = function() return nil, "injected capture failure" end
+            log.warn = function(message) terminal_probe.warning = message end
+            return true
+        end)()""")
+        editor.send_keys("<C-\\><C-N>")
+        until(lambda: editor.eval("vim.fn.mode()") == "n")
+        assert buffer(editor) == live
+        assert "injected capture failure" in editor.eval("terminal_probe.warning")
+        assert editor.eval("""(function()
+            require("sess.terminal.tmux").capture_scrollback = terminal_probe.capture
+            require("sess.log").warn = terminal_probe.warn
+            return true
+        end)()""")
+        enter(editor)
+        history = keyboard_history(editor, live)
+        visible_output(editor, "APP READY")
+        session(editor, "save()")
+        assert editor.eval(f"vim.api.nvim_buf_is_valid({history})") and buffer(editor) == history
+
+        editor.call("send", "printf 'FINAL MARKER\\n'; exit")
+        until(lambda: editor.eval(
+            f"require('sess.terminal.views').agent_workload({live}, vim.b[{live}].terminal_job_id) == false"
+        ))
+        assert buffer(editor) == history
+        session(editor, "unload()")
+        for removed in (history, live):
+            assert not editor.eval(f"vim.api.nvim_buf_is_valid({removed})")
+        assert "FINAL MARKER" in tmux("capture-pane", "-p", "-S", "-")
+        print("scrollback: retained history, native motions, live input, mouse passthrough, save and unload passed")
+    finally:
+        run([*client, "kill-server"], fixture.env, check=False)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     probes = {
         "history": history, "deletion": deletion, "stop": stop,
         "stop-foreground": lambda fixture: stop_workload(fixture, False),
         "stop-pipeline": lambda fixture: stop_workload(fixture, True),
-        "plugin": plugin,
+        "plugin": plugin, "scrollback": scrollback,
     }
     parser.add_argument("probe", choices=probes)
     args = parser.parse_args()

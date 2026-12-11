@@ -104,11 +104,14 @@ the configured shell only during explicit creation.
 `terminal/views.lua` owns the process-local association between terminal identities
 and Neovim buffers. A live buffer's job attaches to tmux. While the client is
 attached, the view checks for completion asynchronously using the same pane
-identity checks as other targeted operations. It closes the local buffer when
-completion is confirmed and the lifecycle guard is idle. A history buffer replays
-one bounded, styled capture to a local terminal channel. Only the live client
-participates in tmux sizing. The editor adapter keeps both buffers in live
-captures. For disk saves it projects a layout without them, writes through the
+identity checks as other targeted operations. A completed view keeps its final
+screen until dismissed with a key in Terminal mode. A history buffer replays
+one bounded, styled capture to a local terminal channel. In-place scrollback
+temporarily displays that capture in the live window while keeping its tmux
+client attached. Agent discovery and focus resolve the scrollback buffer to
+that live client. Only the live client participates in tmux sizing.
+The editor adapter keeps managed buffers in live captures. For disk saves it
+projects a layout without them, writes through the
 existing descriptor boundary using `:mksession`, and restores the original live
 windows. Tabs containing only managed windows are temporarily removed and
 recreated around their original windows. The snapshot contains no terminal

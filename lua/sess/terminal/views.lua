@@ -72,8 +72,24 @@ local function forget_view(buf)
     end
 end
 
+local function remember_view(buf, association)
+    vim.api.nvim_create_autocmd("BufWipeout", {
+        buffer = buf,
+        once = true,
+        callback = function()
+            forget_view(buf)
+        end,
+    })
+    views[buf] = association
+end
+
 function M.is_managed(buf)
     return views[buf] ~= nil
+end
+
+function M.live_buffer(buf)
+    local association = views[buf]
+    return association and association.live or buf
 end
 
 function M.label_parts(buf)
@@ -81,7 +97,7 @@ function M.label_parts(buf)
     if not association then
         return nil
     end
-    if association.kind == "history" then
+    if association.kind == "history" or association.kind == "browse" then
         local label = association.record.id:sub(1, 8)
         local folder = association.record.start_cwd or association.root
         if folder then
@@ -153,18 +169,11 @@ local function display(action, record, kind, existing, reconnect, placement)
         end
         local session = state.get_current_session()
         local root = session and session.id == record.owner and session.metadata.cwd or nil
-        views[buf] = {
+        remember_view(buf, {
             record = record,
             kind = kind,
             root = root,
             cwd = record.cwd or record.start_cwd or root,
-        }
-        vim.api.nvim_create_autocmd("BufWipeout", {
-            buffer = buf,
-            once = true,
-            callback = function()
-                forget_view(buf)
-            end,
         })
         vim.bo[buf].bufhidden = "hide"
         if vim.api.nvim_get_current_buf() ~= buf then
@@ -314,6 +323,187 @@ local function existing_view(record)
     return nil, reconnect
 end
 
+local function render_capture(buf, record, label, content, ready)
+    vim.api.nvim_buf_set_name(buf, ("[Sess %s %s:%d]"):format(label, record.id:sub(1, 8), buf))
+    local channel
+    if ready then
+        -- In-place history is a pager. A TermOpen hook that starts Terminal
+        -- mode would immediately resume the live view.
+        local eventignore = vim.o.eventignore
+        vim.opt.eventignore:append("TermOpen")
+        local ok, result = pcall(vim.api.nvim_open_term, buf, {})
+        vim.o.eventignore = eventignore
+        if not ok then
+            error(result)
+        end
+        channel = result
+    else
+        channel = vim.api.nvim_open_term(buf, {})
+    end
+    -- Allow for the visible pane and reflow when a capture came from a
+    -- wider client than this editor. Tmux remains the bound on input.
+    vim.bo[buf].scrollback = 100000
+    if ready then
+        local attached = vim.api.nvim_buf_attach(buf, false, {
+            on_lines = function()
+                vim.schedule(ready)
+                return true
+            end,
+        })
+        if not attached then
+            error("could not track terminal scrollback output")
+        end
+    end
+    vim.api.nvim_chan_send(channel, content)
+end
+
+local function shows(win, buf)
+    return vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf
+end
+
+function M.resume_history(win, buf, insert)
+    local history = views[buf]
+    if not history or not shows(win, buf) then
+        return false, "the terminal history window changed"
+    end
+    local live = history.live
+    if not live or views[live] == nil or not vim.api.nvim_buf_is_loaded(live) then
+        return false, "the live terminal view is unavailable"
+    end
+    vim.api.nvim_win_set_buf(win, live)
+    if not shows(win, live) then
+        return false, "the terminal window changed before live input resumed"
+    end
+    if insert and vim.api.nvim_get_current_win() == win then
+        vim.cmd.startinsert()
+    end
+    return true
+end
+
+local wheel_up = "<ScrollWheelUp>"
+local function replay_wheel()
+    vim.api.nvim_feedkeys(vim.keycode(wheel_up), "in", false)
+end
+
+local function browse_history(win, live, association, content, wheel, leave_terminal)
+    local buf = vim.api.nvim_create_buf(false, true)
+    local ok, err = pcall(function()
+        remember_view(buf, {
+            record = association.record,
+            kind = "browse",
+            live = live,
+            root = association.root,
+            cwd = association.cwd,
+        })
+        vim.bo[buf].bufhidden = "wipe"
+        if leave_terminal then
+            vim.cmd.stopinsert()
+        end
+        vim.api.nvim_win_set_buf(win, buf)
+        if not shows(win, buf) then
+            error("the terminal window changed before history was displayed")
+        end
+        render_capture(buf, association.record, "scrollback", (content:gsub("\n$", "")), function()
+            if not shows(win, buf) then
+                return
+            end
+            vim.api.nvim_win_call(win, function()
+                vim.cmd.normal({ args = { "G" }, bang = true })
+            end)
+            if
+                wheel
+                and vim.api.nvim_get_current_win() == win
+                and vim.fn.getmousepos().winid == win
+            then
+                replay_wheel()
+            end
+        end)
+
+        local function resume()
+            if scope.is_busy() then
+                return
+            end
+            local returned, resume_err = M.resume_history(vim.api.nvim_get_current_win(), buf, true)
+            if not returned and resume_err then
+                log.warn("persistent terminal scrollback: " .. resume_err)
+            end
+        end
+        for _, key in ipairs({ "i", "I", "a", "A" }) do
+            vim.keymap.set("n", key, resume, { buffer = buf, desc = "Resume live terminal input" })
+        end
+        vim.api.nvim_create_autocmd("TermEnter", {
+            buffer = buf,
+            callback = function()
+                local entered_win = vim.api.nvim_get_current_win()
+                vim.cmd.stopinsert()
+                vim.schedule(function()
+                    if
+                        vim.api.nvim_get_current_win() == entered_win and shows(entered_win, buf)
+                    then
+                        resume()
+                    end
+                end)
+            end,
+        })
+    end)
+    if not ok then
+        if shows(win, buf) and vim.api.nvim_buf_is_valid(live) then
+            pcall(vim.api.nvim_win_set_buf, win, live)
+        end
+        if vim.api.nvim_buf_is_valid(buf) then
+            pcall(vim.api.nvim_buf_delete, buf, { force = true })
+        end
+        return false, tostring(err)
+    end
+    return true
+end
+
+local function map_scrollback(buf, association)
+    local function can_browse()
+        return not association.completed and not association.exited and not scope.is_busy()
+    end
+    local function browse(wheel)
+        local win = vim.api.nvim_get_current_win()
+        local terminal_mode = vim.api.nvim_get_mode().mode == "t"
+        if can_browse() and (not wheel or vim.fn.getmousepos().winid == win) then
+            local content, err = tmux.capture_scrollback(association.record, wheel)
+            if
+                not shows(win, buf)
+                or vim.api.nvim_get_current_win() ~= win
+                or views[buf] ~= association
+            then
+                return
+            end
+            if content and can_browse() then
+                local opened
+                opened, err = browse_history(win, buf, association, content, wheel, terminal_mode)
+                if opened then
+                    return
+                end
+            end
+            if err then
+                log.warn("persistent terminal scrollback: " .. err)
+            end
+        end
+        if wheel then
+            replay_wheel()
+        end
+    end
+    local browse_key = "<Plug>(SessTerminalScrollback)"
+    vim.keymap.set("n", browse_key, function()
+        browse(false)
+    end, { buffer = buf })
+    -- Execute the native escape before opening history, including on completed
+    -- terminals where the typed escape must never dismiss the final output.
+    vim.keymap.set("t", "<C-\\><C-N>", "<C-\\><C-N>" .. browse_key, {
+        buffer = buf,
+        desc = "Browse persistent terminal scrollback",
+    })
+    vim.keymap.set({ "n", "t" }, wheel_up, function()
+        browse(true)
+    end, { buffer = buf, desc = "Scroll persistent terminal history" })
+end
+
 local function attach(record, reconnect, placement, show_completed)
     local argv, attach_err = tmux.attach(record)
     if not argv then
@@ -350,6 +540,7 @@ local function attach(record, reconnect, placement, show_completed)
         end
         association.workload = not association.exited and record or nil
         association.changedtick = vim.api.nvim_buf_get_changedtick(buf)
+        map_scrollback(buf, association)
         watch_pane(buf, association)
     end, record, "live", nil, reconnect, placement)
 end
@@ -361,12 +552,7 @@ local function show_capture(record, label, placement)
     end
     local completed = label == "completed"
     return display(function(buf, association)
-        vim.api.nvim_buf_set_name(buf, ("[Sess %s %s:%d]"):format(label, record.id:sub(1, 8), buf))
-        local channel = vim.api.nvim_open_term(buf, {})
-        -- Allow for the visible pane and reflow when a capture came from a
-        -- wider client than this editor. Tmux remains the bound on input.
-        vim.bo[buf].scrollback = 100000
-        vim.api.nvim_chan_send(channel, content)
+        render_capture(buf, record, label, content)
         if completed then
             mark_completed(association)
         end
@@ -388,6 +574,16 @@ function M.open(expected, options)
                     vim.api.nvim_set_current_win(windows[1])
                 end
                 return true
+            end
+            for buf, association in pairs(views) do
+                local win = association.live == existing and vim.fn.win_findbuf(buf)[1]
+                if win then
+                    if options.focus then
+                        vim.api.nvim_set_current_win(win)
+                        return M.resume_history(win, buf)
+                    end
+                    return true
+                end
             end
             return display(nil, record, "live", existing, nil, options.placement)
         end

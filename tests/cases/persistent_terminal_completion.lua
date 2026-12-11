@@ -37,9 +37,12 @@ local ok, err = xpcall(function()
     assert(vim.wait(1000, function()
         return assert(tmux.capture(record)):find("SCROLL READY", 1, true)
     end))
+    assert(assert(tmux.capture_scrollback(record, true)):find("SCROLL READY", 1, true))
     -- Replay the SGR mouse-wheel event that Neovim forwards in Terminal mode.
     vim.api.nvim_chan_send(client, "\027[<64;6;4M")
     assert(vim.wait(1000, in_copy_mode), "mouse wheel did not enter tmux copy mode")
+    local capture, capture_err = tmux.capture_scrollback(record, true)
+    assert(not capture and not capture_err, capture_err)
     vim.api.nvim_chan_send(client, "q")
     assert(
         vim.wait(1000, function()
@@ -69,6 +72,8 @@ local ok, err = xpcall(function()
     local completed = assert(operations.list())[1]
     fixture.equal(record.id, completed.id)
     fixture.equal(0, completed.status)
+    local scrollback, scrollback_err = tmux.capture_scrollback(record)
+    assert(not scrollback and scrollback_err:find("has completed", 1, true))
     assert(assert(tmux.capture(completed)):find("FINAL OUTPUT", 1, true))
     vim.bo[file].modified = false
     assert(api.session.load("owner"))
