@@ -61,7 +61,6 @@ assert(require("sess").setup({
     store_path = fixture.root .. "/store",
     smart_auto_load = "none",
     auto_save = false,
-    integrations = { git = { enabled = true } },
 }))
 sidebar.configure({ width = 60, show_all_tabs = false, refresh_interval = 60000 })
 api.active.snapshot_async = function(done)
@@ -177,7 +176,6 @@ check(function()
     assert(require("sess").setup({
         store_path = root .. "/store",
         smart_auto_load = "none",
-        integrations = { git = { enabled = true } },
     }))
     local item = assert(require("sess.session").get("repo"))
     require("sess.state").add_active_session(item)
@@ -199,7 +197,11 @@ wait_probe(5, subdir)
 fixture.startup([[
 check(function()
     local root = vim.env.SESS_TEST_ROOT
-    assert(require("sess").setup({ store_path = root .. "/store", smart_auto_load = "none" }))
+    assert(require("sess").setup({
+        store_path = root .. "/store",
+        smart_auto_load = "none",
+        integrations = { git = { enabled = false } },
+    }))
     local probed = false
     require("sess.git").read = function()
         probed = true
@@ -210,7 +212,7 @@ check(function()
     vim.wait(20, function()
         return probed
     end)
-    assert(not probed, "the default configuration probed Git")
+    assert(not probed, "the disabled integration probed Git")
 end)
 ]])
 

@@ -13,7 +13,7 @@ local defaults = {
     exclude_filetypes = { "gitcommit" },
     store_path = vim.fn.stdpath("data") .. "/sess.nvim",
     hooks = {},
-    integrations = { git = { enabled = false }, tmux = {} },
+    integrations = { git = { enabled = true }, tmux = {} },
     marks = {
         enabled = true,
         keymaps = {

@@ -60,7 +60,7 @@ require("sess").setup({
     smart_auto_load = "current", -- current | all | none
     auto_save = true,
     integrations = {
-        git = { enabled = false }, -- opt in for trusted repositories
+        git = { enabled = true },
         tmux = { server = nil }, -- or a socket name such as "sess"
     },
     exclude_filetypes = { "gitcommit" },
@@ -148,11 +148,11 @@ files. A file with both staged and unstaged changes contributes to both counts.
 Unmerged files count as unstaged. Changes inside submodule worktrees are
 excluded. Only nonzero file counts appear.
 
-Set `integrations.git.enabled = true` to show Git summaries for repositories
-you trust. Git status can run filters configured by a repository. Sess checks
-Git asynchronously from the session's working directory after creating or
-switching to a session. The last saved summary remains visible after you switch
-away and after a failed check.
+Git summaries are enabled by default. Sess checks Git asynchronously from the
+session's working directory after creating or switching to a session. The last
+saved summary remains visible after you switch away and after a failed check.
+Git status can run repository-configured filters. Set
+`integrations.git.enabled = false` to disable these checks and summaries.
 Session actions work from either line.
 A recognized input prompt shows as idle on startup, including when it contains
 a suggestion or draft. When a working agent returns to a recognized prompt,
