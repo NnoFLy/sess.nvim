@@ -176,17 +176,16 @@ at startup. With `false` (the default), it restores saved visibility and keeps
 focus in the editing window. If the startup buffer's filetype is in
 `exclude_filetypes` (`gitcommit` by default), the sidebar stays closed and the
 saved preference is preserved. `:Sess sidebar` can still open it on demand.
-The attached session uses `●` and the previous session uses `◆`, as in the
-Telescope active picker. `sidebar.cursor_follow` defaults to `"tab"` when omitted
-or set to `nil`. It selects the current tab on first open and on tab or session
+`●` marks the attached session; `◆` marks the previous session.
+`sidebar.cursor_follow` defaults to `"tab"` when omitted or set to `nil`.
+This selects the current tab on first open and on tab or session
 switches, using the attached session header when the tab row is hidden. Set it to
 `"session"` to select the header on first open and on session switches, or `"none"`
 to keep the sidebar selection when possible. Automatic selection stays within
 the sidebar's visible lines. Refresh preserves the cursor and manual expansion
 choices. Sidebar sessions start expanded by default,
 including newly listed sessions. With `active_expand = "current"`, expansion
-follows the current session unless you have toggled it manually. The active
-picker starts collapsed.
+follows the current session unless you have toggled it manually.
 Expanded sessions show their tabs in order by default. The sidebar highlights
 the current tab and shows the layout captured when you left each other active
 session. If a tab's editing window shows an agent, its tab row displays the
@@ -336,7 +335,6 @@ for your own autocommands.
 | `:Sess mark @mark [target]` | Assign a persistent mark to a session. |
 | `:Sess unmark @mark` | Remove a mark. |
 | `:Sess list` | Open the Telescope session picker. |
-| `:Sess active` | Show active sessions and their agents in Telescope. |
 | `:Sess sidebar` | Toggle the optional native active-session sidebar. |
 
 Unloading or deleting the current session returns to the previous session and
@@ -496,12 +494,13 @@ Retrying looks up the remaining terminals. See [`:help sess-api`](doc/sessionize
 for the request fields and ordering.
 
 Agent state is runtime-only and is never stored in session snapshots. Detected
-and registered agents are shown by `:Sess active`. Discovery checks ordinary
+and registered agents appear in `:Sess sidebar`. Discovery checks ordinary
 terminal jobs, live persistent terminal panes, and the active pane of manually
 attached tmux clients when their server and client can be resolved.
 Status detection reads the terminal display or captures the live tmux pane,
-including its alternate screen. Codex recognizes ready Plan Mode composers
-and uses title hints when the screen is inconclusive.
+including its alternate screen. Codex detection recognizes activity above the
+composer even when status details wrap. It also recognizes ready Plan Mode
+composers and falls back to title hints when the screen is inconclusive.
 On Linux, supported versions of Codex, Claude Code, and Pi can also provide
 native OSC 7501 status in Neovim terminals or through a tmux server with
 native program status support. Fresh integration reports and visible approval
@@ -566,8 +565,8 @@ require("telescope").load_extension("sess")
 ```
 
 The picker can load, create, pin, mark, rename, unload, delete, and restore
-sessions. It supports search, sorting, session previews, and a separate active
-session view. Configure it with `:help sess-telescope`.
+sessions. It supports search, sorting, and session previews. See
+`:help sess-telescope` for configuration.
 
 ## Development
 

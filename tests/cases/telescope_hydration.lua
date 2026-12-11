@@ -14,15 +14,21 @@ package.loaded["telescope.actions.state"] = {
 }
 package.loaded["telescope.config"] = {
     values = {
-        generic_sorter = function() return {} end,
+        generic_sorter = function()
+            return {}
+        end,
         selection_caret = "> ",
     },
 }
 package.loaded["telescope.finders"] = {
-    new_table = function(value) return value end,
+    new_table = function(value)
+        return value
+    end,
 }
 package.loaded["telescope.previewers"] = {
-    new_buffer_previewer = function() return {} end,
+    new_buffer_previewer = function()
+        return {}
+    end,
 }
 
 local picker_instances = {}
@@ -150,29 +156,29 @@ assert(picker.refresh_count == refreshes + 1)
 stale_callback({ results = { { id = "stale" } } }, nil, {})
 assert(picker.refresh_count == refreshes + 1, "mutation hydration overwrote refreshed rows")
 
--- Regular hydration uses the same transaction as manual refresh. A partial
--- renderer mutation must retain the committed finder, manager, prompt, title,
--- expansion, and rendered rows.
+-- A partial renderer mutation must retain the committed finder, manager,
+-- prompt, title, path mode, selection, and rendered rows.
 local stable_finder = picker.finder
 local stable_row = { value = { id = "stable" } }
 picker.prompt = "stable prompt"
 picker.prompt_title = "stable title"
-picker._sess_active_snapshot = { token = "stable" }
-picker._sess_expanded = { stable = true }
+picker._sess_path_mode = false
 picker.manager = { entries = { stable_row } }
 local stable_manager = picker.manager
-local stable_snapshot = picker._sess_active_snapshot
-local stable_expanded = picker._sess_expanded
-local stable_pending = { finder = stable_finder, key = { id = "pending" }, opts = { parent = true } }
+local stable_pending = { finder = stable_finder, key = { id = "pending" } }
 picker._sess_pending_selection_restore = stable_pending
 picker._selection_entry = stable_row
 picker._selection_row = 0
-picker.layout = { prompt = { border = {
-    title = "stable border title",
-    change_title = function(self, title)
-        self.title = title
-    end,
-} } }
+picker.layout = {
+    prompt = {
+        border = {
+            title = "stable border title",
+            change_title = function(self, title)
+                self.title = title
+            end,
+        },
+    },
+}
 picker.get_prompt = function(self)
     return self.prompt
 end
@@ -190,8 +196,7 @@ picker.refresh = function(self, finder)
     self.prompt = "candidate prompt"
     self.prompt_title = "candidate title"
     self.layout.prompt.border:change_title("candidate border title")
-    self._sess_active_snapshot = { token = "candidate" }
-    self._sess_expanded.stable = false
+    self._sess_path_mode = true
     self._sess_pending_selection_restore = nil
     self._selection_entry = { value = { id = "candidate" } }
     self._selection_row = 1
@@ -207,14 +212,14 @@ local function assert_stable_rows()
     assert(picker.prompt == "stable prompt")
     assert(picker.prompt_title == "stable title")
     assert(picker.layout.prompt.border.title == "stable border title")
-    assert(picker._sess_active_snapshot == stable_snapshot)
-    assert(picker._sess_expanded == stable_expanded)
-    assert(picker._sess_expanded.stable)
+    assert(picker._sess_path_mode == false)
     assert(picker._sess_pending_selection_restore == stable_pending)
     assert(picker._selection_entry == stable_row)
     assert(picker._selection_row == 0)
     assert(not picker._sess_refreshing)
-    assert(vim.api.nvim_buf_get_lines(picker.results_bufnr, 0, -1, false)[1] == "stable rendered row")
+    assert(
+        vim.api.nvim_buf_get_lines(picker.results_bufnr, 0, -1, false)[1] == "stable rendered row"
+    )
 end
 assert_stable_rows()
 

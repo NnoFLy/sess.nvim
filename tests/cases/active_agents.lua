@@ -16,40 +16,11 @@ vim.fn.job_info = function()
     return { status = "run", cmd = { "codex" } }
 end
 
-package.loaded["telescope.finders"] = {
-    new_table = function(value)
-        return value
-    end,
-}
-
-local finders = require("telescope._extensions.sess.finders")
-local finder = finders.generate_active_finder({
-    [session.id] = true,
-})
-assert(#finder.results == 2, vim.inspect(finder.results))
-assert(finder.results[2].kind == "agent")
-assert(finder.results[2].agent.name == "codex")
-assert(finder.results[2].agent.target.bufnr == terminal)
-
-local async_done = false
-local cancel_async = finders.generate_active_finder_async(
-    {
-        [session.id] = true,
-    },
-    "all",
-    function(async_finder, async_rows)
-        assert(#async_finder.results == #async_rows)
-        async_done = true
-    end
-)
-assert(cancel_async)
-assert(
-    vim.wait(1000, function()
-        return async_done
-    end, 10),
-    "async active finder did not finish"
-)
-cancel_async()
+local snapshot = api.active.snapshot()
+local agents = snapshot.agents_by_id[session.id]
+assert(#agents == 1, vim.inspect(agents))
+assert(agents[1].name == "codex")
+assert(agents[1].target.bufnr == terminal)
 
 -- Active refreshes must not rescan the entire persistent catalog for each
 -- already-known active session.
@@ -109,11 +80,14 @@ api.active.snapshot({ marks = false })
 vim.fn.job_info = function()
     return { status = "dead", cmd = { name } }
 end
-assert(vim.wait(1500, function()
-    local snapshot = api.active.snapshot({ marks = false })
-    local rows = snapshot.agents_by_id[session.id] or {}
-    return rows[1] and rows[1].status == "unknown"
-end, 10), "active snapshot did not observe the exited terminal job")
+assert(
+    vim.wait(1500, function()
+        local snapshot = api.active.snapshot({ marks = false })
+        local rows = snapshot.agents_by_id[session.id] or {}
+        return rows[1] and rows[1].status == "unknown"
+    end, 10),
+    "active snapshot did not observe the exited terminal job"
+)
 vim.fn.job_info = function()
     return { status = "run", cmd = { name } }
 end
@@ -134,7 +108,9 @@ end, {
     marks = false,
     previous_snapshot = previous_snapshot,
 })
-assert(vim.wait(1000, function() return failed_snapshot ~= nil end, 10))
+assert(vim.wait(1000, function()
+    return failed_snapshot ~= nil
+end, 10))
 assert(failed_snapshot.stale_by_id[session.id])
 assert(failed_snapshot.agents_loaded_by_id[session.id])
 assert(failed_snapshot.diagnostics[1]:find("detector unavailable", 1, true))
@@ -146,22 +122,28 @@ api.agent.snapshot_active = original_snapshot_active
 -- diagnostic; only an explicitly failed status probe is stale.
 local original_snapshot_active_unknown = api.agent.snapshot_active
 api.agent.snapshot_active = function()
-    return true, nil, {
+    return true,
+        nil,
         {
-            id = "pi",
-            name = "pi",
-            status = "unknown",
-            probe_failed = false,
-            target = { bufnr = terminal },
-            diagnostics = { "unrecognized current screen" },
+            {
+                id = "pi",
+                name = "pi",
+                status = "unknown",
+                probe_failed = false,
+                target = { bufnr = terminal },
+                diagnostics = { "unrecognized current screen" },
+            },
         },
-    }, nil, { "unrecognized current screen" }
+        nil,
+        { "unrecognized current screen" }
 end
 local unknown_snapshot
 api.active.snapshot_async(function(snapshot)
     unknown_snapshot = snapshot
 end, { marks = false, previous_snapshot = previous_snapshot })
-assert(vim.wait(1000, function() return unknown_snapshot ~= nil end, 10))
+assert(vim.wait(1000, function()
+    return unknown_snapshot ~= nil
+end, 10))
 assert(not unknown_snapshot.stale_by_id[session.id])
 assert(unknown_snapshot.agents_by_id[session.id][1].status == "unknown")
 api.agent.snapshot_active = original_snapshot_active_unknown
@@ -192,11 +174,16 @@ end, {
     marks = false,
     previous_snapshot = nonterminal_previous,
 })
-assert(vim.wait(1000, function() return nonterminal_snapshot ~= nil end, 10))
+assert(vim.wait(1000, function()
+    return nonterminal_snapshot ~= nil
+end, 10))
 assert(not nonterminal_snapshot.stale_by_id[session.id])
 local nonterminal_row
 for _, row in ipairs(nonterminal_snapshot.agents_by_id[session.id]) do
-    if row.id == "zz-editor" then nonterminal_row = row break end
+    if row.id == "zz-editor" then
+        nonterminal_row = row
+        break
+    end
 end
 assert(nonterminal_row and nonterminal_row.status == "unknown", vim.inspect(nonterminal_snapshot))
 assert(
@@ -230,7 +217,9 @@ local refreshed_snapshot
 api.active.snapshot_async(function(snapshot)
     refreshed_snapshot = snapshot
 end, { marks = false })
-assert(vim.wait(1000, function() return refreshed_snapshot ~= nil end, 10))
+assert(vim.wait(1000, function()
+    return refreshed_snapshot ~= nil
+end, 10))
 assert(#refreshed_snapshot.sessions == 0)
 api.agent.snapshot_active = original_snapshot_active_for_stale
 

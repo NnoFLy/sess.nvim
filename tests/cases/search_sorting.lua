@@ -35,7 +35,7 @@ assert(config.values.search.show_sort == true)
 local search = require("telescope._extensions.sess.search")
 
 -- Telescope's sorter lifecycle methods live on its metatable; the wrapper
--- used by picker_options must preserve them for active pickers as well.
+-- used by picker_options must preserve them.
 local sorter_methods = { __index = { _init = function() end, _destroy = function() end } }
 local wrapped = search.new_sorter(setmetatable({}, sorter_methods), {})
 assert(getmetatable(wrapped) == sorter_methods)
@@ -130,12 +130,14 @@ local telescope_style_sorter = search.new_sorter({
         return line:find(prompt, 1, true) and 1 or -1
     end,
 }, config.values.search)
-assert(telescope_style_sorter.scoring_function(
-    telescope_style_sorter,
-    "frontend",
-    exact.ordinal,
-    exact
-) >= 0)
+assert(
+    telescope_style_sorter.scoring_function(
+        telescope_style_sorter,
+        "frontend",
+        exact.ordinal,
+        exact
+    ) >= 0
+)
 assert(telescope_style_calls == 1)
 
 -- Fuzzy-only queries must reach the base sorter with the complete ordinal.
@@ -225,7 +227,9 @@ assert(scoped_fuzzy_sorter.scoring_function("frnt", name_only_entry) >= 0)
 assert(scoped_fuzzy_calls == 1)
 local field_scoped_sorter = search.new_sorter(nil, { fields = { "name", "cwd" } })
 assert(field_scoped_sorter.scoring_function("frntpth", entry("frontend", "/tmp/path", "")) < 0)
-assert(field_scoped_sorter.scoring_function("界空", entry("界面 空间", "/tmp/other", "")) >= 0)
+assert(
+    field_scoped_sorter.scoring_function("界空", entry("界面 空间", "/tmp/other", "")) >= 0
+)
 
 assert(search.parse_filter("status:working", { filters = false }) == nil)
 local no_filter_sorter = search.new_sorter(nil, { filters = false })
@@ -246,9 +250,18 @@ local function assert_order(results, ...)
 end
 
 local ordering = {
-    { metadata = { name = "beta", pinned = true, last_used_at = 10 }, search_fields = { _activity = 5 } },
-    { metadata = { name = "alpha", pinned = false, last_used_at = 30 }, search_fields = { _activity = 4 } },
-    { metadata = { name = "charlie", pinned = false, last_used_at = 20 }, search_fields = { _activity = 2 } },
+    {
+        metadata = { name = "beta", pinned = true, last_used_at = 10 },
+        search_fields = { _activity = 5 },
+    },
+    {
+        metadata = { name = "alpha", pinned = false, last_used_at = 30 },
+        search_fields = { _activity = 4 },
+    },
+    {
+        metadata = { name = "charlie", pinned = false, last_used_at = 20 },
+        search_fields = { _activity = 2 },
+    },
 }
 assert_order(search.sort_results(ordering, "default"), "beta", "alpha", "charlie")
 assert_order(search.sort_results(ordering, "recent"), "alpha", "charlie", "beta")
@@ -257,58 +270,6 @@ assert_order(search.sort_results(ordering, "activity"), "charlie", "alpha", "bet
 assert_order(search.sort_results(ordering, "name"), "alpha", "beta", "charlie")
 
 local finders = require("telescope._extensions.sess.finders")
-local rows = finders.build_active_entries(
-    { session },
-    {
-        one = {
-            { id = "pi", name = "pi", status = "working", info = "reviewing" },
-            { id = "codex", name = "codex", status = "idle" },
-        },
-    },
-    { one = true },
-    nil,
-    {},
-    { one = "@a" },
-    nil
-)
-assert(rows[1].kind == "session")
-assert(rows[1].ordinal:find("pi", 1, true))
-assert(rows[1].ordinal:find("working", 1, true))
-local active_parent_sorter = search.new_sorter({
-    scoring_function = function(prompt, scored_entry)
-        return scored_entry.ordinal:find("pi", 1, true) and 1 or -1
-    end,
-}, config.values.search)
-assert(active_parent_sorter.scoring_function("agent:pi", {
-    ordinal = rows[1].ordinal,
-    search_fields = rows[1].search_fields,
-}) >= 0)
-
--- Active tree rows use the parent session's score, so Telescope cannot move
--- an agent away from its associated session header.
-local hierarchy_sorter = search.new_active_sorter({
-    scoring_function = function(_, _, ordinal)
-        return #ordinal
-    end,
-}, config.values.search)
-local function active_entry(row)
-    return {
-        ordinal = row.ordinal,
-        search_fields = row.search_fields,
-        active_group_fields = row.active_group_fields,
-        active_group_ordinal = row.active_group_ordinal,
-    }
-end
-
-local parent_entry = active_entry(rows[1])
-local agent_entry = active_entry(rows[2])
-assert(
-    hierarchy_sorter.scoring_function("pi", parent_entry)
-        == hierarchy_sorter.scoring_function("pi", agent_entry)
-)
-local unmatched_agent_entry = active_entry(rows[3])
-assert(hierarchy_sorter.scoring_function("reviewing", unmatched_agent_entry) < 0)
-
 local api = require("sess.api")
 local original_get_items = api.items.get_items
 local original_snapshot = api.active.snapshot
@@ -363,15 +324,13 @@ assert(regular_entry.ordinal:find("working", 1, true))
 assert(sorter.scoring_function("agent:pi", regular_entry) >= 0)
 assert(sorter.scoring_function("status:working", regular_entry) >= 0)
 assert(sorter.scoring_function("reviewing", regular_entry) >= 0)
-assert(sorter.scoring_function("reviewing", {
-    ordinal = rows[1].ordinal,
-    search_fields = rows[1].search_fields,
-}) >= 0)
 
 api.items.get_items = function()
     return {
         { name = "new-project", path = "/tmp/new-project", pinned = false },
-    }, nil, {}
+    },
+        nil,
+        {}
 end
 local directory_finder = finders.generate_new_finder()
 local directory_entry = directory_finder.entry_maker(directory_finder.results[1])

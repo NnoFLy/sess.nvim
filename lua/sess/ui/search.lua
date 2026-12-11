@@ -125,7 +125,10 @@ function M.validate(options)
         local seen = {}
         for index, field in ipairs(options.fields) do
             if type(field) ~= "string" or not allowed_fields[field] then
-                return false, "search.fields[" .. index .. '] must be one of name, cwd, mark, pinned, last, current, active, agent, status, or info'
+                return false,
+                    "search.fields["
+                        .. index
+                        .. "] must be one of name, cwd, mark, pinned, last, current, active, agent, status, or info"
             end
             if seen[field] then
                 return false, "search.fields must not contain duplicates"
@@ -195,7 +198,18 @@ end
 local function configured_fields(options)
     local fields = options and options.fields
     if type(fields) ~= "table" or #fields == 0 then
-        return { "name", "cwd", "mark", "pinned", "last", "current", "active", "agent", "status", "info" }
+        return {
+            "name",
+            "cwd",
+            "mark",
+            "pinned",
+            "last",
+            "current",
+            "active",
+            "agent",
+            "status",
+            "info",
+        }
     end
     return fields
 end
@@ -393,7 +407,8 @@ function M.new_sorter(base, options)
         local query = filter and filter.query or prompt
         local plain_match = plain_matches(fields, query, options)
         if filter then
-            if not allowed_fields[filter.field]
+            if
+                not allowed_fields[filter.field]
                 or not field_matches(fields, filter.field, filter.query)
             then
                 return -1
@@ -409,67 +424,6 @@ function M.new_sorter(base, options)
             return -1
         end
         return score + rank_penalty(fields, query)
-    end
-    return sorter
-end
-
--- Active results are a tree: a session header and matching agent rows must
--- receive one score, otherwise Telescope's global sorter can split a group.
--- The row fields still perform filtering, while the group fields provide the
--- stable score used for every visible row in that group.
-function M.new_active_sorter(base, options)
-    local wrapped = base
-    if not wrapped or not wrapped._sess_search_sorter then
-        wrapped = M.new_sorter(base, options)
-    end
-
-    local sorter = {}
-    for key, value in pairs(wrapped) do
-        sorter[key] = value
-    end
-    local metatable = getmetatable(wrapped)
-    if metatable then
-        setmetatable(sorter, metatable)
-    end
-
-    local scoring = wrapped.scoring_function
-    local group_scores = {}
-    local group_prompt
-    sorter._sess_search_sorter = true
-    sorter._sess_active_sorter = true
-    sorter.scoring_function = function(first, second, third, fourth)
-        local has_sorter_argument = type(first) == "table"
-        local entry = has_sorter_argument and fourth or second
-        local group_fields = entry and entry.active_group_fields
-        local group_ordinal = entry and entry.active_group_ordinal
-        if not group_fields or not group_ordinal then
-            return scoring(first, second, third, fourth)
-        end
-
-        local row_score = scoring(first, second, third, fourth)
-        if row_score < 0 then
-            return row_score
-        end
-
-        local prompt = has_sorter_argument and second or first
-        if prompt ~= group_prompt then
-            group_prompt = prompt
-            group_scores = {}
-        end
-        local group_score = group_scores[group_ordinal]
-        if group_score == nil then
-            local group_entry = {
-                ordinal = group_ordinal,
-                search_fields = group_fields,
-            }
-            if has_sorter_argument then
-                group_score = scoring(first, second, group_ordinal, group_entry)
-            else
-                group_score = scoring(first, group_entry)
-            end
-            group_scores[group_ordinal] = group_score
-        end
-        return group_score >= 0 and group_score or row_score
     end
     return sorter
 end

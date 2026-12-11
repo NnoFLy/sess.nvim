@@ -24,80 +24,6 @@ local function clear_transient_action_status(picker)
     end
 end
 
-local function picker_status_text(_, kind, mappings, help_options)
-    return help.footer(kind, vim.fn.mode(1), mappings, help_options)
-end
-
-local function apply_mappings(map, mappings)
-    for mode, mode_mappings in pairs(mappings or {}) do
-        for key, action in pairs(mode_mappings) do
-            if action ~= false then
-                map(mode, key, action)
-            end
-        end
-    end
-end
-
-local function add_active_action_mappings(mappings)
-    mappings = vim.deepcopy(mappings or {})
-    for _, mode in ipairs({ "i", "n" }) do
-        mappings[mode] = mappings[mode] or {}
-        -- Active navigation reserves these three keys; other inherited mappings
-        -- remain available to regular session actions.
-        mappings[mode]["<Tab>"] = actions.toggle_active
-        mappings[mode]["<CR>"] = actions.active_enter
-        mappings[mode]["<S-Tab>"] = actions.toggle_all_active
-        -- Add other active-only actions only when their keys are unclaimed.
-        if mappings[mode]["<C-o>"] == nil then
-            mappings[mode]["<C-o>"] = actions.focus_agent
-        end
-    end
-    return mappings
-end
-
-local function add_active_navigation_mappings(mappings, options)
-    local active = vim.tbl_deep_extend("force", config.values.active or {}, options.active or {})
-    if type(config.validate_active) == "function" then
-        local valid_active, active_err = config.validate_active(active)
-        if not valid_active then
-            error("sess.nvim: " .. active_err)
-        end
-    end
-
-    mappings = vim.deepcopy(mappings or {})
-    if active.header_navigation ~= false then
-        local keys = {
-            next = active.next_header_key,
-            previous = active.previous_header_key,
-        }
-        local actions_by_direction = {
-            next = actions.next_active_header,
-            previous = actions.previous_active_header,
-        }
-        for _, mode in ipairs({ "i", "n" }) do
-            mappings[mode] = mappings[mode] or {}
-            for direction, key in pairs(keys) do
-                local action = actions_by_direction[direction]
-                if key ~= nil and key ~= false and key ~= "" and mappings[mode][key] == nil then
-                    mappings[mode][key] = action
-                end
-            end
-        end
-    end
-
-    -- Add refresh only when its key is unclaimed, so inherited mappings win.
-    local refresh_key = active.refresh_key
-    if refresh_key ~= false and type(refresh_key) == "string" and refresh_key ~= "" then
-        for _, mode in ipairs({ "i", "n" }) do
-            mappings[mode] = mappings[mode] or {}
-            if mappings[mode][refresh_key] == nil then
-                mappings[mode][refresh_key] = actions.refresh_active
-            end
-        end
-    end
-    return mappings
-end
-
 local function add_cycle_sort_mapping(mappings, search_options)
     local cycle_sort = search_options and search_options.cycle_sort
     local cycle_keys = {}
@@ -137,8 +63,7 @@ local function update_preview_layout(picker, previewer, preview_config, explicit
     end
     local result_width = layout.available_width(picker)
     local preview_active = layout.has_preview_window(picker)
-    local available_width = preview_active
-            and result_width
+    local available_width = preview_active and result_width
         or layout.preview_result_width(preview_config, nil, result_width)
     local next_previewer = layout.preview_fits(preview_config, nil, available_width, picker)
             and previewer
@@ -185,11 +110,8 @@ local function picker_options(options)
     local configured_sorter = config.values.sorter
     local opts = vim.deepcopy(config.values)
     local preview_config = opts.preview or {}
-    local search_options = vim.tbl_deep_extend(
-        "force",
-        config.values.search or {},
-        options.search or {}
-    )
+    local search_options =
+        vim.tbl_deep_extend("force", config.values.search or {}, options.search or {})
     opts.preview = nil
     opts.action_help = nil
     opts.sorter = search.new_sorter(configured_sorter, search_options)
@@ -201,8 +123,8 @@ local function picker_options(options)
         opts._sess_previewer = previewer
         if
             previewer
-                and layout.preview_fits(preview_config, nil, nil, preview_context(options))
-            then
+            and layout.preview_fits(preview_config, nil, nil, preview_context(options))
+        then
             opts.previewer = previewer
             opts.layout_config = vim.tbl_deep_extend(
                 "force",
@@ -224,20 +146,19 @@ local function make_picker(opts, restore_picker)
 
     local picker_opts = picker_options(opts)
     local kind = restore_picker and "restore" or "regular"
-    local mappings = restore_picker and {
-        i = { ["<CR>"] = actions.restore_session },
-        n = { ["<CR>"] = actions.restore_session },
-    } or opts.mappings or config.values.mappings
-    local display_config = vim.tbl_deep_extend(
-        "force",
-        config.values.display or {},
-        opts.display or {}
-    )
-    local search_options = vim.tbl_deep_extend(
-        "force",
-        config.values.search or {},
-        opts.search or {}
-    )
+    local mappings
+    if restore_picker then
+        mappings = {
+            i = { ["<CR>"] = actions.restore_session },
+            n = { ["<CR>"] = actions.restore_session },
+        }
+    else
+        mappings = opts.mappings or config.values.mappings
+    end
+    local display_config =
+        vim.tbl_deep_extend("force", config.values.display or {}, opts.display or {})
+    local search_options =
+        vim.tbl_deep_extend("force", config.values.search or {}, opts.search or {})
     local density_key = display_config.toggle_key
     if not restore_picker and density_key ~= false and density_key ~= nil then
         mappings = vim.deepcopy(mappings)
@@ -397,10 +318,11 @@ local function make_picker(opts, restore_picker)
         end
         for _, win in ipairs({ picker.prompt_win, picker.results_win }) do
             if type(win) == "number" then
-                hydration_close_autocmds[#hydration_close_autocmds + 1] = vim.api.nvim_create_autocmd(
-                    "WinClosed",
-                    { pattern = tostring(win), callback = on_close }
-                )
+                hydration_close_autocmds[#hydration_close_autocmds + 1] =
+                    vim.api.nvim_create_autocmd(
+                        "WinClosed",
+                        { pattern = tostring(win), callback = on_close }
+                    )
             end
         end
     end
@@ -408,7 +330,9 @@ local function make_picker(opts, restore_picker)
     picker_opts._sess_previewer = nil
     local current_session = state.current()
     if current_session then
-        picker_opts.prompt_title = picker_opts.prompt_title .. " | " .. current_session.metadata.name
+        picker_opts.prompt_title = picker_opts.prompt_title
+            .. " | "
+            .. current_session.metadata.name
     end
 
     picker_opts.finder = restore_picker
@@ -423,17 +347,12 @@ local function make_picker(opts, restore_picker)
             available_width = layout.initial_width(config.values.preview, preview_context(opts)),
             result_width = layout.initial_width(config.values.preview, preview_context(opts)),
         }, nil, nil, search_options)
-    if not restore_picker then
-        if opts.get_status_text == nil then
-            picker_opts.get_status_text = function()
-                local selected
-                local ok, action_state_value = pcall(action_state.get_selected_entry)
-                if ok and action_state_value then
-                    selected = action_state_value.value
-                end
-                return picker_status_text(picker, kind, mappings, help_options, selected)
-            end
+    if opts.get_status_text == nil then
+        picker_opts.get_status_text = function()
+            return help.footer(kind, vim.fn.mode(1), mappings, help_options)
         end
+    end
+    if not restore_picker then
         picker_opts.on_input_filter_cb = function(prompt)
             clear_transient_action_status(picker)
             if path.is_path(prompt) then
@@ -469,15 +388,6 @@ local function make_picker(opts, restore_picker)
 
             return {}
         end
-    elseif opts.get_status_text == nil then
-        picker_opts.get_status_text = function()
-            local selected
-            local ok, action_state_value = pcall(action_state.get_selected_entry)
-            if ok and action_state_value then
-                selected = action_state_value.value
-            end
-            return picker_status_text(picker, kind, mappings, help_options, selected)
-        end
     end
 
     picker_opts.attach_mappings = function(prompt_bufnr, map)
@@ -485,11 +395,7 @@ local function make_picker(opts, restore_picker)
             for key, action in pairs(mode_mappings) do
                 if action ~= false then
                     local mapped_action = action
-                    if
-                        not restore_picker
-                        and key == "<Tab>"
-                        and type(action) == "function"
-                    then
+                    if not restore_picker and key == "<Tab>" and type(action) == "function" then
                         local default_action = action
                         mapped_action = function(current_prompt_bufnr)
                             if path.is_path(action_state.get_current_line()) then
@@ -508,12 +414,7 @@ local function make_picker(opts, restore_picker)
             for _, mode in ipairs({ "i", "n" }) do
                 if not (mappings[mode] and mappings[mode][key] ~= nil) then
                     map(mode, key, function(current_prompt_bufnr)
-                        actions.show_action_help(
-                            current_prompt_bufnr,
-                            kind,
-                            mappings,
-                            help_options
-                        )
+                        actions.show_action_help(current_prompt_bufnr, kind, mappings, help_options)
                     end)
                 end
             end
@@ -557,7 +458,9 @@ local function make_picker(opts, restore_picker)
     local display_opts = display_options()
     if type(picker.refresh) == "function" then
         if restore_picker then
-            refresh_preserving_selection(finders.generate_deleted_finder(display_opts, search_options))
+            refresh_preserving_selection(
+                finders.generate_deleted_finder(display_opts, search_options)
+            )
         elseif path_mode then
             local prompt = action_state.get_current_line() or ""
             refresh_preserving_selection(directory_finder(prompt, display_opts))
@@ -582,7 +485,9 @@ local function make_picker(opts, restore_picker)
         update_preview_layout(picker, configured_previewer, preview_config, opts.previewer ~= nil)
         local display_opts = display_options(width, result_width)
         if restore_picker then
-            refresh_preserving_selection(finders.generate_deleted_finder(display_opts, search_options))
+            refresh_preserving_selection(
+                finders.generate_deleted_finder(display_opts, search_options)
+            )
         elseif path_mode then
             local prompt = action_state.get_current_line() or ""
             refresh_preserving_selection(directory_finder(prompt, display_opts))
@@ -612,209 +517,6 @@ end
 
 function M.restore(opts)
     return make_picker(opts, true)
-end
-
-function M.active(opts)
-    opts = opts or {}
-    local picker_opts = picker_options(opts)
-    local search_options = vim.tbl_deep_extend(
-        "force",
-        config.values.search or {},
-        opts.search or {}
-    )
-    local active_expand = config.values.active_expand
-    -- Keep expansion state and the initial finder on one snapshot for consistency.
-    local initial_snapshot = require("sess.api").active.initial_snapshot()
-    local expanded = {}
-    for _, session in ipairs(initial_snapshot.sessions) do
-        local should_expand = active_expand == "all"
-        if active_expand == "current" then
-            should_expand = initial_snapshot.current_id == session.id
-        end
-        expanded[session.id] = should_expand
-    end
-    -- Show session headers before hydrating agents and marks so large active
-    -- session sets stay responsive.
-    local finder, rows = finders.generate_active_finder_from_snapshot(
-        initial_snapshot,
-        expanded,
-        active_expand,
-        { available_width = layout.initial_width(config.values.preview, preview_context(opts)) },
-        search_options
-    )
-    picker_opts.prompt_title = finders.active_dashboard_title(initial_snapshot)
-    picker_opts.finder = finder
-    picker_opts.selection_strategy = "row"
-    local active_mappings = add_active_action_mappings(opts.mappings or config.values.mappings)
-    active_mappings = add_active_navigation_mappings(active_mappings, opts)
-    active_mappings = add_cycle_sort_mapping(active_mappings, search_options)
-    local active_action_help = opts.action_help
-    if active_action_help == nil then
-        active_action_help = config.values.action_help
-    end
-    local active_help_options = { action_help = active_action_help }
-    local picker
-    if opts.get_status_text == nil then
-        picker_opts.get_status_text = function()
-            local selected
-            local ok, action_state_value = pcall(action_state.get_selected_entry)
-            if ok and action_state_value then
-                selected = action_state_value.value
-            end
-            return picker_status_text(
-                picker,
-                "active",
-                active_mappings,
-                active_help_options,
-                selected
-            )
-        end
-    end
-    picker_opts.mappings = nil
-    picker_opts.attach_mappings = function(_, map)
-        apply_mappings(map, active_mappings)
-        local key = help.help_key(active_help_options)
-        if key then
-            for _, mode in ipairs({ "i", "n" }) do
-                if not (active_mappings[mode] and active_mappings[mode][key] ~= nil) then
-                    map(mode, key, function(prompt_bufnr)
-                        actions.show_action_help(
-                            prompt_bufnr,
-                            "active",
-                            active_mappings,
-                            active_help_options
-                        )
-                    end)
-                end
-            end
-        end
-        return true
-    end
-    picker_opts = vim.tbl_deep_extend("force", picker_opts, opts)
-    picker_opts.sorter = search.new_active_sorter(picker_opts.sorter, search_options)
-    picker_opts.mappings = nil
-    picker_opts.action_help = nil
-    local generated_previewer = picker_opts._sess_previewer
-    picker_opts._sess_previewer = nil
-    -- Preserve an explicitly supplied previewer (including false) rather than
-    -- replacing it with the generated Sess previewer during layout updates.
-    local configured_previewer
-    if opts.previewer ~= nil then
-        picker_opts.previewer = opts.previewer
-    end
-    configured_previewer = picker_opts.previewer
-    if configured_previewer == nil then
-        configured_previewer = generated_previewer
-    end
-    picker = pickers.new(picker_opts)
-    selection.attach(picker)
-    picker._sess_help_kind = "active"
-    picker._sess_help_mappings = active_mappings
-    picker._sess_help_options = active_help_options
-    picker._sess_expanded = expanded
-    picker._sess_active_expand = active_expand
-    picker._sess_active_snapshot = initial_snapshot
-    picker._sess_active_loading = true
-    picker._sess_search_options = search_options
-    picker._sess_sort_mode = search_options.sort or "default"
-    picker:find()
-
-    -- Active refresh owns polling cleanup, while this hook owns the action
-    -- cancellation contract. Keep the callback one-shot because Telescope can
-    -- report the same close through both buffer and window lifecycle events.
-    local close_autocmds = {}
-    local close_handled = false
-    local function on_close()
-        if close_handled then
-            return
-        end
-        close_handled = true
-        for _, autocmd in ipairs(close_autocmds) do
-            pcall(vim.api.nvim_del_autocmd, autocmd)
-        end
-        close_autocmds = {}
-        if type(picker._sess_layout_stop) == "function" then
-            pcall(picker._sess_layout_stop)
-            picker._sess_layout_stop = nil
-        end
-        actions.on_picker_close(picker)
-    end
-    if type(picker.prompt_bufnr) == "number" then
-        close_autocmds[#close_autocmds + 1] = vim.api.nvim_create_autocmd(
-            { "BufHidden", "BufWipeout" },
-            { buffer = picker.prompt_bufnr, callback = on_close }
-        )
-    end
-    for _, win in ipairs({ picker.prompt_win, picker.results_win }) do
-        if type(win) == "number" then
-            close_autocmds[#close_autocmds + 1] = vim.api.nvim_create_autocmd(
-                "WinClosed",
-                { pattern = tostring(win), callback = on_close }
-            )
-        end
-    end
-
-    local preview_config = config.values.preview or {}
-    update_preview_layout(picker, configured_previewer, preview_config, opts.previewer ~= nil)
-    local layout_finder, layout_rows = finders.generate_active_finder_from_snapshot(
-        initial_snapshot,
-        expanded,
-        active_expand,
-        {
-            available_width = layout.available_width(picker),
-            result_width = layout.result_width(picker),
-        },
-        search_options
-    )
-    if type(picker.refresh) == "function" then
-        picker:refresh(layout_finder, { reset_prompt = false })
-        rows = layout_rows
-    end
-    picker._sess_layout_stop = layout.on_resize(picker, function()
-        local preview_config = config.values.preview or {}
-        update_preview_layout(picker, configured_previewer, preview_config, opts.previewer ~= nil)
-    end)
-    picker._sess_active_commit_title = function(snapshot)
-        local title = finders.active_dashboard_title(snapshot)
-        picker.prompt_title = title
-        local prompt_border = picker.layout
-            and picker.layout.prompt
-            and picker.layout.prompt.border
-        if prompt_border and type(prompt_border.change_title) == "function" then
-            prompt_border:change_title(title)
-        end
-    end
-    require("sess.ui.active_refresh").start(picker, function(expanded_by_id, done, fail)
-        picker._sess_active_loading = true
-        return finders.generate_active_finder_async(
-            expanded_by_id,
-            picker._sess_active_expand,
-            function(finder, next_rows, snapshot, unchanged)
-                picker._sess_active_loading = false
-                if not unchanged then
-                    preview.invalidate(picker)
-                end
-                -- The transactional poller commits the title only after the
-                -- candidate refresh succeeds. Keep the fallback mutation for
-                -- lightweight test/integration adapters that do not use the
-                -- transactional active-refresh implementation.
-                done(finder, next_rows, snapshot, unchanged)
-                if not unchanged and not picker._sess_active_refresh_transactional then
-                    picker._sess_active_commit_title(snapshot)
-                end
-            end,
-            picker._sess_active_snapshot,
-            {
-                available_width = layout.available_width(picker),
-                result_width = layout.result_width(picker),
-            },
-            picker._sess_search_options,
-            function(err)
-                picker._sess_active_loading = false
-                fail(err)
-            end
-        )
-    end, rows, picker_opts.poll_interval)
 end
 
 return M

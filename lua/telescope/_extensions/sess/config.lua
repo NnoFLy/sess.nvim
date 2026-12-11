@@ -4,12 +4,6 @@ local search = require("telescope._extensions.sess.search")
 
 local config = {}
 
-local active_expand_modes = {
-    all = true,
-    current = true,
-    none = true,
-}
-
 local path_styles = {
     full = true,
     relative = true,
@@ -22,12 +16,6 @@ local display_modes = {
     auto = true,
 }
 
-local status_highlights = {
-    blocked = { group = "SessStatusBlocked", link = "DiagnosticWarn" },
-    unknown = { group = "SessStatusUnknown", link = "DiagnosticInfo" },
-    stale = { group = "SessStatusStale", link = "DiagnosticHint" },
-}
-
 local default_highlights = {
     current = "TelescopeResultsIdentifier",
     active = "TelescopeResultsIdentifier",
@@ -36,15 +24,6 @@ local default_highlights = {
     mark = "TelescopeResultsNumber",
     name = "TelescopeResultsNormal",
     cwd = "TelescopeResultsComment",
-    metadata = "TelescopeResultsComment",
-    agent = "TelescopeResultsIdentifier",
-    working = "TelescopeResultsIdentifier",
-    idle = "TelescopeResultsComment",
-    blocked = status_highlights.blocked.group,
-    done = "TelescopeResultsSpecialComment",
-    unknown = status_highlights.unknown.group,
-    focused = "TelescopeResultsIdentifier",
-    stale = status_highlights.stale.group,
 }
 
 config.values = {
@@ -56,7 +35,6 @@ config.values = {
         ascii_fallback = false,
         toggle_key = "<C-g>",
         show_metadata = true,
-        show_agent_summary = true,
         path_style = "short",
         highlights = default_highlights,
     },
@@ -95,16 +73,6 @@ config.values = {
         show_sort = true,
         cycle_sort = false,
     },
-    active = {
-        -- The key is added only when it is free in the active picker mapping;
-        -- set false to disable the generated manual-refresh mapping.
-        refresh_key = "<C-r>",
-        header_navigation = true,
-        next_header_key = "<C-j>",
-        previous_header_key = "<C-k>",
-    },
-    active_expand = "none",
-    poll_interval = 1000,
     sorting_strategy = "ascending",
     layout_config = {
         prompt_position = "top",
@@ -132,25 +100,6 @@ config.values = {
     },
 }
 
-function config.validate_active(active)
-    active = active or {}
-    local function configured_key(value)
-        return value ~= nil and value ~= false and value ~= ""
-    end
-
-    local next_key = active.next_header_key
-    local previous_key = active.previous_header_key
-    if configured_key(next_key) and configured_key(previous_key) and next_key == previous_key then
-        return false, "active.next_header_key and active.previous_header_key must differ"
-    end
-    if active.header_navigation ~= false and configured_key(active.refresh_key) then
-        if active.refresh_key == next_key or active.refresh_key == previous_key then
-            return false, "active.refresh_key must not collide with active header navigation keys"
-        end
-    end
-    return true
-end
-
 config.setup = function(ext_config)
     local configured_search = ext_config and ext_config.search
     if configured_search ~= nil then
@@ -161,58 +110,6 @@ config.setup = function(ext_config)
         if not valid_search then
             error("sess.nvim: " .. search_err)
         end
-    end
-
-    local active = ext_config and ext_config.active
-    if active ~= nil then
-        if type(active) ~= "table" then
-            error("sess.nvim: active must be a table")
-        end
-        if
-            active.refresh_key ~= nil
-            and active.refresh_key ~= false
-            and (type(active.refresh_key) ~= "string" or active.refresh_key == "")
-        then
-            error("sess.nvim: active.refresh_key must be a non-empty string, false, or nil")
-        end
-        if active.header_navigation ~= nil and type(active.header_navigation) ~= "boolean" then
-            error("sess.nvim: active.header_navigation must be a boolean")
-        end
-        for _, key in ipairs({ "next_header_key", "previous_header_key" }) do
-            if
-                active[key] ~= nil
-                and active[key] ~= false
-                and (type(active[key]) ~= "string" or active[key] == "")
-            then
-                error("sess.nvim: active." .. key .. " must be a non-empty string, false, or nil")
-            end
-        end
-        local merged_active = vim.tbl_deep_extend(
-            "force",
-            vim.deepcopy(config.values.active or {}),
-            active
-        )
-        local valid_active, active_err = config.validate_active(merged_active)
-        if not valid_active then
-            error("sess.nvim: " .. active_err)
-        end
-    end
-
-    local active_expand = ext_config and ext_config.active_expand
-    if active_expand ~= nil and not active_expand_modes[active_expand] then
-        error('sess.nvim: active_expand must be "all", "current", or "none"')
-    end
-
-    local poll_interval = ext_config and ext_config.poll_interval
-    if
-        poll_interval ~= nil
-        and (
-            type(poll_interval) ~= "number"
-            or poll_interval <= 0
-            or poll_interval % 1 ~= 0
-        )
-    then
-        error("sess.nvim: poll_interval must be a positive integer in milliseconds")
     end
 
     local preview = ext_config and ext_config.preview
@@ -295,12 +192,7 @@ config.setup = function(ext_config)
         if type(display) ~= "table" then
             error("sess.nvim: display must be a table")
         end
-        for _, key in ipairs({
-            "icons",
-            "ascii_fallback",
-            "show_metadata",
-            "show_agent_summary",
-        }) do
+        for _, key in ipairs({ "icons", "ascii_fallback", "show_metadata" }) do
             if display[key] ~= nil and type(display[key]) ~= "boolean" then
                 error("sess.nvim: display." .. key .. " must be a boolean")
             end
@@ -343,10 +235,6 @@ config.setup = function(ext_config)
                 end
             end
         end
-    end
-
-    for _, highlight in pairs(status_highlights) do
-        vim.api.nvim_set_hl(0, highlight.group, { default = true, link = highlight.link })
     end
 
     config.values = vim.tbl_deep_extend("force", config.values, ext_config or {})

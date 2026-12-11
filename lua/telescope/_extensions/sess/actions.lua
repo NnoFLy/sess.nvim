@@ -31,14 +31,6 @@ local function clear_transient_action_status(picker)
     end
 end
 
-local function copy_expanded(expanded)
-    local copy = {}
-    for session_id, is_expanded in pairs(expanded or {}) do
-        copy[session_id] = is_expanded
-    end
-    return copy
-end
-
 -- Telescope refresh normally swaps its manager on the next input-loop turn,
 -- but adapters and test doubles can mutate it before raising. Keep the
 -- committed manager and rendered result rows available for rollback without
@@ -140,10 +132,6 @@ local function capture_refresh_state(picker)
         selection_row = picker and picker._selection_row,
         pending_selection_restore = pending_selection,
         prompt_title = picker and picker.prompt_title,
-        snapshot = picker and picker._sess_active_snapshot,
-        expanded = picker and picker._sess_expanded,
-        expanded_fields = copy_expanded(picker and picker._sess_expanded),
-        active_expand = picker and picker._sess_active_expand,
         path_mode = picker and picker._sess_path_mode,
         prompt = capture_refresh_prompt(picker),
     }
@@ -151,7 +139,6 @@ local function capture_refresh_state(picker)
         state.pending_selection_fields = {
             finder = pending_selection.finder,
             key = vim.deepcopy(pending_selection.key),
-            opts = vim.deepcopy(pending_selection.opts),
         }
     end
     local prompt_border = picker
@@ -209,24 +196,10 @@ local function restore_refresh_state(picker, state)
     if state.pending_selection_restore and state.pending_selection_fields then
         state.pending_selection_restore.finder = state.pending_selection_fields.finder
         state.pending_selection_restore.key = state.pending_selection_fields.key
-        state.pending_selection_restore.opts = state.pending_selection_fields.opts
     end
     picker.prompt_title = state.prompt_title
-    picker._sess_active_snapshot = state.snapshot
-    picker._sess_active_expand = state.active_expand
     picker._sess_path_mode = state.path_mode
-    picker._sess_expanded = state.expanded
-    if type(state.expanded) == "table" and type(state.expanded_fields) == "table" then
-        for key in pairs(state.expanded) do
-            state.expanded[key] = nil
-        end
-        for key, value in pairs(state.expanded_fields) do
-            state.expanded[key] = value
-        end
-    end
-    local prompt_border = picker.layout
-        and picker.layout.prompt
-        and picker.layout.prompt.border
+    local prompt_border = picker.layout and picker.layout.prompt and picker.layout.prompt.border
     if prompt_border and state.border_title_present then
         pcall(prompt_border.change_title, prompt_border, state.border_title)
     end
@@ -267,7 +240,7 @@ local function restore_refresh_state(picker, state)
 
     local key = selection.key(state.selected and (state.selected.value or state.selected))
     if key then
-        pcall(selection.restore, picker, state.finder, key, { parent = true })
+        pcall(selection.restore, picker, state.finder, key)
     end
     -- Preserve the exact Telescope entry object when an adapter exposed one;
     -- selection.restore above is still needed to redraw real picker rows.
@@ -311,12 +284,7 @@ local function finish_action(prompt_bufnr, picker, status)
                 and type(current_status) == "string"
                 and current_status:match("^Failed:")
             )
-            or (
-                status == "Done"
-                and type(current_status) == "string"
-                and current_status ~= "Working..."
-                and current_status ~= "Done"
-            )
+            or (status == "Done" and type(current_status) == "string" and current_status ~= "Working..." and current_status ~= "Done")
             or (status == "Focused agent" and current_status == "Done with diagnostics")
         then
             return
@@ -390,25 +358,11 @@ local function refresh(prompt_bufnr, finder, key)
             picker._sess_search_options
         )
     end
-    next_finder = next_finder or finders.generate_new_finder(
-        display_opts,
-        nil,
-        nil,
-        picker._sess_search_options
-    )
+    next_finder = next_finder
+        or finders.generate_new_finder(display_opts, nil, nil, picker._sess_search_options)
     -- Mutations redraw the preview and rows without discarding user input. The
     -- shared transaction also protects background hydration and resize paths.
     return M.transactional_refresh(picker, next_finder, key)
-end
-
-local function refresh_after_mutation(prompt_bufnr, picker, key)
-    if picker and picker._sess_help_kind == "active" then
-        -- Lifecycle mutations invalidate the active dashboard snapshot. Refresh
-        -- it as an active picker instead of using the regular session finder.
-        picker._sess_active_snapshot = nil
-        return M.refresh_active(prompt_bufnr)
-    end
-    return refresh(prompt_bufnr, nil, key)
 end
 
 local function report_result(picker, ok, err, diagnostics)
@@ -436,25 +390,6 @@ local function selected_value()
     return selected.value
 end
 
--- Regular rows expose id/metadata directly; active rows wrap the parent session
--- in session and use session_id. These helpers let lifecycle actions handle both
--- shapes, so inherited mappings remain usable in the active picker.
-local function session_id(value)
-    if not value then
-        return nil
-    end
-    local session = value.session
-    return value.id or value.session_id or (session and session.id)
-end
-
-local function session_metadata(value)
-    if not value then
-        return nil
-    end
-    local session = value.session or value
-    return value.metadata or session.metadata
-end
-
 local function selected_path(value)
     if not value then
         return nil
@@ -462,38 +397,7 @@ local function selected_path(value)
     if value.directory then
         return value.path
     end
-    local session = value.session or value
-    return session.metadata and session.metadata.cwd or nil
-end
-
-local function picker_is_alive(picker)
-    if not picker or picker.closed == true or picker._sess_picker_closed then
-        return false
-    end
-    if type(picker.is_done) == "function" then
-        local ok, done = pcall(picker.is_done, picker)
-        if ok and done then
-            return false
-        end
-    end
-    return true
-end
-
-local function next_active_refresh_generation(picker)
-    local generation = (picker._sess_active_refresh_generation or 0) + 1
-    picker._sess_active_refresh_generation = generation
-    return generation
-end
-
-local function update_active_title(picker, snapshot)
-    local title = finders.active_dashboard_title(snapshot)
-    picker.prompt_title = title
-    local prompt_border = picker.layout
-        and picker.layout.prompt
-        and picker.layout.prompt.border
-    if prompt_border and type(prompt_border.change_title) == "function" then
-        prompt_border:change_title(title)
-    end
+    return value.metadata and value.metadata.cwd or nil
 end
 
 ---@param prompt_bufnr number
@@ -527,198 +431,6 @@ end
 
 ---@param prompt_bufnr number
 ---@return nil
-local function refresh_active(prompt_bufnr, expanded, search_options)
-    local picker = action_state.get_current_picker(prompt_bufnr)
-    clear_transient_action_status(picker)
-    preview.invalidate(picker)
-    local selected = action_state.get_selected_entry()
-    local key = selection.key(selected and selected.value)
-    local previous_snapshot = picker._sess_active_snapshot
-    local snapshot = previous_snapshot or api.active.snapshot()
-    search_options = search_options or picker._sess_search_options
-    -- Expansion changes are speculative until Telescope accepts the candidate
-    -- finder. Keep the committed table untouched so a failed refresh cannot
-    -- lose the user's previous view.
-    local candidate_expanded = copy_expanded(expanded)
-    local rollback = capture_refresh_state(picker)
-    local ok = pcall(function()
-        local finder = finders.generate_active_finder_from_snapshot(
-            snapshot,
-            candidate_expanded,
-            picker._sess_active_expand,
-            { available_width = layout.available_width(picker) },
-            search_options
-        )
-        selection.queue(picker, finder, key, { parent = true })
-        picker:refresh(finder, { reset_prompt = false })
-        if not selection.is_attached(picker) then
-            selection.restore_pending(picker)
-        end
-        picker._sess_active_snapshot = snapshot
-        picker._sess_expanded = candidate_expanded
-    end)
-    if not ok then
-        selection.cancel(picker)
-        restore_refresh_state(picker, rollback)
-        picker._sess_active_snapshot = previous_snapshot
-    end
-    return ok
-end
-
-function M.toggle_active(prompt_bufnr)
-    local value = selected_value()
-    if not value or (value.kind ~= "session" and value.kind ~= "agent") then
-        return
-    end
-
-    local picker = action_state.get_current_picker(prompt_bufnr)
-    if not picker or picker._sess_action_pending or picker._sess_refreshing then
-        return
-    end
-    local expanded = copy_expanded(picker._sess_expanded)
-    local session_id = value.session_id
-    expanded[session_id] = not expanded[session_id]
-    refresh_active(prompt_bufnr, expanded)
-end
-
-function M.toggle_all_active(prompt_bufnr)
-    local picker = action_state.get_current_picker(prompt_bufnr)
-    if not picker or picker._sess_action_pending or picker._sess_refreshing then
-        return
-    end
-    local expanded = copy_expanded(picker._sess_expanded)
-    local active_snapshot = picker._sess_active_snapshot
-    local sessions = active_snapshot and active_snapshot.sessions or api.state.active()
-    local any_expanded = false
-    for _, session in ipairs(sessions) do
-        if expanded[session.id] then
-            any_expanded = true
-            break
-        end
-    end
-    for _, session in ipairs(sessions) do
-        expanded[session.id] = not any_expanded
-    end
-    refresh_active(prompt_bufnr, expanded)
-end
-
-local function active_entries(picker)
-    local entries = picker and picker.manager and picker.manager.entries
-    if type(entries) == "table" and #entries > 0 then
-        return entries
-    end
-    return picker and picker.finder and picker.finder.results or {}
-end
-
-local function navigate_active_header(prompt_bufnr, direction)
-    local picker = current_picker(prompt_bufnr)
-    if not picker or picker._sess_action_pending or picker._sess_refreshing then
-        return
-    end
-
-    local entries = active_entries(picker)
-    local selected = action_state.get_selected_entry()
-    local selected_key = selection.key(selected and selected.value)
-    local selected_index
-    for index, entry in ipairs(entries) do
-        local key = selection.key(entry.value or entry)
-        if
-            key
-            and selected_key
-            and key.id == selected_key.id
-            and key.kind == selected_key.kind
-            and key.agent_id == selected_key.agent_id
-        then
-            selected_index = index
-            break
-        end
-    end
-
-    local headers = {}
-    for index, entry in ipairs(entries) do
-        local value = entry.value or entry
-        if value.kind == "session" then
-            headers[#headers + 1] = { index = index, value = value }
-        end
-    end
-    if #headers == 0 then
-        return
-    end
-
-    local target
-    if selected_index then
-        if direction > 0 then
-            for _, header in ipairs(headers) do
-                if header.index > selected_index then
-                    target = header
-                    break
-                end
-            end
-            target = target or headers[1]
-        else
-            for index = #headers, 1, -1 do
-                if headers[index].index < selected_index then
-                    target = headers[index]
-                    break
-                end
-            end
-            target = target or headers[#headers]
-        end
-    else
-        target = direction > 0 and headers[1] or headers[#headers]
-    end
-
-    selection.restore(picker, picker.finder, selection.key(target.value))
-end
-
-function M.next_active_header(prompt_bufnr)
-    navigate_active_header(prompt_bufnr, 1)
-end
-
-function M.previous_active_header(prompt_bufnr)
-    navigate_active_header(prompt_bufnr, -1)
-end
-
--- Short aliases are useful for user mappings while the descriptive names keep
--- action help and integrations discoverable.
-M.active_next_header = M.next_active_header
-M.active_previous_header = M.previous_active_header
-
-function M.active_enter(prompt_bufnr)
-    local value = selected_value()
-    if not value or (value.kind ~= "session" and value.kind ~= "agent") then
-        return
-    end
-    local picker, started = begin_action(prompt_bufnr)
-    if not started then
-        return
-    end
-
-    local agent_id = value.kind == "agent" and value.agent_id
-    if not agent_id then
-        local _, _, focused = api.agent.focused(value.session_id)
-        agent_id = focused and focused.id or nil
-    end
-    actions.close(prompt_bufnr)
-    local ok, err, _, diagnostics = api.session.load(value.session_id)
-    if not report_result(picker, ok, err, diagnostics) then
-        finish_action(prompt_bufnr, picker, "Failed")
-        return
-    end
-
-    if agent_id then
-        local focused, focus_err, _, focus_diagnostics = api.agent.focus(value.session_id, agent_id)
-        if not focused then
-            log.error(focus_err)
-            if picker then
-                picker._sess_action_status = "Done with focus error"
-            end
-        end
-        log.diagnostics(focus_diagnostics)
-    end
-    finish_action(prompt_bufnr, picker, "Done")
-end
-
 function M.cycle_sort(prompt_bufnr)
     local picker = current_picker(prompt_bufnr)
     if not picker or picker._sess_refreshing or picker._sess_action_pending then
@@ -737,11 +449,7 @@ function M.cycle_sort(prompt_bufnr)
     local ok = pcall(function()
         picker._sess_search_options = next_options
         picker._sess_sort_mode = next_mode
-        if picker._sess_help_kind == "active" then
-            refreshed = refresh_active(prompt_bufnr, picker._sess_expanded or {}, next_options)
-        else
-            refreshed = refresh(prompt_bufnr, nil, selected_key)
-        end
+        refreshed = refresh(prompt_bufnr, nil, selected_key)
     end)
     if not ok or not refreshed then
         -- refresh() rolls back rendered state; this restores the sort state that
@@ -808,152 +516,6 @@ end
 -- mappings without coupling them to the footer wording.
 M.copy_session_path = M.copy_path
 
-function M.focus_agent(prompt_bufnr)
-    local value = selected_value()
-    if not value or value.kind ~= "agent" or not value.session_id or not value.agent_id then
-        return
-    end
-    local current = api.state.current()
-    if not current or current.id ~= value.session_id then
-        return
-    end
-    local picker, started = begin_action(prompt_bufnr)
-    if not started then
-        return
-    end
-
-    local ok, err, _, diagnostics = api.agent.focus(value.session_id, value.agent_id)
-    if not report_result(picker, ok, err, diagnostics) then
-        finish_action(prompt_bufnr, picker, "Failed")
-        return
-    end
-    -- Focus can complete while the API reports non-fatal diagnostics;
-    -- finish_action deliberately retains that actionable feedback.
-    finish_action(prompt_bufnr, picker, "Focused agent")
-end
-
-M.focus_selected_agent = M.focus_agent
-
-function M.refresh_active(prompt_bufnr)
-    local value = selected_value()
-    local active_picker = current_picker(prompt_bufnr)
-    if not picker_is_alive(active_picker) then
-        return
-    end
-    local picker, started = begin_action(prompt_bufnr)
-    if not started then
-        return
-    end
-
-    local expanded = copy_expanded(picker._sess_expanded)
-    local key = selection.key(value)
-    local previous_snapshot = picker._sess_active_snapshot
-    local generation = next_active_refresh_generation(picker)
-    picker._sess_active_loading = true
-    picker._sess_active_refresh_warning = nil
-    local previous_title = picker.prompt_title
-    local rollback
-    local completed = false
-    local function finish_refresh(ok, status)
-        if completed then
-            return
-        end
-        completed = true
-        picker._sess_active_refresh_cancel = nil
-        picker._sess_active_loading = false
-        if not ok then
-            picker._sess_active_refresh_warning = tostring(status or "refresh failed")
-            -- The queued key belongs to the candidate finder only. Never let
-            -- a failed refresh leave a later completion callback probing it.
-            selection.cancel(picker)
-            restore_refresh_state(picker, rollback)
-            picker.prompt_title = previous_title
-            picker._sess_active_snapshot = previous_snapshot
-        end
-        finish_action(prompt_bufnr, picker, status or (ok and "Refreshed" or "Failed"))
-    end
-
-    local function on_snapshot(snapshot)
-        if completed then
-            return
-        end
-        if picker._sess_active_refresh_generation ~= generation then
-            -- A polling refresh (or a newer manual refresh) owns the picker
-            -- now. Do not roll back or clear its cancellation handle while
-            -- retiring this stale action callback.
-            completed = true
-            finish_action(prompt_bufnr, picker, "Cancelled")
-            return
-        end
-        if current_picker(prompt_bufnr) ~= picker or not picker_is_alive(picker) then
-            finish_refresh(false, "Cancelled")
-            return
-        end
-        local ok, result = pcall(function()
-            if picker._sess_active_refresh_generation ~= generation then
-                return false
-            end
-            local finder = finders.generate_active_finder_from_snapshot(
-                snapshot,
-                expanded,
-                picker._sess_active_expand,
-                {
-                    available_width = layout.available_width(picker),
-                    result_width = layout.result_width(picker),
-                },
-                picker._sess_search_options
-            )
-            -- Queue selection only for the candidate finder. The old snapshot,
-            -- title, manager, and rendered rows remain committed until
-            -- Telescope accepts it.
-            rollback = capture_refresh_state(picker)
-            if picker._sess_active_refresh_generation ~= generation then
-                return false
-            end
-            selection.queue(picker, finder, key, { parent = true })
-            picker:refresh(finder, { reset_prompt = false })
-            if not selection.is_attached(picker) then
-                selection.restore_pending(picker)
-            end
-            picker._sess_active_snapshot = snapshot
-            picker._sess_expanded = expanded
-            picker._sess_active_loading = false
-            picker._sess_active_refresh_warning = nil
-            preview.invalidate(picker)
-            update_active_title(picker, snapshot)
-            return true
-        end)
-        if ok and result == false then
-            completed = true
-            finish_action(prompt_bufnr, picker, "Cancelled")
-            return
-        end
-        finish_refresh(ok, ok and "Refreshed" or "Failed")
-        if not ok then
-            log.error(result)
-        end
-    end
-
-    local ok, cancel = pcall(function()
-        return api.active.snapshot_async(on_snapshot, {
-            previous_snapshot = previous_snapshot,
-        })
-    end)
-    if not ok then
-        finish_refresh(false, "Failed")
-        log.error(cancel)
-        return
-    end
-    if type(cancel) == "function" and not completed then
-        picker._sess_active_refresh_cancel = cancel
-    elseif not completed then
-        -- snapshot_async must either complete the callback or provide a
-        -- cancellation handle. Treat any other return as a failed request so
-        -- the action guard cannot remain stuck indefinitely.
-        finish_refresh(false, "Failed")
-    end
-end
-
 -- Picker lifecycle hooks call this when the prompt/results windows disappear.
 -- Keep cancellation here so asynchronous refreshes cannot retain an action
 -- lock after Telescope has discarded the picker.
@@ -962,16 +524,9 @@ function M.on_picker_close(picker)
         return
     end
     picker._sess_picker_closed = true
-    local cancel = picker._sess_active_refresh_cancel
-    picker._sess_active_refresh_cancel = nil
-    if type(cancel) == "function" then
-        pcall(cancel)
-    end
     selection.cancel(picker)
     finish_action(picker.prompt_bufnr, picker, "Cancelled")
 end
-
-M.refresh_active_agents = M.refresh_active
 
 function M.complete_path(prompt_bufnr)
     local value = selected_value()
@@ -1017,7 +572,7 @@ end
 
 function M.delete_session(prompt_bufnr)
     local value = selected_value()
-    local id = session_id(value)
+    local id = value and value.id
     if not id then
         return
     end
@@ -1026,7 +581,7 @@ function M.delete_session(prompt_bufnr)
         return
     end
     local key = selection.key(value)
-    local metadata = session_metadata(value) or {}
+    local metadata = value.metadata or {}
     local name = metadata.name or id
     local cwd = path.display(metadata.cwd) or "unknown"
     local current = api.state.current()
@@ -1062,7 +617,7 @@ function M.delete_session(prompt_bufnr)
     end
     finish_action(prompt_bufnr, picker, "Done")
     if not deleting_current then
-        refresh_after_mutation(prompt_bufnr, picker, key)
+        refresh(prompt_bufnr, nil, key)
     end
 end
 
@@ -1070,7 +625,7 @@ end
 ---@return nil
 function M.unload_session(prompt_bufnr)
     local value = selected_value()
-    local id = session_id(value)
+    local id = value and value.id
     if not id then
         return
     end
@@ -1101,7 +656,7 @@ function M.unload_session(prompt_bufnr)
     log.diagnostics(diagnostics)
     finish_action(prompt_bufnr, picker, "Done")
     if not unloading_current then
-        refresh_after_mutation(prompt_bufnr, picker, key)
+        refresh(prompt_bufnr, nil, key)
     end
 end
 
@@ -1109,12 +664,8 @@ end
 ---@return nil
 function M.mark_session(prompt_bufnr)
     local value = selected_value()
-    local is_active = value and value.kind ~= nil
-    local session_id = value and (value.id or value.session_id)
+    local session_id = value and value.id
     if not session_id then
-        return
-    end
-    if is_active and value.kind ~= "session" and value.kind ~= "agent" then
         return
     end
     local picker, started = begin_action(prompt_bufnr)
@@ -1142,23 +693,13 @@ function M.mark_session(prompt_bufnr)
             return
         end
         finish_action(prompt_bufnr, picker, "Done")
-        if is_active then
-            -- Force one complete snapshot after a mark mutation; subsequent
-            -- status polls can reuse the refreshed mark map.
-            picker = current_picker(prompt_bufnr) or picker
-            if picker then
-                picker._sess_active_snapshot = nil
-                refresh_active(prompt_bufnr, picker._sess_expanded or {})
-            end
-        else
-            refresh(prompt_bufnr, nil, key)
-        end
+        refresh(prompt_bufnr, nil, key)
     end)
 end
 
 function M.toggle_pin_session(prompt_bufnr)
     local value = selected_value()
-    local id = session_id(value)
+    local id = value and value.id
     if not id then
         return
     end
@@ -1174,14 +715,14 @@ function M.toggle_pin_session(prompt_bufnr)
     end
 
     finish_action(prompt_bufnr, picker, "Done")
-    refresh_after_mutation(prompt_bufnr, picker, key)
+    refresh(prompt_bufnr, nil, key)
 end
 
 ---@param prompt_bufnr number
 ---@return nil
 function M.unmark_session(prompt_bufnr)
     local value = selected_value()
-    local id = session_id(value)
+    local id = value and value.id
     if not id then
         return
     end
@@ -1207,12 +748,12 @@ function M.unmark_session(prompt_bufnr)
         return
     end
     finish_action(prompt_bufnr, picker, "Done")
-    refresh_after_mutation(prompt_bufnr, picker, key)
+    refresh(prompt_bufnr, nil, key)
 end
 
 function M.rename_session(prompt_bufnr)
     local value = selected_value()
-    local id = session_id(value)
+    local id = value and value.id
     if not id then
         return
     end
@@ -1222,7 +763,7 @@ function M.rename_session(prompt_bufnr)
     end
     local key = selection.key(value)
 
-    local metadata = session_metadata(value) or {}
+    local metadata = value.metadata or {}
     vim.ui.input({
         prompt = "Enter Session Name: ",
         default = metadata.name or "",
@@ -1248,7 +789,7 @@ function M.rename_session(prompt_bufnr)
         end
 
         finish_action(prompt_bufnr, picker, "Done")
-        refresh_after_mutation(prompt_bufnr, picker, key)
+        refresh(prompt_bufnr, nil, key)
     end)
 end
 

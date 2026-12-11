@@ -6,25 +6,64 @@ local commands = require("sess.ui.commands")
 local M = {}
 
 local specs = {
-    active = { handler = commands.active, max_args = 0, reports_failure = true },
-    create = { handler = commands.create, max_args = 1, completion = "path", reports_failure = true },
-    delete = { handler = commands.delete, max_args = 1, completion = "session", reports_failure = true },
+    create = {
+        handler = commands.create,
+        max_args = 1,
+        completion = "path",
+        reports_failure = true,
+    },
+    delete = {
+        handler = commands.delete,
+        max_args = 1,
+        completion = "session",
+        reports_failure = true,
+    },
     last = { handler = commands.last, max_args = 0, reports_failure = true },
     list = { handler = commands.list, max_args = 0, reports_failure = true },
-    load = { handler = commands.load, max_args = 1, completion = { kind = "session-or-path", arg = 1 }, reports_failure = true },
-    mark = { handler = commands.mark, max_args = 2, completion = { kind = "mark-target", arg = 1 }, reports_failure = true },
+    load = {
+        handler = commands.load,
+        max_args = 1,
+        completion = "session-or-path",
+        reports_failure = true,
+    },
+    mark = {
+        handler = commands.mark,
+        max_args = 2,
+        completion = "mark-target",
+        reports_failure = true,
+    },
     move = { handler = commands.move, max_args = 1, completion = "move-direction" },
     next = { handler = commands.next, max_args = 0 },
     pin = { handler = commands.pin, max_args = 1, completion = "session", reports_failure = true },
     prev = { handler = commands.prev, max_args = 0 },
-    rename = { handler = commands.rename, max_args = 2, completion = { kind = "session", arg = 1 }, reports_failure = true },
-    restore = { handler = commands.restore, max_args = 1, completion = "deleted-session", reports_failure = true },
+    rename = {
+        handler = commands.rename,
+        max_args = 2,
+        completion = "session",
+        reports_failure = true,
+    },
+    restore = {
+        handler = commands.restore,
+        max_args = 1,
+        completion = "deleted-session",
+        reports_failure = true,
+    },
     save = { handler = commands.save, max_args = 0, reports_failure = true },
     sidebar = { handler = commands.sidebar, max_args = 0 },
     term = { handler = commands.term, reports_failure = true },
     terms = { handler = commands.terms, max_args = 0, reports_failure = true },
-    unload = { handler = commands.unload, max_args = 1, completion = "session", reports_failure = true },
-    unmark = { handler = commands.unmark, max_args = 1, completion = "mark", reports_failure = true },
+    unload = {
+        handler = commands.unload,
+        max_args = 1,
+        completion = "session",
+        reports_failure = true,
+    },
+    unmark = {
+        handler = commands.unmark,
+        max_args = 1,
+        completion = "mark",
+        reports_failure = true,
+    },
 }
 
 local function command_available(name)
@@ -38,7 +77,9 @@ local function keys(t)
     local result = {}
 
     for key in pairs(t) do
-        if command_available(key) then result[#result + 1] = key end
+        if command_available(key) then
+            result[#result + 1] = key
+        end
     end
 
     table.sort(result)
@@ -215,7 +256,10 @@ local function complete(arg_lead, cmdline, cursorpos)
         if completed_args > 0 then
             return {}
         end
-        return filter_by_pattern(completion_kind == "mark" and mark_names() or valid_mark_names(), arg_lead)
+        return filter_by_pattern(
+            completion_kind == "mark" and mark_names() or valid_mark_names(),
+            arg_lead
+        )
     end
 
     if completion_kind == "session-or-path" then
@@ -325,7 +369,9 @@ function M.execute(args)
         -- Most UI handlers already emit a domain-specific diagnostic. Only
         -- add the generic fallback for handlers that explicitly leave errors
         -- to the command dispatcher.
-        if not spec.reports_failure then log.error(err or (command .. " failed")) end
+        if not spec.reports_failure then
+            log.error(err or (command .. " failed"))
+        end
         return false
     end
     return true

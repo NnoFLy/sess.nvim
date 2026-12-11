@@ -71,14 +71,6 @@ local function add_agents(lines, value, context)
 
     lines[#lines + 1] = ""
     lines[#lines + 1] = "Agents"
-    if context.active_loading then
-        lines[#lines + 1] = "  Loading active data" .. icons.ellipsis
-        return
-    end
-    if context.active_stale then
-        lines[#lines + 1] = "  unavailable (stale)"
-        return
-    end
 
     local agents = type(context.agents) == "table" and context.agents or nil
     if agents == nil then
@@ -103,11 +95,7 @@ local function add_agents(lines, value, context)
             local status = type(agent.status) == "string" and agent.status or "unknown"
             local info = type(agent.info) == "string" and agent.info ~= "" and "  " .. agent.info
                 or ""
-            local focused = context.focused_agent_id ~= nil
-                and context.focused_agent_id == agent.id
-                and "  (focused)"
-                or ""
-            lines[#lines + 1] = string.format("  %s  %-8s%s%s", name, status, info, focused)
+            lines[#lines + 1] = string.format("  %s  %-8s%s", name, status, info)
         else
             add_warning(context, "ignored malformed agent data")
         end
@@ -145,9 +133,7 @@ local function action_hint(value)
     if type(value) ~= "table" then
         return "unavailable"
     end
-    if value.kind == "agent" then
-        return "Enter focuses this agent"
-    elseif value.directory then
+    if value.directory then
         return "Enter loads or creates a session for this path"
     elseif value.id == nil then
         return "Enter creates this session"
@@ -303,21 +289,6 @@ local function add_snapshot_status(context, value)
     end
 end
 
-local function normalize_active_value(picker, value)
-    if not value or not value.session_id then
-        return value
-    end
-
-    local snapshot = picker and picker._sess_active_snapshot
-    local sessions = snapshot and type(snapshot.sessions) == "table" and snapshot.sessions or {}
-    for _, session in ipairs(sessions) do
-        if type(session) == "table" and session.id == value.session_id then
-            return session
-        end
-    end
-    return value.session
-end
-
 local function cache_for(picker)
     if not picker then
         return nil
@@ -328,17 +299,17 @@ end
 
 -- Preview probes are read-only but can inspect storage, marks, and agent
 -- status. Keep their result for this picker lifetime, and let picker adapters
--- explicitly invalidate it after a mutation or completed active refresh.
+-- explicitly invalidate it after a mutation.
 function M.invalidate(picker)
     if picker then
         picker._sess_preview_cache = {}
     end
 end
 
-local function selected_context(picker, value, options, raw_value)
+local function selected_context(picker, value, options)
     local context = vim.tbl_extend("force", options or {}, {})
     if not value or not value.id then
-        context.action_hint = context.action_hint or action_hint(raw_value or value)
+        context.action_hint = context.action_hint or action_hint(value)
         return context
     end
 
@@ -346,92 +317,74 @@ local function selected_context(picker, value, options, raw_value)
     local cached = cache and cache[value.id]
     if cached then
         local cached_context = vim.tbl_extend("force", context, vim.deepcopy(cached))
-        cached_context.action_hint = context.action_hint or action_hint(raw_value or value)
+        cached_context.action_hint = context.action_hint or action_hint(value)
         return cached_context
     end
 
     local result = {}
-    local snapshot = picker and picker._sess_active_snapshot
-    if snapshot then
-        local agents_by_id = type(snapshot.agents_by_id) == "table" and snapshot.agents_by_id or {}
-        local focused_by_id = type(snapshot.focused_by_id) == "table"
-            and snapshot.focused_by_id
-            or {}
-        result.agents = agents_by_id[value.id]
-        result.focused_agent_id = focused_by_id[value.id]
-        result.current = snapshot.current_id == value.id
-        result.active = result.current
-        local active_by_id = type(snapshot.active_by_id) == "table" and snapshot.active_by_id or {}
-        result.active = result.current or active_by_id[value.id] == true
-        result.active_loading = picker._sess_active_loading == true
-        local stale_by_id = type(snapshot.stale_by_id) == "table" and snapshot.stale_by_id or {}
-        result.active_stale = stale_by_id[value.id] == true and not result.active_loading
+    local called, current, active = pcall(function()
+        local api = require("sess.api")
+        local current_item = api.state.current()
+        local active_items = api.state.active()
+        local is_active = false
+        local active_sessions = type(active_items) == "table" and active_items or {}
+        for _, session in ipairs(active_sessions) do
+            if type(session) == "table" and session.id == value.id then
+                is_active = true
+                break
+            end
+        end
+        return current_item and current_item.id == value.id, is_active
+    end)
+    if called then
+        result.current = current
+        result.active = active
     else
-        local called, current, active = pcall(function()
-            local api = require("sess.api")
-            local current_item = api.state.current()
-            local active_items = api.state.active()
-            local is_active = false
-            local active_sessions = type(active_items) == "table" and active_items or {}
-            for _, session in ipairs(active_sessions) do
-                if type(session) == "table" then
-                    is_active = is_active or session.id == value.id
-                end
-            end
-            return current_item and current_item.id == value.id, is_active
+        add_warning(result, current)
+    end
+
+    if result.active then
+        local called_agents, listed, list_err, agents, diagnostics = pcall(function()
+            return require("sess.api").agent.list(value.id)
         end)
-        if called then
-            result.current = current
-            result.active = active
-        else
-            add_warning(result, current)
-        end
-
-        if result.active then
-            local called_agents, listed, list_err, agents, diagnostics = pcall(function()
-                return require("sess.api").agent.list(value.id)
-            end)
-            if called_agents and listed then
-                result.agents = agents
-                if type(diagnostics) == "table" then
-                    for _, warning in ipairs(diagnostics) do
-                        add_warning(result, warning)
-                    end
+        if called_agents and listed then
+            result.agents = agents
+            if type(diagnostics) == "table" then
+                for _, warning in ipairs(diagnostics) do
+                    add_warning(result, warning)
                 end
-            elseif called_agents and list_err then
-                add_warning(result, list_err)
-            elseif not called_agents then
-                add_warning(result, listed)
+            end
+        elseif not called_agents then
+            add_warning(result, listed)
+        elseif list_err then
+            add_warning(result, list_err)
+        end
+    end
+
+    local called_marks, marks_ok, marks_err, entries, diagnostics = pcall(function()
+        return require("sess.api").session.list_marks()
+    end)
+    if called_marks and marks_ok then
+        if type(diagnostics) == "table" then
+            for _, warning in ipairs(diagnostics) do
+                add_warning(result, warning)
             end
         end
-
-        if value.id then
-            local called_marks, marks_ok, marks_err, entries, diagnostics = pcall(function()
-                return require("sess.api").session.list_marks()
-            end)
-            if called_marks and marks_ok then
-                if type(diagnostics) == "table" then
-                    for _, warning in ipairs(diagnostics) do
-                        add_warning(result, warning)
-                    end
-                end
-                for _, entry in ipairs(type(entries) == "table" and entries or {}) do
-                    if type(entry) == "table" and entry.id == value.id and not entry.stale then
-                        result.mark = result.mark and (result.mark .. " @" .. entry.mark)
-                            or ("@" .. entry.mark)
-                    end
-                end
-            elseif called_marks and marks_err then
-                add_warning(result, marks_err)
-            elseif not called_marks then
-                add_warning(result, marks_ok)
+        for _, entry in ipairs(type(entries) == "table" and entries or {}) do
+            if type(entry) == "table" and entry.id == value.id and not entry.stale then
+                local prefix = result.mark and (result.mark .. " ") or ""
+                result.mark = prefix .. "@" .. entry.mark
             end
         end
+    elseif not called_marks then
+        add_warning(result, marks_ok)
+    elseif marks_err then
+        add_warning(result, marks_err)
     end
 
     result.editor_summary = editor_summary(value, result.current, result.active)
     add_snapshot_status(result, value)
-    result.action_hint = action_hint(raw_value or value)
+    result.action_hint = action_hint(value)
     if cache then
         cache[value.id] = vim.deepcopy(result)
     end
@@ -449,11 +402,10 @@ function M.new(options)
             title = "Session Preview",
             define_preview = function(self, entry, status)
                 local generated, lines = pcall(function()
-                    local raw_value = entry and entry.value
-                    local value = normalize_active_value(status and status.picker, raw_value)
+                    local value = entry and entry.value
                     return M.format(
                         value,
-                        selected_context(status and status.picker, value, options, raw_value)
+                        selected_context(status and status.picker, value, options)
                     )
                 end)
                 if generated then
@@ -462,8 +414,7 @@ function M.new(options)
                     -- Keep the previous useful content visible when a fallible
                     -- probe fails; append a diagnostic rather than blanking the pane.
                     local preview_error = lines
-                    lines = last_lines and vim.deepcopy(last_lines)
-                        or { "Preview unavailable" }
+                    lines = last_lines and vim.deepcopy(last_lines) or { "Preview unavailable" }
                     lines[#lines + 1] = ""
                     lines[#lines + 1] = "Warning: " .. tostring(preview_error)
                 end

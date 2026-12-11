@@ -90,9 +90,6 @@ assert(deleted_rendered:find("Restore key:%s+deleted%-123%-1"))
 assert(not deleted_rendered:find("Enter restores this deleted session", 1, true))
 assert(not deleted_rendered:find("Stored state"))
 
-local loading = preview.format(session, { active_loading = true })
-assert(table.concat(loading, "\n"):find("Loading active data", 1, true))
-
 local unavailable = preview.format(session, {
     snapshot_error = "session file is not readable",
 })
@@ -105,7 +102,8 @@ assert(unavailable_text:find("session file is not readable", 1, true))
 local _, _, malformed_item = api.session.create(fixture.directory("malformed-preview"), {
     name = "malformed-preview",
 })
-local valid_preview, valid_preview_err, valid_preview_result = api.session.preview(malformed_item.id)
+local valid_preview, valid_preview_err, valid_preview_result =
+    api.session.preview(malformed_item.id)
 assert(valid_preview and not valid_preview_err)
 assert(valid_preview_result.snapshot_status == "available")
 assert(require("sess.storage").write_session(malformed_item.id, "let g:malformed_preview = 1\n"))
@@ -177,8 +175,6 @@ config.setup({ preview = { enabled = false } })
 assert(not config.values.preview.enabled)
 config.setup({ preview = { enabled = true } })
 
--- The preview callback receives Telescope's wrapped active rows. It must use
--- the cached session snapshot rather than formatting the wrapper as a session.
 local preview_definition
 package.loaded["telescope.previewers"] = {
     new_buffer_previewer = function(options)
@@ -190,19 +186,20 @@ local previewer = assert(preview.new({ show_agents = true }))
 assert(previewer == preview_definition)
 local preview_buffer = vim.api.nvim_create_buf(false, true)
 local preview_self = { state = { bufnr = preview_buffer } }
-local active_snapshot = {
-    sessions = { session },
-    agents_by_id = {
-        [session.id] = { { id = "pi", name = "pi", status = "working", info = "reviewing UI" } },
-    },
-    focused_by_id = {},
-    marks_by_id = {},
-    current_id = session.id,
-}
 local finders = require("telescope._extensions.sess.finders")
-local active_finder = finders.generate_active_finder_from_snapshot(active_snapshot, {}, "all")
-local active_entry = active_finder.entry_maker(active_finder.results[1])
-assert(active_entry.value.session_id == session.id)
+local session_entry = { value = session }
+local original_current, original_active, original_list =
+    api.state.current, api.state.active, api.agent.list
+api.state.current = function()
+    return session
+end
+api.state.active = function()
+    return { session }
+end
+api.agent.list = function(id)
+    assert(id == session.id)
+    return true, nil, { { id = "pi", name = "pi", status = "working", info = "reviewing UI" } }
+end
 local original_preview = api.session.preview
 local original_active_inspect = storage.inspect_snapshot
 local active_preview_calls = 0
@@ -210,9 +207,9 @@ storage.inspect_snapshot = function()
     active_preview_calls = active_preview_calls + 1
     return "available"
 end
-local cached_picker = { _sess_active_snapshot = active_snapshot, _sess_active_loading = false }
-preview_definition.define_preview(preview_self, active_entry, { picker = cached_picker })
-preview_definition.define_preview(preview_self, active_entry, { picker = cached_picker })
+local cached_picker = {}
+preview_definition.define_preview(preview_self, session_entry, { picker = cached_picker })
+preview_definition.define_preview(preview_self, session_entry, { picker = cached_picker })
 assert(active_preview_calls == 1)
 local active_text = table.concat(vim.api.nvim_buf_get_lines(preview_buffer, 0, -1, false), "\n")
 assert(active_text:find("Session:%s+frontend"))
@@ -221,7 +218,7 @@ assert(not active_text:find("No session selected", 1, true))
 
 -- Explicit invalidation makes the next preview probe observe fresh data.
 preview.invalidate(cached_picker)
-preview_definition.define_preview(preview_self, active_entry, { picker = cached_picker })
+preview_definition.define_preview(preview_self, session_entry, { picker = cached_picker })
 assert(active_preview_calls == 2)
 storage.inspect_snapshot = original_active_inspect
 
@@ -232,32 +229,13 @@ state.get_view = function()
     error("editor view unavailable")
 end
 preview.invalidate(cached_picker)
-preview_definition.define_preview(preview_self, active_entry, { picker = cached_picker })
+preview_definition.define_preview(preview_self, session_entry, { picker = cached_picker })
 state.get_view = original_get_view
-local editor_failure_text = table.concat(
-    vim.api.nvim_buf_get_lines(preview_buffer, 0, -1, false),
-    "\n"
-)
+local editor_failure_text =
+    table.concat(vim.api.nvim_buf_get_lines(preview_buffer, 0, -1, false), "\n")
 assert(editor_failure_text:find("Editor"))
 assert(editor_failure_text:find("unavailable", 1, true))
 assert(editor_failure_text:find("editor view unavailable", 1, true))
-
--- A failed active-data probe is represented by an empty agent list plus a
--- stale marker. The preview must not render that empty list as authoritative.
-local stale_snapshot = {
-    sessions = { session },
-    agents_by_id = { [session.id] = {} },
-    focused_by_id = {},
-    marks_by_id = {},
-    stale_by_id = { [session.id] = true },
-    current_id = session.id,
-}
-preview_definition.define_preview(preview_self, active_entry, {
-    picker = { _sess_active_snapshot = stale_snapshot, _sess_active_loading = false },
-})
-local stale_text = table.concat(vim.api.nvim_buf_get_lines(preview_buffer, 0, -1, false), "\n")
-assert(stale_text:find("unavailable (stale)", 1, true))
-assert(not stale_text:find("  none", 1, true))
 
 -- Deleted finder entries are already complete records. Previewing them must
 -- not ask the live-session query to resolve their id.
@@ -294,13 +272,15 @@ local cleanup_window = vim.api.nvim_open_win(cleanup_buffer, false, {
 })
 preview_definition.define_preview(
     { state = { bufnr = cleanup_buffer } },
-    active_entry,
+    session_entry,
     { picker = cached_picker }
 )
 assert(vim.bo[cleanup_buffer].bufhidden == "wipe")
 vim.api.nvim_win_close(cleanup_window, true)
 assert(not vim.api.nvim_buf_is_valid(cleanup_buffer))
 vim.api.nvim_buf_delete(preview_buffer, { force = true })
+api.state.current, api.state.active, api.agent.list =
+    original_current, original_active, original_list
 
 -- Formatting is pure: rendering a preview does not enter or mutate a session.
 local lifecycle_calls = 0

@@ -145,8 +145,7 @@ The agent API validates registrations and delegates focus to the editor adapter.
 `agent/process_probe.lua` identifies commands from process and job trees.
 `agent/terminal_probe.lua` reads terminal jobs, names, and output.
 `agent/status.lua` classifies output, and `agent/discovery.lua` combines probes
-with runtime views. The active picker uses these adapters for best-effort
-discovery in live terminal buffers.
+with runtime views for best-effort discovery in live terminal buffers.
 
 The classifier uses recent visible output. Codex title hints have lower
 confidence than visible controls, activity, and a recognized composer. Only
@@ -165,15 +164,15 @@ coalesced changes through the Sidebar's existing refresh path.
 Discovery applies manual and fresh integration precedence, then native
 status and screen fallback. A visible high-confidence blocker can override
 a non-blocking native or lifecycle status. Run replacement and root clears
-reset transition history. The Sidebar, active picker, and notification poller
-consume the resulting agent snapshot. The poller requests the run's transition
-marker in its uncached snapshot so it can clear its notification baseline.
+reset transition history. The sidebar, Telescope session picker, and
+notification poller consume the resulting agent snapshot. The poller requests
+the run's transition marker in its uncached snapshot so it can clear its
+notification baseline.
 
 Discovery only reads runtime state. Focus is limited to the current session.
 Unload and delete remove registered agent records after editor, storage, and
 runtime changes commit and before observers run. Failed or cancelled operations
-preserve the records. The active picker reads active runtime sessions, loads
-through the lifecycle API, and can focus an existing target afterward.
+preserve the records.
 
 Persistent terminal views expose their live pane records to agent discovery
 from the same read-only tmux check that watches for completion. Ordinary jobs
@@ -214,8 +213,20 @@ The row model at `lua/sess/ui/rows.lua` bridges read-only queries and picker
 adapters. It owns stable semantic keys, hierarchy, expansion, display segments,
 search fields, ordinals, and row actions. Telescope converts those rows into
 finder entries; other pickers can consume them without rebuilding parent
-relationships or lifecycle behavior. The UI load-or-create helper validates a directory, then delegates to `api.session.load()` or `api.session.create()` without changing the low-level API contract. The active picker shows headers from `api.active.initial_snapshot()`, then hydrates through `api.active.snapshot_async()` and formats rows. It does not compose marks, agents, focus, or diagnostics. Status-only refreshes reuse loaded marks and cached terminal probes. Dashboard counts and status labels are pure formatting over the snapshot; stable agent IDs reconcile refresh selection. Loading/stale states are explicit, and a failed best-effort probe logs a diagnostic without closing the picker. Session row formatting is pure presentation: state, tree, mark, name, cwd, and metadata are separate logical columns measured in display cells. A truncated cwd is never used as an ordinal or an action value; full searchable fields remain in each finder ordinal. The search adapter builds one normalized field record per entry, parses only fixed filter prefixes, and scores name matches ahead of path-only matches; exact names and marks
-rank highest. Active session ordinals include all agent fields, so filtering an agent retains its parent header. Optional recent, pinned, activity, and name ordering is applied before finder construction; default order and lifecycle selection are untouched. Command completion and Telescope share read-only directory enumeration.
+relationships or lifecycle behavior. The UI load-or-create helper validates the
+directory, then calls `api.session.load()` or `api.session.create()` without
+changing the low-level API contract. The Telescope session picker fills agent
+search fields with `api.active.snapshot_async()`.
+
+Session row formatting only affects presentation. State, tree, mark, name, cwd,
+and metadata are separate columns measured in display cells. Finder ordinals
+retain the full searchable fields, and actions never use the truncated cwd.
+
+The search adapter normalizes fields once per entry and parses only fixed filter
+prefixes. Name matches beat path-only matches; exact names and marks rank highest.
+Recent, pinned, activity, and name sorts run before finder construction. They do
+not change default ordering or lifecycle selection. Command completion and
+Telescope share read-only directory enumeration.
 
 The optional Telescope preview pane formats a defensive selected-entry value and
 read-only active snapshot. `api.session.preview()` checks metadata and snapshot

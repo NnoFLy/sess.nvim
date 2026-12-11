@@ -9,7 +9,6 @@ package.loaded["telescope._extensions.sess.config"] = {
     values = {
         display = {
             show_metadata = true,
-            show_agent_summary = true,
             path_style = "full",
             highlights = {},
         },
@@ -89,30 +88,6 @@ for _, width in ipairs({ 80, 100, 160 }) do
     assert(row:find("界面%-frontend%-session"))
 end
 
-local rows = finders.build_active_entries(
-    { session },
-    {
-        responsive = {
-            {
-                id = "agent",
-                name = "代理",
-                status = "working",
-                info = "this verbose information must be shortened",
-            },
-        },
-    },
-    { responsive = true },
-    nil,
-    {},
-    { responsive = "@frontend" },
-    nil,
-    { available_width = 28, path_style = "full", highlights = {} }
-)
-assert(#rows == 2)
-assert(vim.fn.strdisplaywidth(rows[2].display) <= 28)
-assert(rows[2].display:find("代理", 1, true))
-assert(not rows[2].display:find("this verbose information must be shortened", 1, true))
-
 -- Even fixed tree, padding, and state columns must fit genuinely narrow
 -- result windows rather than relying on the normal-width budget.
 for _, width in ipairs({ 0, 1, 2, 3, 5, 7 }) do
@@ -124,64 +99,6 @@ for _, width in ipairs({ 0, 1, 2, 3, 5, 7 }) do
     })
     assert(vim.fn.strdisplaywidth(narrow) <= width, "fixed columns exceed width " .. width)
 end
-local narrow_active_rows = finders.build_active_entries(
-    { session },
-    { responsive = {} },
-    { responsive = true },
-    nil,
-    {},
-    { responsive = "@frontend" },
-    nil,
-    { available_width = 2, path_style = "full", highlights = {} }
-)
-for _, row in ipairs(narrow_active_rows) do
-    assert(vim.fn.strdisplaywidth(row.display) <= 2, "active row exceeds narrow width")
-end
-
--- The entry displayer pads each configured item. Empty fitted parts must not
--- be passed to it, or an omitted info part can overflow the layout width.
-local rendered_item_sets = {}
-package.loaded["telescope.pickers.entry_display"] = {
-    create = function(options)
-        rendered_item_sets[#rendered_item_sets + 1] = options.items
-        return function(values)
-            local rendered = {}
-            for index, value in ipairs(values) do
-                local width = options.items[index].width
-                rendered[#rendered + 1] = value[1]
-                    .. string.rep(" ", math.max(0, width - vim.fn.strdisplaywidth(value[1])))
-            end
-            return table.concat(rendered)
-        end
-    end,
-}
-local active_finder = finders.generate_active_finder_from_snapshot({
-    sessions = { session },
-    agents_by_id = {
-        responsive = {
-            {
-                id = "agent",
-                name = "代理",
-                status = "working",
-                info = "this verbose information must be shortened",
-            },
-        },
-    },
-    focused_by_id = {},
-    marks_by_id = { responsive = "@frontend" },
-    current_id = nil,
-    agents_loaded_by_id = { responsive = true },
-    stale_by_id = {},
-}, { responsive = true }, "all", {
-    available_width = 28,
-    path_style = "full",
-    highlights = {},
-})
-local rendered_agent = active_finder.entry_maker(active_finder.results[2])
-local rendered_agent_text = rendered_agent.display()
-assert(vim.fn.strdisplaywidth(rendered_agent_text) <= 28)
-assert(#rendered_item_sets > 0)
-
 local original_columns = vim.o.columns
 -- min_width=1 must not bypass Telescope's default horizontal preview_cutoff.
 local preview_config = { enabled = true, width = 0.35, min_width = 1 }
@@ -248,9 +165,7 @@ package.loaded["telescope.pickers"] = {
         end
         function picker:full_layout_update()
             self.layout_updates = (self.layout_updates or 0) + 1
-            self.layout.preview = self.previewer
-                    and vim.o.columns >= 120
-                or nil
+            self.layout.preview = self.previewer and vim.o.columns >= 120 or nil
             if self.layout.preview then
                 self.layout.preview = { winid = results_win }
             end
@@ -297,7 +212,10 @@ assert(picker and picker.previewer == nil)
 vim.o.columns = 80
 vim.api.nvim_exec_autocmds("VimResized", {})
 -- A resize while the active result window remains narrow keeps preview hidden.
-assert(picker.previewer == nil, "previewer remained at width " .. vim.api.nvim_win_get_width(picker.results_win))
+assert(
+    picker.previewer == nil,
+    "previewer remained at width " .. vim.api.nvim_win_get_width(picker.results_win)
+)
 assert(picker.layout_updates == nil)
 -- Preview eligibility must use the result width after adding the preview.
 vim.o.columns = 100
@@ -372,7 +290,10 @@ assert(picker.layout_updates == 1)
 vim.o.columns = 70
 vim.api.nvim_win_set_width(picker.results_win, 70)
 vim.api.nvim_exec_autocmds("VimResized", {})
-assert(picker.previewer == nil, "previewer remained at width " .. vim.api.nvim_win_get_width(picker.results_win))
+assert(
+    picker.previewer == nil,
+    "previewer remained at width " .. vim.api.nvim_win_get_width(picker.results_win)
+)
 assert(picker.layout_updates == 2)
 
 -- Caller-supplied previewers must survive responsive updates for both picker
@@ -393,7 +314,8 @@ pickers.sess({ previewer = regular_previewer })
 local regular_picker = picker_instances[#picker_instances]
 assert(
     regular_picker.previewer == regular_previewer,
-    "custom regular previewer replaced at width " .. vim.api.nvim_win_get_width(regular_picker.results_win)
+    "custom regular previewer replaced at width "
+        .. vim.api.nvim_win_get_width(regular_picker.results_win)
 )
 vim.o.columns = 100
 vim.api.nvim_win_set_width(results_win, 50)
@@ -401,41 +323,27 @@ local narrow_previewer = { custom = "narrow" }
 pickers.sess({ previewer = narrow_previewer })
 local narrow_picker = picker_instances[#picker_instances]
 assert(narrow_picker.previewer == narrow_previewer)
-pickers.active({ previewer = narrow_previewer })
-local narrow_active_picker = picker_instances[#picker_instances]
-assert(narrow_active_picker.previewer == narrow_previewer)
 vim.api.nvim_exec_autocmds("VimResized", {})
 assert(narrow_picker.previewer == narrow_previewer)
-assert(narrow_active_picker.previewer == narrow_previewer)
 assert(regular_picker.previewer == regular_previewer)
 
 config.values.preview = { enabled = false, width = 0.35, min_width = 80 }
 local disabled_previewer = { custom = "disabled" }
-pickers.active({ previewer = disabled_previewer })
-local disabled_picker = picker_instances[#picker_instances]
-assert(disabled_picker.previewer == disabled_previewer)
 pickers.sess({ previewer = disabled_previewer })
 local disabled_regular_picker = picker_instances[#picker_instances]
 assert(disabled_regular_picker.previewer == disabled_previewer)
 vim.api.nvim_exec_autocmds("VimResized", {})
-assert(disabled_picker.previewer == disabled_previewer)
 assert(disabled_regular_picker.previewer == disabled_previewer)
 assert(narrow_picker.previewer == narrow_previewer)
 
-local active_previewer = { custom = true }
 config.values.preview = preview_config
 vim.o.columns = 160
 vim.api.nvim_win_set_width(results_win, 160)
-pickers.active({ previewer = active_previewer })
-local active_picker = picker_instances[#picker_instances]
-assert(active_picker.previewer == active_previewer)
-for _, open_picker in ipairs({ pickers.sess, pickers.active }) do
-    open_picker({ previewer = false })
-    local no_preview_picker = picker_instances[#picker_instances]
-    assert(no_preview_picker.previewer == false)
-    vim.api.nvim_exec_autocmds("VimResized", {})
-    assert(no_preview_picker.previewer == false)
-end
+pickers.sess({ previewer = false })
+local no_preview_picker = picker_instances[#picker_instances]
+assert(no_preview_picker.previewer == false)
+vim.api.nvim_exec_autocmds("VimResized", {})
+assert(no_preview_picker.previewer == false)
 
 -- Mutating a row must use the active result width rather than terminal width.
 local selected = { value = action_session }

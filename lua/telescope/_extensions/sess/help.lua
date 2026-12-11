@@ -50,83 +50,6 @@ local descriptors = {
             label = "Cycle sort mode",
         },
     },
-    active = {
-        [actions.active_enter] = {
-            id = "enter",
-            short = "switch/focus",
-            label = "Switch and focus agent",
-        },
-        [actions.toggle_active] = {
-            id = "expand",
-            short = "expand",
-            label = "Toggle expansion",
-        },
-        [actions.toggle_all_active] = {
-            id = "expand_all",
-            short = "all",
-            label = "Toggle all expansion",
-        },
-        [actions.next_active_header] = {
-            id = "next_header",
-            short = "next header",
-            label = "Next session header",
-        },
-        [actions.previous_active_header] = {
-            id = "previous_header",
-            short = "previous header",
-            label = "Previous session header",
-        },
-        [actions.refresh_active] = {
-            id = "refresh",
-            short = "refresh",
-            label = "Refresh agent data",
-        },
-        [actions.focus_agent] = {
-            id = "focus",
-            short = "focus",
-            label = "Focus selected agent",
-        },
-        [actions.rename_session] = {
-            id = "rename",
-            short = "rename",
-            label = "Rename",
-        },
-        [actions.unload_session] = {
-            id = "unload",
-            short = "unload",
-            label = "Unload safely",
-        },
-        [actions.delete_session] = {
-            id = "delete",
-            short = "delete",
-            label = "Delete with confirmation",
-        },
-        [actions.toggle_pin_session] = {
-            id = "pin",
-            short = "pin",
-            label = "Toggle pin",
-        },
-        [actions.unmark_session] = {
-            id = "unmark",
-            short = "unmark",
-            label = "Clear mark",
-        },
-        [actions.copy_path] = {
-            id = "copy_path",
-            short = "copy path",
-            label = "Copy session path",
-        },
-        [actions.mark_session] = {
-            id = "mark",
-            short = "mark",
-            label = "Assign mark",
-        },
-        [actions.cycle_sort] = {
-            id = "cycle_sort",
-            short = "sort",
-            label = "Cycle sort mode",
-        },
-    },
     restore = {
         [actions.restore_session] = {
             id = "restore",
@@ -174,8 +97,7 @@ local function custom_description(custom, kind, mode, key, action, fallback)
         value = custom[key]
     end
     if value == nil and type(custom[kind]) == "table" then
-        value = custom[kind][mode] and custom[kind][mode][key]
-            or custom[kind][key]
+        value = custom[kind][mode] and custom[kind][mode][key] or custom[kind][key]
     end
     if type(value) == "table" then
         value = value.label or value.help or value.short
@@ -226,23 +148,6 @@ local function available(kind, item, value)
             return value.directory or value.id ~= nil
         end
         return value.id ~= nil
-    elseif kind == "active" then
-        if
-            item.id == "density"
-            or item.id == "cycle_sort"
-            or item.id == "next_header"
-            or item.id == "previous_header"
-            or item.id == "refresh"
-        then
-            return true
-        end
-        if item.id == "expand_all" then
-            return true
-        end
-        if item.id == "focus" then
-            return value.kind == "agent" and value.current == true
-        end
-        return value.kind == "session" or value.kind == "agent"
     elseif kind == "restore" then
         if item.id == "density" then
             return true
@@ -298,11 +203,7 @@ end
 
 function M.footer(kind, mode, mappings, options)
     local action_help = get_action_help(options)
-    if
-        action_help == false
-        or action_help.enabled == false
-        or action_help.footer == false
-    then
+    if action_help == false or action_help.enabled == false or action_help.footer == false then
         return nil
     end
 

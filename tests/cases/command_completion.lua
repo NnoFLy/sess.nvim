@@ -30,3 +30,7 @@ for _, value in ipairs(deleted_matches) do
     end
 end
 assert(found_deleted, "deleted-session completion should escape spaces")
+
+local subcommands = vim.fn.getcompletion("Sess ", "cmdline")
+assert(not vim.list_contains(subcommands, "active"))
+assert(vim.list_contains(subcommands, "list"))

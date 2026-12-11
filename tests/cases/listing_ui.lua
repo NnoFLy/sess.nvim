@@ -16,6 +16,20 @@ assert(vim.list_contains(names, "healthy"))
 assert(#warnings > 0 and warnings[1]:match("broken"))
 
 -- Test the adapter contract without installing Telescope or its dependencies.
+package.loaded["telescope"] = {
+    register_extension = function(extension)
+        return extension
+    end,
+}
+package.loaded["telescope.actions"] = {}
+package.loaded["telescope.actions.state"] = {}
+package.loaded["telescope.config"] =
+    { values = {
+        generic_sorter = function()
+            return {}
+        end,
+    } }
+package.loaded["telescope.pickers"] = {}
 package.loaded["telescope.finders"] = {
     new_table = function(options)
         return options
@@ -26,3 +40,8 @@ local before = #warnings
 local finder = require("telescope._extensions.sess.finders").generate_new_finder()
 fixture.equal(1, #finder.results)
 assert(#warnings > before and warnings[#warnings]:match("broken"))
+
+local extension = require("telescope._extensions.sess")
+assert(extension.exports.active == nil)
+assert(type(extension.exports.sess) == "function")
+assert(type(extension.exports.restore) == "function")

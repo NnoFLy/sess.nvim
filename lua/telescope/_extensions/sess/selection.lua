@@ -9,13 +9,11 @@ function M.key(value)
     if not value then
         return nil
     end
-    local id = value.id or value.session_id
+    local id = value.id
     if value.key ~= nil or id then
         return {
             key = value.key,
             id = id,
-            kind = value.kind,
-            agent_id = value.agent_id,
         }
     end
     if value.directory and value.path then
@@ -31,11 +29,7 @@ local function same_key(left, right)
     if left.key ~= nil or right.key ~= nil then
         return left.key == right.key
     end
-    return left.id == right.id
-        and left.kind == right.kind
-        and left.agent_id == right.agent_id
-        and left.directory == right.directory
-        and left.path == right.path
+    return left.id == right.id and left.directory == right.directory and left.path == right.path
 end
 
 local function select_manager_entry(picker, index)
@@ -50,7 +44,7 @@ local function select_manager_entry(picker, index)
     return true
 end
 
-local function restore_from_manager(picker, key, opts)
+local function restore_from_manager(picker, key)
     local manager = picker.manager
     if
         type(manager) ~= "table"
@@ -61,22 +55,11 @@ local function restore_from_manager(picker, key, opts)
     end
 
     local count = manager:num_results()
-    local function find(match_parent)
-        for index = 1, count do
-            local ok, entry = pcall(manager.get_entry, manager, index)
-            local value = ok and row_value(entry) or nil
-            if same_key(M.key(value), key) then
-                return select_manager_entry(picker, index)
-            end
-            if match_parent and value and value.session_id == key.id and value.kind == "session" then
-                return select_manager_entry(picker, index)
-            end
+    for index = 1, count do
+        local ok, entry = pcall(manager.get_entry, manager, index)
+        if ok and same_key(M.key(row_value(entry)), key) then
+            return select_manager_entry(picker, index)
         end
-        return false
-    end
-
-    if find(false) or (opts and opts.parent and find(true)) then
-        return true
     end
 
     -- A successful mutation can remove the selected row. Let Telescope select
@@ -103,7 +86,7 @@ function M.current_key(picker)
     return ok and M.key(row_value(selected)) or nil
 end
 
-function M.restore(picker, finder, key, opts)
+function M.restore(picker, finder, key)
     if type(picker.set_selection) ~= "function" or not key then
         return false
     end
@@ -111,7 +94,7 @@ function M.restore(picker, finder, key, opts)
     -- Finder results are not necessarily in display order. Once Telescope has
     -- completed the refresh, restore by manager position rather than by the
     -- raw finder index, otherwise selection can jump to a neighbouring row.
-    local managed = restore_from_manager(picker, key, opts)
+    local managed = restore_from_manager(picker, key)
     if managed ~= nil then
         return managed
     end
@@ -121,16 +104,6 @@ function M.restore(picker, finder, key, opts)
         if same_key(M.key(row_value(row)), key) then
             pcall(picker.set_selection, picker, index)
             return true
-        end
-    end
-
-    if opts and opts.parent then
-        for index, row in ipairs(rows) do
-            local value = row_value(row)
-            if value and value.session_id == key.id and value.kind == "session" then
-                pcall(picker.set_selection, picker, index)
-                return true
-            end
         end
     end
 
@@ -164,14 +137,13 @@ function M.is_attached(picker)
     return picker and picker._sess_selection_restore_attached == true
 end
 
-function M.queue(picker, finder, key, opts)
+function M.queue(picker, finder, key)
     if not picker or not key then
         return
     end
     picker._sess_pending_selection_restore = {
         finder = finder,
         key = key,
-        opts = opts,
     }
 end
 
@@ -181,7 +153,7 @@ function M.restore_pending(picker)
         return false
     end
     picker._sess_pending_selection_restore = nil
-    return M.restore(picker, picker.finder or pending.finder, pending.key, pending.opts)
+    return M.restore(picker, picker.finder or pending.finder, pending.key)
 end
 
 function M.cancel(picker)

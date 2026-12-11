@@ -9,7 +9,6 @@ package.loaded["telescope._extensions.sess.config"] = {
     values = {
         display = {
             show_metadata = true,
-            show_agent_summary = true,
             path_style = "full",
             highlights = { agent = "SessTestAgent" },
         },
@@ -81,20 +80,16 @@ assert(narrow:find("界面", 1, true))
 assert(narrow:find("…", 1, true))
 assert(not narrow:find(session.metadata.cwd, 1, true))
 
-local rows = finders.build_active_entries(
-    { session },
-    {
-        wide = {
-            { id = "agent", name = "代理", status = "working", info = "reviewing" },
-        },
+local rows = require("sess.ui.rows").build_active({
+    sessions = { session },
+    agents_by_id = {
+        wide = { { id = "agent", name = "代理", status = "working", info = "reviewing" } },
     },
-    { wide = true },
-    session.id,
-    { wide = "agent" },
-    { wide = "@a" },
-    nil,
-    { available_width = 200 }
-)
+    expanded = { wide = true },
+    current_id = session.id,
+    focused_by_id = { wide = "agent" },
+    marks_by_id = { wide = "@a" },
+}, { available_width = 200, highlights = { agent = "SessTestAgent" } })
 assert(rows[1].display:find("@a", 1, true))
 local agent_status_start = assert(rows[1].display:find("  agents: 1 working", 1, true))
 assert(vim.fn.strdisplaywidth(rows[1].display) == 200)

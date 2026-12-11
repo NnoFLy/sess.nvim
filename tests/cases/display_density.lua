@@ -61,17 +61,6 @@ local full = finders.format_session_display(home_session, {
     display = { available_width = 120, path_style = "full" },
 })
 assert(full:find(home_session.metadata.cwd, 1, true))
-local active_full = finders.build_active_entries(
-    { home_session },
-    {},
-    {},
-    nil,
-    {},
-    {},
-    nil,
-    { available_width = 120, path_style = "full", highlights = {} }
-)
-assert(active_full[1].display:find(home_session.metadata.cwd, 1, true), active_full[1].display)
 
 local detailed = finders.format_session_display(session, {
     display = {
@@ -94,35 +83,3 @@ local ascii = finders.format_session_display(session, {
 })
 assert(not ascii:find("★", 1, true))
 assert(ascii:find(".", 1, true))
-
-local dashboard_snapshot = { sessions = {}, agents_by_id = {} }
-config.setup({ display = { icons = false, ascii_fallback = false } })
-assert(
-    finders.active_dashboard_title(dashboard_snapshot)
-        == "ACTIVE SESSIONS | 0 sessions | 0 agents"
-)
-config.setup({ display = { icons = true, ascii_fallback = true } })
-assert(
-    finders.active_dashboard_title(dashboard_snapshot)
-        == "ACTIVE SESSIONS | 0 sessions | 0 agents"
-)
-
-local rows = finders.build_active_entries(
-    { session },
-    {},
-    {},
-    nil,
-    {},
-    {},
-    nil,
-    {
-        mode = "compact",
-        available_width = 40,
-        result_width = 40,
-        highlights = {},
-    }
-)
-assert(#rows == 1)
-assert(rows[1].display:find("density-session", 1, true))
-assert(rows[1].ordinal:find("/projects/density", 1, true))
-assert(rows[1].session.metadata.cwd == "/projects/density")

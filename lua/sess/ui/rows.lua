@@ -325,7 +325,6 @@ local function active_session_row(session, view, options, widths)
         previous = view.previous_id == session.id,
         agents = agents,
     })
-    local group_ordinal = search.ordinal(fields)
     local summary
     if options.show_agent_summary ~= false then
         summary = agent_summary(agents, loaded, stale, options.symbols.separator)
@@ -379,25 +378,11 @@ local function active_session_row(session, view, options, widths)
     end
     row.detail = row.detail_parts and parts_text(row.detail_parts) or nil
     row.search_fields = fields
-    row.ordinal = group_ordinal
-    row.active_group_fields = fields
-    row.active_group_ordinal = group_ordinal
-    return row, agents, mark, fields, group_ordinal
+    row.ordinal = search.ordinal(fields)
+    return row, agents, mark
 end
 
-local function active_agent_row(
-    session,
-    agent,
-    index,
-    count,
-    parent,
-    view,
-    options,
-    widths,
-    mark,
-    group_fields,
-    group_ordinal
-)
+local function active_agent_row(session, agent, index, count, parent, view, options, widths, mark)
     agent = type(agent) == "table" and agent or {}
     local state = status(agent.status)
     local branch = index == count and options.symbols.tree.last_branch
@@ -465,8 +450,6 @@ local function active_agent_row(
     row.display = parts_text(parts)
     row.search_fields = fields
     row.ordinal = search.ordinal(fields)
-    row.active_group_fields = group_fields
-    row.active_group_ordinal = group_ordinal
     return row
 end
 
@@ -566,20 +549,19 @@ function M.build_active(view, options)
     for _, session in ipairs(sessions) do
         local session_key = M.session_key(session.id)
         local is_expanded = expanded[session_key] == true or expanded[session.id] == true
-        local header, agents, mark, group_fields, group_ordinal =
-            active_session_row(session, view, {
-                expanded = is_expanded,
-                available_width = options.available_width,
-                symbols = options.symbols,
-                highlights = options.highlights,
-                show_metadata = options.show_metadata,
-                path_style = options.path_style,
-                path_on_second_line = options.path_on_second_line,
-                details_by_id = options.details_by_id,
-                show_pinned = options.show_pinned,
-                show_previous = options.show_previous,
-                show_agent_summary = options.show_agent_summary,
-            }, widths)
+        local header, agents, mark = active_session_row(session, view, {
+            expanded = is_expanded,
+            available_width = options.available_width,
+            symbols = options.symbols,
+            highlights = options.highlights,
+            show_metadata = options.show_metadata,
+            path_style = options.path_style,
+            path_on_second_line = options.path_on_second_line,
+            details_by_id = options.details_by_id,
+            show_pinned = options.show_pinned,
+            show_previous = options.show_previous,
+            show_agent_summary = options.show_agent_summary,
+        }, widths)
         rows[#rows + 1] = header
         if is_expanded then
             local tabs = options.tabs_by_id and options.tabs_by_id[session.id] or {}
@@ -640,9 +622,7 @@ function M.build_active(view, options)
                     view,
                     options,
                     widths,
-                    mark,
-                    group_fields,
-                    group_ordinal
+                    mark
                 )
             end
         end
