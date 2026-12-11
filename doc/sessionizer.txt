@@ -19,7 +19,7 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
         auto_save = true,
         integrations = {
             git = { enabled = true },
-            tmux = { server = nil, history_limit = 2000 },
+            tmux = { server = nil, history_limit = 2000, aliases = {} },
         },
         exclude_filetypes = { "gitcommit" },
         log_level = "info", -- debug | info | warn | error
@@ -338,10 +338,10 @@ COMMANDS                                                     *sess-commands*
     An undetermined agent status is displayed as unknown. A diagnostic from a
     completed refresh is reported once while it persists in the open sidebar.
     Each session shows its name and indicators above its working directory.
-    With RGB colors enabled, both rows of a session header share a background
-    tint that alternates by session. The tints use the Normal background when
-    available and fall back to black or white according to 'background'.
-    Override SessSidebarStripe and SessSidebarStripeAlt to customize them.
+    With RGB colors enabled, both lines of every session header use the same
+    tint. Sess uses the Normal background when available and falls back to
+    black or white according to 'background'. Override SessSidebarStripe to
+    customize the tint.
     SessSidebarCursorLine controls the cursor highlight, which
     uses an underline by default so it stays visible on shaded rows.
     When a Git summary is available, the directory appears beside the name.
@@ -782,15 +782,29 @@ caps the retained rows included in Sess history captures. Existing panes
 keep their original tmux retention. Zero captures only the visible pane and
 disables history retention in new panes.
 
+The integrations.tmux.aliases option maps shell identifiers to Bash function
+bodies. It defaults to an empty table. Sess installs the functions after
+~/.bashrc and replaces Bash aliases with the same names. This applies only to
+new interactive |:Sess-term| panes using Bash without extra shell arguments.
+Reattaching does not reinstall functions, and explicit commands are unaffected.
+
+In those Bash shells, `sess_editor` prints the local Neovim socket path for
+the last Sess attachment, or returns nonzero if no socket was recorded.
+It does not check whether that editor is still reachable. The name
+`sess_editor` is reserved. See the README for an example that opens files in
+Neovim from the terminal.
+
 Neovim's local terminal job is a tmux client. Hiding or deleting its buffer,
 switching sessions, closing Neovim, and editor crashes leave the tmux workload
 and its output intact. Loading a session, including startup resume or a load of
 the current session, discovers terminals in tmux by the Sess session ID.
 It opens missing views of running workloads and keeps existing live views.
-When a workload exits, its final output stays visible. Press Enter in Terminal
-mode to dismiss the local view, or use CTRL-\ CTRL-N to switch to Normal mode
-and inspect the output. If the terminal is in Neovim's last window, dismissing
-it closes the buffer and keeps the editor open.
+When :Sess term starts a shell without a command, the live view closes when
+the shell exits. A command's final output stays visible. Press Enter in
+Terminal mode to close the view, or use CTRL-\ CTRL-N to inspect the output in
+Normal mode. In Neovim's last window, closing the view deletes the terminal
+buffer without closing the editor. In either case, the exit result and
+history remain available in |:Sess-terms|.
 Discovery and attachment failures are diagnostics. Loading continues
 with the available editor state.
 After an attachment error, use |:Sess-terms| to open the running workload or

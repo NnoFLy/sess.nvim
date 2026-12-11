@@ -13,7 +13,7 @@ local defaults = {
     exclude_filetypes = { "gitcommit" },
     store_path = vim.fn.stdpath("data") .. "/sess.nvim",
     hooks = {},
-    integrations = { git = { enabled = true }, tmux = { history_limit = 2000 } },
+    integrations = { git = { enabled = true }, tmux = { history_limit = 2000, aliases = {} } },
     marks = {
         enabled = true,
         keymaps = {
@@ -221,7 +221,7 @@ local function validate_integrations(integrations)
         return false, "integrations.tmux must be a table"
     end
     for name in pairs(tmux) do
-        if name ~= "server" and name ~= "history_limit" then
+        if name ~= "server" and name ~= "history_limit" and name ~= "aliases" then
             return false, "unknown tmux integration option: " .. tostring(name)
         end
     end
@@ -241,6 +241,21 @@ local function validate_integrations(integrations)
     local limit = tmux.history_limit
     if type(limit) ~= "number" or limit < 0 or limit > 100000 or limit % 1 ~= 0 then
         return false, "integrations.tmux.history_limit must be an integer from 0 to 100000"
+    end
+    local aliases = tmux.aliases
+    if type(aliases) ~= "table" then
+        return false, "integrations.tmux.aliases must be a table"
+    end
+    for name, body in pairs(aliases) do
+        if type(name) ~= "string" or not name:match("^[a-zA-Z_][a-zA-Z0-9_]*$") then
+            return false, "integrations.tmux.aliases keys must be shell identifiers"
+        end
+        if name == "sess_editor" then
+            return false, "integrations.tmux.aliases cannot redefine sess_editor"
+        end
+        if type(body) ~= "string" or body:find("\0", 1, true) then
+            return false, "integrations.tmux.aliases values must be shell function bodies"
+        end
     end
     return true
 end

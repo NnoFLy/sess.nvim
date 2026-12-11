@@ -140,10 +140,9 @@ Managed terminal views also refresh the sidebar when they open or report new
 output, pane titles, or workload changes.
 It picks up agents that start or stop inside an open shell or tmux pane.
 Each session shows its name and indicators above its working directory.
-With RGB colors enabled, both rows of a session header share a background
-tint that alternates by session. Transparent colorschemes use a dark or light
-fallback base.
-Customize the tints with `SessSidebarStripe` and `SessSidebarStripeAlt`.
+With RGB colors enabled, both lines of every session header use the same
+tint. Transparent colorschemes use a dark or light fallback background.
+Customize the tint with `SessSidebarStripe`.
 When a Git summary is available, the directory appears beside the name and the
 second line shows the branch and color-coded counts, such as
 `main ↑2 +1 ~3 ?4`. `↑` counts commits ahead of the configured upstream.
@@ -377,10 +376,11 @@ or `:0tab Sess term` to open the first tab.
 `:Sess terms` opens a native list without Telescope and shows each terminal's
 process name when available. **Open** focuses or opens a running terminal.
 **Open history** takes a separate styled snapshot of retained output
-with normal-mode search and yank. Reopen it for newer output. When a workload
-exits, its final output stays visible. Press Enter in Terminal mode to dismiss
-the local view, or use `Ctrl-\ Ctrl-N` to switch to Normal mode and inspect the
-output. Its exit result and history remain available in `:Sess terms`.
+with normal-mode search and yank. Reopen it for newer output. When `:Sess term`
+starts a shell without a command, the live view closes when the shell exits.
+A command's final output stays visible. Press Enter in Terminal mode to close
+the view, or use `Ctrl-\ Ctrl-N` to inspect the output in Normal mode.
+In either case, the exit result and history remain available in `:Sess terms`.
 **Stop** ends a running workload
 after confirmation and keeps its output. **Remove** confirms before discarding
 the terminal and its history, including stopping the workload if it is running.
@@ -438,6 +438,47 @@ even if no local view is open. Deleting any session prompts before removing its
 persistent terminals and history. Restoring a deleted Sess session recovers its
 editor snapshot. Terminal and history data removed from tmux cannot be recovered
 from that snapshot.
+
+#### Shell aliases
+
+`integrations.tmux.aliases` is an opt-in table of Bash function bodies, keyed by
+command name. Sess installs them after `~/.bashrc` in new interactive
+`:Sess term` panes when Neovim's `shell` is Bash without extra arguments. It
+leaves existing panes, other shells, and `:Sess term {command}` alone. Use
+`"$@"` to forward arguments, and `command` to bypass the function.
+
+The `integrations.tmux.aliases.nvim` example below opens files in the Neovim
+instance that last attached to the pane. It runs `nvim` normally if the editor
+is unreachable, no arguments are supplied, or any argument is an option.
+
+```lua
+require("sess").setup({
+    integrations = {
+        tmux = {
+            aliases = {
+                nvim = [[
+local editor path
+local -a files=()
+for path in "$@"; do
+    case "$path" in
+        ''|-*|+*) command nvim "$@"; return ;;
+        /*) files+=("$path") ;;
+        *) files+=("$PWD/$path") ;;
+    esac
+done
+
+if (( $# > 0 )) && editor=$(sess_editor) &&
+    command nvim --server "$editor" --remote-expr 1 >/dev/null 2>&1; then
+    command nvim --clean --cmd cquit --server "$editor" --remote-tab "${files[@]}"
+else
+    command nvim "$@"
+fi
+]],
+            },
+        },
+    },
+})
+```
 
 ## Safe switching
 

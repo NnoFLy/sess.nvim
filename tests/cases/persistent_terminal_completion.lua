@@ -55,14 +55,10 @@ local ok, err = xpcall(function()
     vim.api.nvim_chan_send(client, "printf 'FINAL OUTPUT\\n'; exit 0\r")
     assert(
         vim.wait(3000, function()
-            return views.agent_workload(live, client) == false
+            return not vim.api.nvim_buf_is_valid(live)
         end),
-        "the finished pane still had a live workload"
+        "the finished shell did not close its view automatically"
     )
-    assert(vim.api.nvim_win_is_valid(live_win) and vim.api.nvim_win_is_valid(split))
-    local lines = vim.api.nvim_buf_get_lines(live, 0, -1, false)
-    assert(table.concat(lines, "\n"):find("FINAL OUTPUT", 1, true))
-    vim.api.nvim_buf_delete(live, { force = true })
     assert(not vim.api.nvim_win_is_valid(live_win) and not vim.api.nvim_win_is_valid(split))
     fixture.equal(file, vim.api.nvim_win_get_buf(original))
     fixture.equal({ "unsaved work" }, vim.api.nvim_buf_get_lines(file, 0, -1, false))
@@ -85,6 +81,22 @@ local ok, err = xpcall(function()
         return table.concat(lines, "\n"):find("FINAL OUTPUT", 1, true)
     end))
 
+    local running, run_err = operations.create("read done; printf 'COMMAND OUTPUT\\n'; exit 8")
+    assert(running, run_err)
+    local command_buf = vim.api.nvim_get_current_buf()
+    local command_client = vim.b[command_buf].terminal_job_id
+    vim.api.nvim_chan_send(command_client, "done\r")
+    assert(
+        vim.wait(3000, function()
+            local output = table.concat(vim.api.nvim_buf_get_lines(command_buf, 0, -1, false), "\n")
+            return views.agent_workload(command_buf, command_client) == false
+                and output:find("COMMAND OUTPUT", 1, true)
+                and output:find("Press Enter", 1, true)
+        end),
+        "the finished command did not leave its output and dismissal prompt visible"
+    )
+    vim.api.nvim_buf_delete(command_buf, { force = true })
+
     local started, start_err, immediate = operations.create("printf 'IMMEDIATE OUTPUT\\n'; exit 7")
     assert(started, start_err)
     local sole_win = vim.api.nvim_get_current_win()
@@ -95,8 +107,8 @@ local ok, err = xpcall(function()
         if views.agent_workload(sole_buf, sole_client) ~= false then
             return false
         end
-        local output = vim.api.nvim_buf_get_lines(sole_buf, 0, -1, false)
-        return table.concat(output, "\n"):find("IMMEDIATE OUTPUT", 1, true)
+        local output = table.concat(vim.api.nvim_buf_get_lines(sole_buf, 0, -1, false), "\n")
+        return output:find("IMMEDIATE OUTPUT", 1, true) and output:find("Press Enter", 1, true)
     end)
     if not visible then
         local output = vim.api.nvim_buf_get_lines(sole_buf, 0, -1, false)

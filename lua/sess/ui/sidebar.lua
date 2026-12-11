@@ -59,7 +59,6 @@ local state = {
 local namespace = vim.api.nvim_create_namespace("sess-sidebar")
 local sidebar_group = vim.api.nvim_create_augroup("sess-sidebar", { clear = false })
 local sidebar_buffer_name = "Sess Sidebar"
-local session_backgrounds = { "SessSidebarStripe", "SessSidebarStripeAlt" }
 
 -- Sidebar rendering must remain usable when Telescope is not installed. Keep
 -- these links defaulted so users can override them without losing semantic
@@ -87,7 +86,6 @@ local sidebar_highlights = {
     SessSidebarGitUntracked = "DiagnosticInfo",
     SessSidebarCursorLine = "SessSidebarCursorLineDefault",
     SessSidebarStripe = "SessSidebarStripeDefault",
-    SessSidebarStripeAlt = "SessSidebarStripeAltDefault",
 }
 
 local function tint_background(bg, fg, amount)
@@ -110,8 +108,7 @@ local function setup_highlights()
     local dark = vim.o.background == "dark"
     local bg = normal.bg or (dark and 0 or 0xffffff)
     local fg = normal.fg or (dark and 0xffffff or 0)
-    vim.api.nvim_set_hl(0, "SessSidebarStripeDefault", { bg = tint_background(bg, fg, 0.08) })
-    vim.api.nvim_set_hl(0, "SessSidebarStripeAltDefault", { bg = tint_background(bg, fg, 0.04) })
+    vim.api.nvim_set_hl(0, "SessSidebarStripeDefault", { bg = tint_background(bg, fg, 0.12) })
 
     -- On shaded rows the line highlight supplies the background, so the
     -- cursor line needs a text attribute to stay visible.
@@ -512,13 +509,8 @@ local function render(candidate, selected, force_selection, allow_scroll)
         if show_heading then
             apply_highlights(0, { { text = lines[1], highlight = "SessSidebarTitle" } })
         end
-        local session_index = 0
         for index, row in ipairs(candidate) do
-            local background
-            if row.kind == "session" then
-                background = session_backgrounds[session_index % #session_backgrounds + 1]
-                session_index = session_index + 1
-            end
+            local background = row.kind == "session" and "SessSidebarStripe" or nil
             local line = row_lines[index] - 1
             apply_highlights(line, row.display_parts, background)
             if row.detail then

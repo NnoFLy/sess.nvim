@@ -13,7 +13,6 @@ api.active.snapshot_async = function(callback)
 end
 
 local stripe = "SessSidebarStripe"
-local stripe_alt = "SessSidebarStripeAlt"
 local function background(group)
     return vim.api.nvim_get_hl(0, { name = group, link = false }).bg
 end
@@ -21,13 +20,11 @@ end
 vim.api.nvim_set_hl(0, "Normal", { bg = 0x000000, fg = 0xffffff })
 vim.api.nvim_exec_autocmds("ColorScheme", {})
 local dark_stripe = assert(background(stripe))
-assert(dark_stripe > 0x000000 and dark_stripe < 0x333333)
-local dark_alt = assert(background(stripe_alt))
-assert(dark_alt > 0x000000 and dark_alt < dark_stripe)
+assert(dark_stripe > 0x141414 and dark_stripe < 0x333333)
 vim.api.nvim_set_hl(0, "Normal", { bg = 0xffffff, fg = 0x000000 })
 vim.api.nvim_exec_autocmds("ColorScheme", {})
 local light_stripe = assert(background(stripe))
-assert(light_stripe < 0xffffff and light_stripe > 0xcccccc)
+assert(light_stripe < 0xebebeb and light_stripe > 0xcccccc)
 vim.o.background = "light"
 vim.api.nvim_set_hl(0, "Normal", { fg = 0x000000 })
 vim.api.nvim_exec_autocmds("ColorScheme", {})
@@ -36,7 +33,6 @@ vim.o.background = "dark"
 vim.api.nvim_set_hl(0, "Normal", { fg = 0xffffff })
 vim.api.nvim_exec_autocmds("ColorScheme", {})
 fixture.equal(dark_stripe, background(stripe))
-fixture.equal(dark_alt, background(stripe_alt))
 
 local namespace = vim.api.nvim_get_namespaces()["sess-sidebar"]
 local function shaded_lines(buf)
@@ -112,10 +108,7 @@ for _, mode in ipairs({ "all", "none", "current" }) do
     assert(sidebar.refresh())
     assert(not has_agent(buf, "agent-one"), "refresh must preserve manual collapse")
     fixture.equal(mode ~= "none", has_agent(buf, "agent-two"))
-    fixture.equal(
-        { [3] = stripe, [4] = stripe, [5] = stripe_alt, [6] = stripe_alt },
-        shaded_lines(buf)
-    )
+    fixture.equal({ [3] = stripe, [4] = stripe, [5] = stripe, [6] = stripe }, shaded_lines(buf))
     assert(sidebar.refresh())
     fixture.equal(mode ~= "none", has_agent(buf, "agent-two"))
     assert(sidebar.close())

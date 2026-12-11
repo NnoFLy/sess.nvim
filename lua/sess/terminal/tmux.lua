@@ -1,7 +1,7 @@
 local opts = require("sess.api.opts")
 local storage = require("sess.storage")
 
-local M = {}
+local M = { completion_prompt = "Press Enter to close." }
 local uv = vim.uv
 local legacy_prefix = "sess-v1-"
 local bootstrap_window = "sess-bootstrap"
@@ -25,6 +25,7 @@ local fields = table.concat({
     pane_command,
     "==:#{window_name}," .. bootstrap_window,
     "s/[^a-f0-9]/?/g:@sess-start-cwd",
+    "==:#{@sess-interactive},1",
 }, "}|#{")
 local format = "#{" .. fields .. "}"
 
@@ -121,7 +122,7 @@ local function record(line, prefix)
     local name, session, windows, window, panes, linked, pane, pid, dead, status, signal, finished, server, command, bootstrap =
         unpack(values, 1, 15)
     local token, owner = ownership(name, prefix)
-    if #values ~= 16 or not token then
+    if #values ~= 17 or not token then
         return nil, owner
     end
     if
@@ -157,6 +158,7 @@ local function record(line, prefix)
         finished = tonumber(finished),
         command = command ~= "" and command:sub(1, 48) or nil,
         start_cwd = decode_path(values[16]),
+        interactive = values[17] == "1" or nil,
     }
 end
 
@@ -523,7 +525,8 @@ end
 -- strips it and invokes the prebuilt shell argument vector.
 local launch = [=[
 cwd=${1%x}
-shift
+rc=${2%x}
+shift 2
 unset NVIM NVIM_LISTEN_ADDRESS
 cd "$cwd" || exit 126
 count=$#
@@ -533,11 +536,16 @@ while [ "$count" -gt 0 ]; do
     set -- "$@" "$arg"
     count=$((count - 1))
 done
+if [ -n "$rc" ]; then
+    exec "$@" 3<<SESS_BASHRC
+$rc
+SESS_BASHRC
+fi
 exec "$@"
 ]=]
 
 local env_with_chdir
-local function launch_args(cwd)
+local function launch_args(cwd, bash_rc)
     if env_with_chdir == nil then
         local ok, supported = pcall(function()
             local process = vim.system({ "/usr/bin/env", "-C", "/", "/bin/sh", "-c", ":" })
@@ -546,7 +554,7 @@ local function launch_args(cwd)
         env_with_chdir = ok and supported
     end
 
-    local args = { "/bin/sh", "-c", launch, "sess-terminal", cwd .. "x" }
+    local args = { "/bin/sh", "-c", launch, "sess-terminal", cwd .. "x", (bash_rc or "") .. "x" }
     if env_with_chdir then
         -- tmux 3.8 can fork from a deleted server cwd. Enter the project before
         -- starting a shell. The "/." keeps a trailing semicolon out of tmux's parser.
@@ -589,6 +597,41 @@ local function hex(value)
     end))
 end
 
+local editor_option = "@sess-editor"
+
+local function bash_alias_rc(aliases)
+    local lines = {
+        -- Bash has opened its own copy of this descriptor to read the rc file.
+        [=[
+exec 3<&-
+if [[ -r ~/.bashrc ]]; then
+    builtin source ~/.bashrc
+fi
+builtin unalias sess_editor 2>/dev/null || true
+function sess_editor {
+    local socket=${TMUX-} encoded address= byte
+    [[ -n "$socket" && -n "${TMUX_PANE-}" ]] || return 1
+    socket=${socket%,*}
+    encoded=$(command tmux -S "${socket%,*}" -N show-options -pqv -t "$TMUX_PANE" @sess-editor) || return 1
+    [[ "$encoded" =~ ^([0-9a-f]{2})+$ ]] || return 1
+    while [[ -n "$encoded" ]]; do
+        printf -v byte '%b' "\\x${encoded:0:2}"
+        address+=$byte
+        encoded=${encoded:2}
+    done
+    printf '%s\n' "$address"
+}
+]=],
+    }
+    local names = vim.tbl_keys(aliases)
+    table.sort(names)
+    for _, name in ipairs(names) do
+        lines[#lines + 1] = "builtin unalias " .. name .. " 2>/dev/null || true"
+        lines[#lines + 1] = "function " .. name .. " {\n:\n" .. aliases[name] .. "\n}"
+    end
+    return table.concat(lines, "\n")
+end
+
 function M.create(owner, cwd, shell, command, command_flags)
     if not (uv.getuid and uv.getuid()) then
         return nil, "persistent terminals require a local Unix session store"
@@ -611,9 +654,14 @@ function M.create(owner, cwd, shell, command, command_flags)
             "persistent terminal requires a valid session, cwd, shell executable, and command"
     end
     shell_args[1] = vim.fn.fnamemodify(executable, ":p")
+    local bash_rc
+    local aliases = opts.get().integrations.tmux.aliases
     if command ~= "" then
         vim.list_extend(shell_args, shell_words(command_flags or "-c"))
         shell_args[#shell_args + 1] = command
+    elseif next(aliases) and #shell_args == 1 and vim.fs.basename(shell_args[1]) == "bash" then
+        bash_rc = bash_alias_rc(aliases)
+        vim.list_extend(shell_args, { "--rcfile", "/dev/fd/3", "-i" })
     end
     local namespace, err = store_namespace()
     if not namespace then
@@ -648,6 +696,7 @@ function M.create(owner, cwd, shell, command, command_flags)
         { "detach-on-destroy", "on" },
         { "history-limit", tostring(opts.get().integrations.tmux.history_limit) },
         { "@sess-start-cwd", hex(cwd) },
+        { "@sess-interactive", command == "" and "1" or "0" },
     }) do
         vim.list_extend(args, { ";", "set-option", "-t", target, option[1], option[2] })
     end
@@ -658,13 +707,16 @@ function M.create(owner, cwd, shell, command, command_flags)
         "-t",
         target .. "{start}",
     })
-    vim.list_extend(args, launch_args(cwd))
+    vim.list_extend(args, launch_args(cwd, bash_rc))
     vim.list_extend(
         args,
         vim.tbl_map(function(arg)
             return arg .. "x"
         end, shell_args)
     )
+    if bash_rc then
+        vim.list_extend(args, { ";", "set-option", "-p", "-t", target, editor_option, "enabled" })
+    end
     vim.list_extend(args, {
         ";",
         "set-option",
@@ -673,6 +725,13 @@ function M.create(owner, cwd, shell, command, command_flags)
         target,
         "remain-on-exit",
         "on",
+        ";",
+        "set-option",
+        "-w",
+        "-t",
+        target,
+        "remain-on-exit-format",
+        command == "" and "" or M.completion_prompt,
         ";",
         "set-option",
         "-w",
@@ -763,7 +822,16 @@ function M.attach(expected)
         .. target
         .. " key-table root; set-option -t "
         .. target
-        .. " mouse on; attach-session -E -t ="
+        .. " mouse on; "
+    -- Keep the target in the pane, not in the persistent shell's environment.
+    -- Hex lets even socket paths with spaces cross tmux's command parser intact.
+    local address = vim.v.servername
+    local value = address:sub(1, 1) == "/" and not address:find("%c") and hex(address) or "enabled"
+    local pane = expected.pane
+    local set_editor = ("set-option -p -t %s %s %s"):format(pane, editor_option, value)
+    action = action
+        .. ("if-shell -F -t %s '#{!=:#{%s},}' '%s'; "):format(pane, editor_option, set_editor)
+        .. "attach-session -E -t ="
         .. expected.name
     local args, err = guarded(expected, action, "running")
     return args, err

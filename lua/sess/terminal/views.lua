@@ -14,6 +14,16 @@ local function can_dismiss(buf)
         and not scope.is_busy()
 end
 
+local function close_completed(buf, association)
+    if views[buf] ~= association or not can_dismiss(buf) then
+        return
+    end
+    local ok, err = pcall(vim.api.nvim_buf_delete, buf, { force = true })
+    if not ok then
+        log.warn("could not close completed persistent terminal view: " .. tostring(err))
+    end
+end
+
 local dismiss_namespace = vim.api.nvim_create_namespace("sess.terminal.dismiss")
 local escape_buf
 local function dismiss_on_key(key, typed)
@@ -43,12 +53,7 @@ local function dismiss_on_key(key, typed)
         return
     end
     vim.schedule(function()
-        if views[buf] == association and can_dismiss(buf) then
-            local ok, err = pcall(vim.api.nvim_buf_delete, buf, { force = true })
-            if not ok then
-                log.warn("could not close completed persistent terminal view: " .. tostring(err))
-            end
-        end
+        close_completed(buf, association)
     end)
     return ""
 end
@@ -297,7 +302,11 @@ local function watch_pane(buf, association)
                 or (previous and previous.title) ~= (workload and workload.title)
             association.changedtick = tick
             if completed then
-                mark_completed(association)
+                if association.record.interactive then
+                    close_completed(buf, association)
+                else
+                    mark_completed(association)
+                end
             else
                 watch_pane(buf, association)
             end
@@ -691,7 +700,7 @@ local function show_capture(record, label, placement)
     end
     return display(function(buf, association)
         vim.api.nvim_buf_set_name(buf, ("[Sess %s %s:%d]"):format(label, record.id:sub(1, 8), buf))
-        render_capture(buf, content)
+        render_capture(buf, completed and (content .. "\r\n" .. tmux.completion_prompt) or content)
         if completed then
             mark_completed(association)
         end
@@ -744,7 +753,7 @@ function M.open(expected, options)
         end
         record = completed
     end
-    if options.completed == "dismiss" then
+    if options.completed == "dismiss" and not record.interactive then
         return show_capture(record, "completed", options.placement)
     elseif options.completed == "history" then
         return M.history(record)
