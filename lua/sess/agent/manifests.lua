@@ -80,6 +80,7 @@ local codex_footer = "%f[^\n%z][ \t]+gpt%-[a-z0-9._-]+[^\n]- · [^\n]+"
 -- The leading activity glyph can blink between • and ◦ or be hidden.
 local codex_timer = " %(%d[%dhm ]*s"
 local codex_interrupt = codex_timer .. " • [^()\n]+ to interrupt%)"
+local codex_confirm = "^%s*press %S[^\n]- to confirm or %S[^\n]- to cancel"
 local codex_title_spinner = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
 local plan_footer_rules = {}
 local footer_line_start = "%f[^\n%z][ \t]*"
@@ -131,7 +132,8 @@ local codex_rules = {
         priority = 125,
         region = "last_non_empty",
         any = {
-            { regex = "^%s*press enter to confirm or esc to cancel%s*$" },
+            { regex = codex_confirm .. "%s*$" },
+            { regex = codex_confirm .. " or %S[^\n]- to open thread%s*$" },
             { regex = "^%s*enter to submit answer%s*$" },
             { regex = "^%s*enter to submit all%s*$" },
         },
@@ -178,6 +180,11 @@ local codex_rules = {
                     { regex = "^%s*•[ \t]+%S[^\n]*" .. codex_timer .. "%)%s*$" },
                     { regex = "^%s*◦[ \t]+%S[^\n]*" .. codex_timer .. "%)%s*$" },
                     { regex = "^%s*%a[^\n]*" .. codex_timer .. "%)%s*$" },
+                    {
+                        regex = "^%s*%S[^\n]*"
+                            .. codex_timer
+                            .. "%) · %d+ background terminals? running%s*$",
+                    },
                 },
             },
         },

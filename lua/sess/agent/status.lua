@@ -266,6 +266,16 @@ local function codex_regions(bottom, current)
         end
         activity_end = activity_end - 1
     end
+    -- Codex's status widget renders details with a branch prefix and indents
+    -- wrapped lines to the same column. Only step past anchored detail rows.
+    for index = activity_end, 1, -1 do
+        local line = bottom[index]
+        if vim.startswith(line, "  └ ") then
+            activity_end = index - 1
+        elseif not vim.startswith(line, "    ") then
+            break
+        end
+    end
     local footer = { unpack(bottom, footer_start) }
     return current, { bottom[activity_end] }, footer, found_prompt and footer or {}
 end

@@ -68,6 +68,24 @@ render(
     "working"
 )
 render("◦ Working (2s • esc to interrupt)\r\n\r\n› Explain this code" .. footer, "working")
+local composer = "\r\n\r\n────────────────────────\r\n› Ask Codex to do anything"
+    .. "\r\n────────────────────────"
+    .. model
+    .. "\r\n  ← for agents · ? for shortcuts"
+render(
+    "• Working (46s • esc to interrupt)\r\n  └ Tip: Use the desktop app."
+        .. "\r\n    Second line of the tip.\r\n\r\n⚠ Approaching a usage limit"
+        .. composer,
+    "working"
+)
+render("Working (4s) · 1 background terminal running" .. composer, "working")
+render(
+    "• Working (2s • esc to interrupt)\r\n  └ Earlier detail\r\n• Here is the result"
+        .. "\r\n  └ A detail in the response"
+        .. composer,
+    "idle"
+)
+render("  └ A transcript detail\r\n    And another line." .. composer, "idle")
 vim.cmd("new")
 local background_win = vim.api.nvim_get_current_win()
 render(
@@ -89,6 +107,10 @@ render(
 render("› Allow command? [y/n]\r\n• The command finished", "unknown")
 render("› Explain how to press esc to cancel", "idle")
 render("Answer these questions\r\n  enter to submit all", "blocked")
+render(
+    "Would you like to grant these permissions?\r\n  Press y to confirm or n to cancel or t to open thread",
+    "blocked"
+)
 render("• Reconnect failed — check the endpoint, then relaunch (2s)", "unknown")
 render("Working...", "working")
 render(

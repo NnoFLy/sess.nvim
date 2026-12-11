@@ -40,6 +40,14 @@ while True:
         os.write(1, b"\x1b[2J\x1b[HAnswer these questions\r\n  enter to submit all")
     elif key == b"v":
         os.write(1, b"\x1b[2J\x1b[H" + ("› " + sys.argv[1] + "\r\n  Plan mode").encode())
+    elif key == b"s":
+        os.write(1, b"\x1b[2J\x1b[H" + (
+            "• Working (46s • esc to interrupt)\r\n"
+            "  └ Tip: Use the desktop app.\r\n"
+            "    A wrapped detail.\r\n\r\n"
+            "────────────────────────\r\n› Ask Codex to do anything\r\n"
+            "────────────────────────\r\n  Plan mode"
+        ).encode())
     elif key == b"x" or not key:
         os.write(1, b"\x1b[?1049l")
         break
@@ -131,6 +139,14 @@ local ok, err = xpcall(function()
     command("select-pane", "-t", first, "-T", "Action Required")
     wait_status(first_buf, "idle", "screen", first_pid)
     wait_status(second_buf, "idle", "screen", second_pid)
+
+    command("send-keys", "-t", first, "-l", "s")
+    wait_status(first_buf, "working", "screen", first_pid)
+    wait_status(second_buf, "idle", "screen", second_pid)
+    command("send-keys", "-t", first, "-l", "v")
+    wait_status(first_buf, "done", "screen", first_pid)
+    assert(api.agent.focus(session.id, "terminal:" .. first_buf))
+    wait_status(first_buf, "idle", "screen", first_pid)
 
     -- A resize and a pane switch on the same client must sample that pane's
     -- live alternate screen. The second terminal stays independent.
