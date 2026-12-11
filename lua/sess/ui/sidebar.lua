@@ -715,7 +715,37 @@ local function on_git_session_enter(event)
     end)
 end
 
-local function request_refresh(options)
+local request_refresh
+local pending_terminal_refresh
+local function queue_terminal_refresh()
+    if not state.open or vim.v.exiting ~= vim.NIL or pending_terminal_refresh == state.instance then
+        return
+    end
+    local instance = state.instance
+    pending_terminal_refresh = instance
+    vim.schedule(function()
+        if pending_terminal_refresh == instance then
+            pending_terminal_refresh = nil
+        end
+        if
+            state.instance ~= instance
+            or not M.is_open()
+            or editor.is_transient_ui_suspended()
+            or state.switch_refresh == instance
+        then
+            return
+        end
+        local pending = state.pending_action or state.refresh_token
+        if pending then
+            -- Let the current snapshot or action finish before reading again.
+            pending.refresh_terminals = true
+        else
+            request_refresh()
+        end
+    end)
+end
+
+request_refresh = function(options)
     if not state.open or not valid_window(state.win) or state.refreshing then
         return false
     end
@@ -724,6 +754,14 @@ local function request_refresh(options)
     state.refresh_token = token
     local function alive()
         return state.open and state.instance == instance and state.refresh_token == token
+    end
+    local function finish()
+        state.refreshing = false
+        state.refresh_token = nil
+        state.cancel_task = nil
+        if token.refresh_terminals then
+            queue_terminal_refresh()
+        end
     end
     local function done(snapshot)
         if not alive() then
@@ -744,9 +782,7 @@ local function request_refresh(options)
             return rendered, render_err
         end)
         if alive() then
-            state.refreshing = false
-            state.refresh_token = nil
-            state.cancel_task = nil
+            finish()
         end
         if not called then
             report_error(committed)
@@ -760,17 +796,14 @@ local function request_refresh(options)
             if not alive() then
                 return
             end
-            state.refresh_token = nil
-            state.refreshing = false
-            state.cancel_task = nil
+            finish()
             report_error(err)
         end,
     }, options or {})
     local ok, cancel_or_err = pcall(api.active.snapshot_async, done, async_options)
     if not ok then
         if alive() then
-            state.refreshing = false
-            state.refresh_token = nil
+            finish()
         end
         report_error(cancel_or_err)
         return false
@@ -961,17 +994,6 @@ local function live_session(id)
     return nil, "selected session is no longer active"
 end
 
-local function refresh_terminal_rows()
-    if
-        M.is_open()
-        and not editor.is_transient_ui_suspended()
-        and state.switch_refresh ~= state.instance
-    then
-        cancel_refresh()
-        request_refresh()
-    end
-end
-
 -- The token spans prompts as well as lifecycle calls. Closing/reopening or a
 -- duplicate callback can never complete an action belonging to an old view.
 local function run_action(start, switch)
@@ -991,7 +1013,7 @@ local function run_action(start, switch)
                 vim.schedule(token.refresh_after_action)
             end
             if refresh and token.refresh_terminals then
-                refresh_terminal_rows()
+                queue_terminal_refresh()
             end
         end
     end
@@ -2018,7 +2040,15 @@ vim.api.nvim_create_autocmd("TabEnter", {
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
     pattern = "SessTerminalViewOpened",
-    callback = follow_current_tab,
+    callback = function()
+        follow_current_tab()
+        queue_terminal_refresh()
+    end,
+})
+vim.api.nvim_create_autocmd("User", {
+    group = sidebar_group,
+    pattern = "SessTerminalViewChanged",
+    callback = queue_terminal_refresh,
 })
 vim.api.nvim_create_autocmd("WinClosed", {
     group = sidebar_group,
@@ -2083,32 +2113,12 @@ vim.api.nvim_create_autocmd("BufWipeout", {
     end,
 })
 
-local pending_terminal_refresh
 vim.api.nvim_create_autocmd({ "TermClose", "BufUnload" }, {
     group = sidebar_group,
     callback = function(event)
-        if
-            not state.open
-            or vim.v.exiting ~= vim.NIL
-            or pending_terminal_refresh == state.instance
-            or vim.bo[event.buf].buftype ~= "terminal"
-        then
-            return
+        if vim.bo[event.buf].buftype == "terminal" then
+            queue_terminal_refresh()
         end
-        local instance = state.instance
-        pending_terminal_refresh = instance
-        vim.schedule(function()
-            if pending_terminal_refresh == instance then
-                pending_terminal_refresh = nil
-            end
-            if state.instance == instance then
-                if state.pending_action then
-                    state.pending_action.refresh_terminals = true
-                else
-                    refresh_terminal_rows()
-                end
-            end
-        end)
     end,
 })
 

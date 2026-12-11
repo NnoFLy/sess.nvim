@@ -72,10 +72,32 @@ local ok, err = xpcall(function()
         "printf '\\033]2;project\\007'",
         "wait",
     }, "\n")
-    local managed = assert(tmux.create(session.id, cwd, "/bin/sh", launch))
-    assert(views.open(managed, { focus = true }))
+    local sidebar = require("sess.ui.sidebar")
+    sidebar.configure({ refresh_interval = 60000 })
+    assert(sidebar.open())
+    local sidebar_buf = vim.api.nvim_get_current_buf()
+    -- Require terminal events to update the existing sidebar.
+    sidebar.stop()
+    local function sidebar_has(text)
+        local lines = vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false)
+        return table.concat(lines, "\n"):find(text, 1, true) ~= nil
+    end
+    local function wait_for_sidebar(text)
+        assert(
+            vim.wait(2000, function()
+                return sidebar_has(text)
+            end, 20),
+            "the sidebar did not show " .. text
+        )
+    end
+    require("sess.ui.command").setup()
+    local script = fixture.root .. "/agent.sh"
+    assert(vim.fn.writefile(vim.split(launch, "\n", { plain = true }), script) == 0)
+    vim.cmd("Sess term /bin/sh " .. vim.fn.shellescape(script))
     local first = vim.api.nvim_get_current_buf()
     local agent_tab = vim.api.nvim_get_current_tabpage()
+    local managed = assert(tmux.discover(session.id))[1]
+    wait_for_sidebar("codex")
     vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true })
     assert(
         vim.wait(2500, function()
@@ -98,16 +120,20 @@ local ok, err = xpcall(function()
     end
     wait_for_status("idle")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
+    wait_for_sidebar("working")
     wait_for_status("working")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
+    wait_for_sidebar("done")
     wait_for_status("done")
     -- The following reads change only the pane title.
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     wait_for_status("working")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
+    wait_for_sidebar("blocked")
     wait_for_status("blocked")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     wait_for_status("idle")
+    assert(sidebar.close())
 
     local function pane_check_returns(result)
         local system = vim.system
@@ -161,11 +187,20 @@ local ok, err = xpcall(function()
     wait_for_agent(reattached, managed.pid, "tmux-pane-process-tree")
     wait_for_pane_output(reattached)
 
+    assert(sidebar.open())
+    wait_for_sidebar("codex")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "C-c" })
     assert(vim.wait(2000, function()
         return views.agent_workload(reattached, probe.job_id(reattached)) == false
     end, 20))
+    assert(
+        vim.wait(2000, function()
+            return not sidebar_has("codex")
+        end, 20),
+        "the sidebar kept the agent after its workload exited"
+    )
     assert(vim.api.nvim_buf_is_valid(reattached))
+    assert(sidebar.close())
     no_agents()
     assert(views.history(assert(tmux.resolve(managed))))
 
@@ -178,7 +213,6 @@ local ok, err = xpcall(function()
         )
     )
     assert(views.open(waiting, { focus = true }))
-    local sidebar = require("sess.ui.sidebar")
     sidebar.configure({ refresh_interval = 100 })
     local listed_waiting, waiting_err, waiting_agents = api.agent.snapshot_active(session.id)
     assert(listed_waiting, waiting_err)

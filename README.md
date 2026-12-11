@@ -136,6 +136,8 @@ repair or deletion. See `:help sess-resume` for ordering and failure details.
 
 `:Sess sidebar` toggles the optional native sidebar. It shows active sessions
 and agents, refreshes while open, and preserves selection across tab changes.
+Managed terminal views also refresh the sidebar when they open or report new
+output, pane titles, or workload changes.
 It picks up agents that start or stop inside an open shell or tmux pane.
 Each session shows its name and indicators above its working directory. When
 a Git summary is available, the directory appears beside the name and the

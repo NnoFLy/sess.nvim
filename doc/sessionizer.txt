@@ -367,6 +367,8 @@ COMMANDS                                                     *sess-commands*
     and the cursor position, including on the title and separators.
     The sidebar picks up agents that start or stop inside an open shell or
     tmux pane, including status changes reported through the pane title.
+    Managed terminal views also trigger a refresh when they open or when their
+    watcher observes a change to the terminal output, pane title, or workload.
     When a terminal job exits or its buffer unloads, the sidebar
     refreshes and removes the detected agent when its target is gone.
     An undetermined agent status is displayed as unknown. A diagnostic from a

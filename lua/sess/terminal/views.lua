@@ -109,6 +109,16 @@ function M.agent_workload(buf, job)
     return association.workload or false
 end
 
+local function notify_view(pattern)
+    local notified, err = pcall(vim.api.nvim_exec_autocmds, "User", {
+        pattern = pattern,
+        modeline = false,
+    })
+    if not notified then
+        log.warn(pattern .. ": " .. tostring(err))
+    end
+end
+
 local function display(action, record, kind, existing, reconnect, placement)
     local origin = vim.api.nvim_get_current_win()
     local buf, opened_win, opened_tab
@@ -192,20 +202,18 @@ local function display(action, record, kind, existing, reconnect, placement)
     then
         vim.bo[reconnect.buf].buflisted = false
     end
-    if opened_tab then
-        -- Tab creation suppresses autocmds while the view can still roll back.
-        vim.schedule(function()
-            if vim.api.nvim_get_current_tabpage() == opened_tab then
-                local notified, notify_err = pcall(vim.api.nvim_exec_autocmds, "User", {
-                    pattern = "SessTerminalViewOpened",
-                    modeline = false,
-                })
-                if not notified then
-                    log.warn("persistent terminal view opened: " .. tostring(notify_err))
-                end
-            end
-        end)
-    end
+    -- Window creation suppresses autocmds while the view can still roll back.
+    local view_buf = existing or buf
+    vim.schedule(function()
+        if vim.v.exiting ~= vim.NIL or not vim.api.nvim_buf_is_valid(view_buf) then
+            return
+        end
+        if opened_tab == vim.api.nvim_get_current_tabpage() then
+            notify_view("SessTerminalViewOpened")
+        else
+            notify_view("SessTerminalViewChanged")
+        end
+    end)
     return true
 end
 
@@ -234,13 +242,13 @@ local function active(association)
         and vim.fn.jobwait({ association.job }, 0)[1] == -1
 end
 
-local function watch_completion(buf, association)
+local function watch_pane(buf, association)
     vim.defer_fn(function()
         if views[buf] ~= association or vim.v.exiting ~= vim.NIL then
             return
         end
         if scope.is_busy() then
-            watch_completion(buf, association)
+            watch_pane(buf, association)
             return
         end
         if not active(association) then
@@ -251,6 +259,11 @@ local function watch_completion(buf, association)
             if views[buf] ~= association or vim.v.exiting ~= vim.NIL then
                 return
             end
+            if scope.is_busy() then
+                watch_pane(buf, association)
+                return
+            end
+            local previous = association.workload
             if checked then
                 association.workload = not association.exited
                         and record
@@ -258,20 +271,24 @@ local function watch_completion(buf, association)
                         and record
                     or nil
             end
+            local workload = association.workload
+            local tick = vim.api.nvim_buf_get_changedtick(buf)
+            local changed = tick ~= association.changedtick
+                or (previous and previous.pid) ~= (workload and workload.pid)
+                or (previous and previous.command) ~= (workload and workload.command)
+                or (previous and previous.title) ~= (workload and workload.title)
+            association.changedtick = tick
             if completed then
                 mark_completed(association)
             else
-                watch_completion(buf, association)
+                watch_pane(buf, association)
             end
             if record and record.cwd and record.cwd ~= association.cwd then
                 association.cwd = record.cwd
-                local notified, notify_err = pcall(vim.api.nvim_exec_autocmds, "User", {
-                    pattern = "SessTerminalViewDirectoryChanged",
-                    modeline = false,
-                })
-                if not notified then
-                    log.warn("persistent terminal view directory changed: " .. tostring(notify_err))
-                end
+                notify_view("SessTerminalViewDirectoryChanged")
+            end
+            if changed then
+                notify_view("SessTerminalViewChanged")
             end
         end)
     end, 500)
@@ -332,7 +349,8 @@ local function attach(record, reconnect, placement, show_completed)
             end
         end
         association.workload = not association.exited and record or nil
-        watch_completion(buf, association)
+        association.changedtick = vim.api.nvim_buf_get_changedtick(buf)
+        watch_pane(buf, association)
     end, record, "live", nil, reconnect, placement)
 end
 

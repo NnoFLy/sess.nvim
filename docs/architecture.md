@@ -244,9 +244,11 @@ before accepting prompt results. `ui/sidebar_help.lua` owns only the temporary
 native scrollable help window and origin-focus restoration. Sidebar transient
 suspension dismisses help and removes its split before captures/layout changes;
 resume reattaches the logically open view after committed or rolled-back
-operations. Persistent terminal views suppress tab autocmds during creation and
-notify the sidebar after a new view opens successfully so it can follow the
-current tab. Lifecycle events refresh current session rows after commit.
+operations. Persistent terminal views suppress window autocmds during creation.
+After a view opens, the sidebar follows the new tab when it is current and
+requests a fresh active snapshot. The existing managed-pane watcher also
+requests a sidebar refresh when it observes a new buffer revision, pane title,
+or workload. Lifecycle events refresh current session rows after commit.
 When the Git integration is enabled, the sidebar observes session creation
 and load events and asks the Git module to update the session summary
 asynchronously. The module supersedes pending probes for the same session.

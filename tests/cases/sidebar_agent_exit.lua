@@ -132,3 +132,35 @@ assert(vim.wait(1000, function()
     return refreshed
 end))
 fixture.equal(1, mark_warnings)
+
+-- Output arriving during a snapshot should cause exactly one follow-up.
+local requests = 0
+local cancelled = false
+local complete_snapshot
+api.active.snapshot_async = function(done)
+    requests = requests + 1
+    complete_snapshot = done
+    return function()
+        cancelled = true
+    end
+end
+assert(sidebar.refresh())
+for _ = 1, 3 do
+    vim.api.nvim_exec_autocmds("User", { pattern = "SessTerminalViewChanged", modeline = false })
+end
+local events_handled = false
+vim.schedule(function()
+    events_handled = true
+end)
+assert(vim.wait(1000, function()
+    return events_handled
+end))
+fixture.equal(1, requests)
+fixture.equal(false, cancelled)
+complete_snapshot(api.active.initial_snapshot())
+assert(vim.wait(1000, function()
+    return requests >= 2
+end))
+fixture.equal(2, requests)
+complete_snapshot(api.active.initial_snapshot())
+api.active.snapshot_async = snapshot_async
