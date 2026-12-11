@@ -107,9 +107,100 @@ for _, control in ipairs({
     { "OSC ST", "\27]2;progress: 42%\27\\" },
     { "C1 OSC ST", "\1572;progress: 42%\156" },
 }) do
-    screen(control[1] .. " custom title", "fixture", "osc_title", { control[2] .. "visible text" }, "working", "screen", "progress", title_manifest)
+    screen(
+        control[1] .. " custom title",
+        "fixture",
+        "osc_title",
+        { control[2] .. "visible text" },
+        "working",
+        "fallback",
+        "progress",
+        title_manifest
+    )
 end
-screen("C1 CSI approval", "codex", "current_prompt", { "\15531m❯ Allow command? [y/n]\1550m" }, "blocked", "screen", "approval")
+for _, footer in ipairs({
+    { "  Plan mode" },
+    { "  Plan mode (⇧tab to cycle)" },
+    { "  Plan mode (⇧tab to cycle)                     98% context left" },
+    { "  GPT-6.2 · Plan mode (⇧tab to cycle) · IDE context" },
+    { "  Plan mode (⇧tab", "  to cycle)" },
+    { "  Plan", "  mode" },
+}) do
+    local lines = { "\27]2;⠋ project | work\7› a draft" }
+    vim.list_extend(lines, footer)
+    screen(
+        "Codex ready with stale spinner " .. table.concat(footer),
+        "codex",
+        "codex_composer_footer",
+        lines,
+        "idle",
+        "screen",
+        "idle-plan-composer"
+    )
+    lines = vim.deepcopy(lines)
+    table.insert(lines, 1, "• Working (2s • esc to interrupt)")
+    screen(
+        "Codex activity above " .. table.concat(footer),
+        "codex",
+        "codex_activity",
+        lines,
+        "working",
+        "screen",
+        "working"
+    )
+end
+screen(
+    "Codex unattached Plan Mode label",
+    "codex",
+    "codex_composer_footer",
+    { "Plan mode" },
+    "unknown",
+    "fallback"
+)
+screen(
+    "Codex transcript ending with Plan Mode prose",
+    "codex",
+    "codex_composer_footer",
+    { "› previous request", "The feature uses Plan mode" },
+    "unknown",
+    "fallback"
+)
+screen(
+    "Codex Plan Mode footer below a wrapped draft",
+    "codex",
+    "codex_composer_footer",
+    { "› a draft", "  continued draft", "  Plan", "  mode" },
+    "idle",
+    "screen",
+    "idle-plan-composer"
+)
+screen(
+    "Codex stale approval title",
+    "codex",
+    "codex_composer_footer",
+    { "\27]2;Action Required\7› a draft", "Plan mode" },
+    "idle",
+    "screen",
+    "idle-plan-composer"
+)
+screen(
+    "Gemini spinner",
+    "gemini",
+    "bottom_non_empty",
+    { "Working..." },
+    "working",
+    "screen",
+    "working"
+)
+screen(
+    "C1 CSI approval",
+    "codex",
+    "current_prompt",
+    { "\15531m❯ Allow command? [y/n]\1550m" },
+    "blocked",
+    "screen",
+    "approval"
+)
 
 local long_transcript = {}
 for index = 1, 200 do

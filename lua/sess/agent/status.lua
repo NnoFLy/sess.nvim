@@ -24,6 +24,7 @@ local regions = {
     osc_title = true,
     codex_activity = true,
     codex_footer = true,
+    codex_composer_footer = true,
 }
 
 local function utf8_width(byte)
@@ -265,7 +266,8 @@ local function codex_regions(bottom, current)
         end
         activity_end = activity_end - 1
     end
-    return current, { bottom[activity_end] }, { unpack(bottom, footer_start) }
+    local footer = { unpack(bottom, footer_start) }
+    return current, { bottom[activity_end] }, footer, found_prompt and footer or {}
 end
 
 local function screen_regions(screen, manifest)
@@ -314,9 +316,9 @@ local function screen_regions(screen, manifest)
     then
         current[#current + 1] = marker
     end
-    local activity, footer
+    local activity, footer, composer_footer
     if manifest == manifests.codex then
-        current, activity, footer = codex_regions(bottom, current)
+        current, activity, footer, composer_footer = codex_regions(bottom, current)
     end
     return {
         current_prompt = current,
@@ -328,6 +330,7 @@ local function screen_regions(screen, manifest)
         osc_title = screen.osc_title and { clean(screen.osc_title) } or {},
         codex_activity = activity or {},
         codex_footer = footer or {},
+        codex_composer_footer = composer_footer or {},
     }
 end
 
@@ -632,7 +635,17 @@ function M.observe(input)
         local rule = entry.rule
         local matched, evidence = evaluate(rule, available[rule.region], rule.case_sensitive == true, 0)
         if matched then
-            local result = result_base(rule.state, "screen", manifest_id, manifest, diagnostics)
+            local title_only = rule.region == "osc_title"
+            local result = result_base(
+                rule.state,
+                title_only and "fallback" or "screen",
+                manifest_id,
+                manifest,
+                diagnostics
+            )
+            if title_only then
+                result.authority = "none"
+            end
             result.rule_id = rule.id
             result.rule_priority = rule.priority
             result.rule_region = rule.region

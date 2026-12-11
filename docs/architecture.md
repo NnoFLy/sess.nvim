@@ -148,12 +148,26 @@ The agent API validates registrations and delegates focus to the editor adapter.
 with runtime views. The active picker uses these adapters for best-effort
 discovery in live terminal buffers.
 
-The classifier uses recent visible output and, for Codex, the terminal title.
-An explicit integration status takes precedence by default. A fresh,
-high-confidence approval signal from the current prompt or a recognized Codex
-title or footer can override a non-blocking lifecycle integration status.
-Manually attached tmux clients pick up title changes when the pane identity
-probe refreshes.
+The classifier uses recent visible output. Codex title hints have lower
+confidence than visible controls, activity, and a recognized composer. Only
+screen-observed work followed by a new ready screen can infer a completion.
+Title hints are excluded from notification baselines.
+
+`agent/program_status.lua` listens for direct terminal OSC 7501 requests
+independently of UI visibility. Linux foreground process checks bind reports
+to the PTY job and the recognized process PID and start time. Discovery
+prefers that verified foreground identity over other agents in the process
+tree. The receiver validates bounded payloads and stores only status and record
+identity. A capability query receives a fixed reply on the originating PTY.
+The receiver publishes
+coalesced changes through the Sidebar's existing refresh path.
+
+Discovery applies manual and fresh integration precedence, then native
+status and screen fallback. A visible high-confidence blocker can override
+a non-blocking native or lifecycle status. Run replacement and root clears
+reset transition history. The Sidebar, active picker, and notification poller
+consume the resulting agent snapshot. The poller requests the run's transition
+marker in its uncached snapshot so it can clear its notification baseline.
 
 Discovery only reads runtime state. Focus is limited to the current session.
 Unload and delete remove registered agent records after editor, storage, and
@@ -165,8 +179,14 @@ Persistent terminal views expose their live pane records to agent discovery
 from the same read-only tmux check that watches for completion. Ordinary jobs
 enter detection at the Neovim job PID. When the process probe encounters a tmux
 client, the terminal adapter can resolve its active pane by matching the client
-PID on that server. Both paths use the same bounded process probe and keep the
-local terminal buffer as the focus target.
+PID on that server. Both paths retain the verified endpoint and take a
+bounded, read-only capture of the live pane grid. They recheck pane identity
+and share recent samples by server and pane. The sample's grid revision
+drives status caching, independently of terminal scrollback and history.
+Optional tmux program fields are compared with the verified foreground agent.
+The first sample establishes a run-local baseline for fields that can survive
+process exit. A failed capture leaves the baseline in place for the retry and
+provides no fresh sample. The local terminal buffer remains the focus target.
 
 ### Storage
 
@@ -276,9 +296,9 @@ the glyphs and abbreviated text. A managed view emits the internal
 `SessTerminalViewDirectoryChanged` event after updating its runtime directory.
 Both native UIs listen for it and redraw their labels. The built-in tabline
 tracks one entry per terminal buffer shown as a tab label. While visible, it
-refreshes names outside tabline evaluation, one buffer at a time, prioritizing
-the current tab. These checks reuse the discovery identity cache and skip
-screen status classification.
+refreshes names outside tabline evaluation, one buffer at a time. It can
+prioritize a newly focused terminal before continuing the sweep. These checks
+reuse the discovery identity cache and skip screen status classification.
 The sidebar opts into pins and the previous-session marker and displays each
 session's directory on its own line. Both lines resolve to the same session row.
 Setup installs `ui/tabline.lua`'s

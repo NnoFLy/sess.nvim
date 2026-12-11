@@ -1,0 +1,199 @@
+if
+    vim.uv.os_uname().sysname ~= "Linux"
+    or vim.fn.executable("tmux") ~= 1
+    or vim.fn.executable("python3") ~= 1
+then
+    return
+end
+
+fixture.setup()
+local api = require("sess.api")
+local process = require("sess.agent.process_probe")
+local probe = require("sess.agent.terminal_probe")
+local tmux = require("sess.terminal.tmux")
+local cwd = fixture.directory("project")
+local _, _, session = api.session.create(cwd)
+assert(api.session.load(session.id))
+
+local socket = fixture.root .. "/agent socket"
+local function command(...)
+    local args = { "tmux", "-S", socket, "-f", "/dev/null", ... }
+    local result = vim.system(args, { text = true }):wait(1000)
+    assert(result.code == 0, result.stderr)
+    return vim.trim(result.stdout)
+end
+local script = [[
+import os, sys, tty
+
+tty.setraw(0)
+os.write(1, b"\x1b[?1049h\x1b[2J\x1b[H" + ("› " + sys.argv[1] + "\r\n  Plan mode").encode())
+if len(sys.argv) > 2:
+    os.write(1, b"\x1b]7501;state=done:app=codex\x07")
+states = {b"w": b"working", b"i": b"idle", b"e": b"error", b"d": b"done", b"r": b"clear"}
+while True:
+    key = os.read(0, 1)
+    if key in states:
+        os.write(1, b"\x1b]7501;state=" + states[key] + b":app=codex\x07")
+    elif key == b"m":
+        os.write(1, b"\x1b]7501;state=blocked:app=pi\x07")
+    elif key == b"p":
+        os.write(1, b"\x1b[2J\x1b[HAnswer these questions\r\n  enter to submit all")
+    elif key == b"v":
+        os.write(1, b"\x1b[2J\x1b[H" + ("› " + sys.argv[1] + "\r\n  Plan mode").encode())
+    elif key == b"x" or not key:
+        os.write(1, b"\x1b[?1049l")
+        break
+]]
+local fixture_agent = fixture.root .. "/codex"
+assert(vim.fn.writefile(vim.split(script, "\n", { plain = true }), fixture_agent) == 0)
+local function grid(pane)
+    return command("capture-pane", "-p", "-t", pane)
+end
+local function launch(pane, label, initial)
+    local line = "python3 " .. vim.fn.shellescape(fixture_agent) .. " " .. label
+    command("send-keys", "-t", pane, "-l", line .. (initial and " initial" or ""))
+    command("send-keys", "-t", pane, "Enter")
+    assert(vim.wait(1000, function()
+        return grid(pane):find("› " .. label, 1, true)
+    end, 20))
+    local pid = tonumber(command("display-message", "-p", "-t", pane, "#{pane_pid}"))
+    local name, run = process.foreground_agent(pid)
+    assert(name == "codex" and run)
+    return pid, run
+end
+local function attach(name)
+    vim.cmd.tabnew()
+    local buf = vim.api.nvim_get_current_buf()
+    assert(vim.fn.jobstart({ "tmux", "-S", socket, "attach-session", "-t", "=" .. name }, {
+        term = true,
+        env = { TERM = "xterm-256color", TMUX = "", TMUX_PANE = "" },
+    }) > 0)
+    return buf
+end
+local function wait_status(buf, expected, source, pid)
+    local last
+    assert(
+        vim.wait(1600, function()
+            local ok, _, value = api.agent.explain(session.id, "terminal:" .. buf)
+            last = value
+            return ok
+                and value.status == expected
+                and value.source == source
+                and value.identity.pid == pid
+        end, 25),
+        vim.inspect(last)
+    )
+    return last
+end
+
+local ok, err = xpcall(function()
+    local shell = { "bash", "--noprofile", "--norc", "-i" }
+    local first = command(
+        "new-session",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-s",
+        "test",
+        "-c",
+        cwd,
+        "-x",
+        "100",
+        "-y",
+        "35",
+        unpack(shell)
+    )
+    local first_pid, first_run = launch(first, "First", true)
+    local native = command("display-message", "-p", "-t", first, "#{pane_program_state}") == "done"
+    if vim.env.SESS_TEST_TMUX_NATIVE == "1" then
+        assert(native, "tmux did not expose native status")
+    end
+    local first_buf = attach("test")
+    local second = command(
+        "new-session",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-s",
+        "other",
+        "-c",
+        cwd,
+        "-x",
+        "100",
+        "-y",
+        "35",
+        unpack(shell)
+    )
+    local second_pid = launch(second, "Other")
+    local second_buf = attach("other")
+    command("select-pane", "-t", first, "-T", "Action Required")
+    wait_status(first_buf, "idle", "screen", first_pid)
+    wait_status(second_buf, "idle", "screen", second_pid)
+
+    -- A resize and a pane switch on the same client must sample that pane's
+    -- live alternate screen. The second terminal stays independent.
+    command("resize-window", "-t", first, "-x", "51", "-y", "20")
+    local split = command(
+        "split-window",
+        "-d",
+        "-P",
+        "-F",
+        "#{pane_id}",
+        "-t",
+        first,
+        "-c",
+        cwd,
+        unpack(shell)
+    )
+    local split_pid = launch(split, "Split")
+    command("select-pane", "-t", split)
+    wait_status(first_buf, "idle", "screen", split_pid)
+    command("select-pane", "-t", first)
+    wait_status(first_buf, "idle", "screen", first_pid)
+
+    if native then
+        local function send(key)
+            command("send-keys", "-t", first, "-l", key)
+        end
+        local source = "tmux-program-status"
+        send("w")
+        wait_status(first_buf, "working", source, first_pid)
+        wait_status(second_buf, "idle", "screen", second_pid)
+        send("i")
+        wait_status(first_buf, "idle", source, first_pid)
+        send("p")
+        wait_status(first_buf, "blocked", "screen", first_pid)
+        send("v")
+        wait_status(first_buf, "idle", source, first_pid)
+        send("m")
+        wait_status(first_buf, "idle", "screen", first_pid)
+        send("e")
+        local failure = wait_status(first_buf, "unknown", source, first_pid)
+        assert(vim.tbl_contains(failure.diagnostics, "terminal program reported an error"))
+        send("r")
+        wait_status(first_buf, "idle", "screen", first_pid)
+        send("d")
+        wait_status(first_buf, "done", source, first_pid)
+        send("x")
+        assert(vim.wait(1000, function()
+            return not process.foreground_agent(first_pid)
+        end, 15))
+        local _, replacement = launch(first, "Replacement")
+        assert(replacement ~= first_run)
+        fixture.equal(
+            "done",
+            command("display-message", "-p", "-t", first, "#{pane_program_state}")
+        )
+        wait_status(first_buf, "idle", "screen", first_pid)
+        send("w")
+        wait_status(first_buf, "working", source, first_pid)
+    end
+    command("kill-pane", "-t", first)
+    wait_status(first_buf, "idle", "screen", split_pid)
+    wait_status(second_buf, "idle", "screen", second_pid)
+    assert(probe.job_alive(first_buf))
+end, debug.traceback)
+vim.system({ "tmux", "-S", socket, "kill-server" }):wait(1000)
+assert(ok, err)

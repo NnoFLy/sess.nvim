@@ -81,6 +81,20 @@ local codex_footer = "%f[^\n%z][ \t]+gpt%-[a-z0-9._-]+[^\n]- · [^\n]+"
 local codex_timer = " %(%d[%dhm ]*s"
 local codex_interrupt = codex_timer .. " • [^()\n]+ to interrupt%)"
 local codex_title_spinner = { "⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏" }
+local plan_footer_rules = {}
+local footer_line_start = "%f[^\n%z][ \t]*"
+for _, prefix in ipairs({ footer_line_start, footer_line_start .. "gpt%-[a-z0-9._-]+[ \t]+·%s+" }) do
+    for _, shortcut in ipairs({ "", "%s*%([^()]*tab%s+to%s+cycle%)" }) do
+        local label = prefix .. "plan%s+mode" .. shortcut
+        plan_footer_rules[#plan_footer_rules + 1] = {
+            any = {
+                { regex = label .. "%s*$" },
+                { regex = label .. "%s+·[^\n]+%s*$" },
+                { regex = label .. "%s+%d+%% context left%s*$" },
+            },
+        }
+    end
+end
 local codex_title_working = {}
 for _, glyph in ipairs(codex_title_spinner) do
     codex_title_working[#codex_title_working + 1] = {
@@ -106,7 +120,7 @@ local codex_rules = {
     {
         id = "title-approval",
         state = "blocked",
-        priority = 150,
+        priority = 4,
         region = "osc_title",
         regex = "%f[%a]action required%f[%A]",
         evidence = false,
@@ -141,7 +155,7 @@ local codex_rules = {
     {
         id = "title-working",
         state = "working",
-        priority = 75,
+        priority = 3,
         region = "osc_title",
         any = codex_title_working,
         evidence = false,
@@ -177,6 +191,14 @@ local codex_rules = {
             { contains = "❯" },
             { contains = "›" },
         },
+    },
+    {
+        id = "idle-plan-composer",
+        state = "idle",
+        priority = 10,
+        region = "codex_composer_footer",
+        any = plan_footer_rules,
+        evidence = false,
     },
     {
         id = "idle-composer",
@@ -383,7 +405,7 @@ return {
     agy = { version = 1, default = "unknown", rules = compatibility_rules },
     claude = { version = 1, default = "unknown", rules = claude_rules },
     cline = { version = 1, default = "unknown", rules = compatibility_rules },
-    codex = { version = 2, default = "unknown", rules = codex_rules },
+    codex = { version = 3, default = "unknown", rules = codex_rules },
     copilot = { version = 1, default = "unknown", rules = compatibility_rules },
     cursor = { version = 1, default = "unknown", rules = compatibility_rules },
     devin = { version = 1, default = "unknown", rules = compatibility_rules },

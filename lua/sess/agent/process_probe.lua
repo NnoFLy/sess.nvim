@@ -14,6 +14,10 @@ local agents = {
 
 local package_entries = {
     ["/node_modules/@google/gemini-cli/dist/index.js"] = "gemini",
+    ["/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"] = "pi",
+    ["/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"] = "pi",
+    ["/node_modules/@mariozechner/pi-coding-agent/dist/bundle/cli.js"] = "pi",
+    ["/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"] = "pi",
 }
 
 for _, target in ipairs({
@@ -340,6 +344,115 @@ function M.children(pid)
         result[#result + 1] = child
     end
     return result
+end
+
+local function tty_process(pid)
+    if not valid_pid(pid) then
+        return nil
+    end
+    local raw = read_file("/proc/" .. pid .. "/stat")
+    -- comm is parenthesized and can itself contain spaces and parentheses.
+    local comm, fields
+    if raw then
+        comm, fields = raw:match("^%d+ %((.*)%) (.+)$")
+    end
+    if not fields then
+        return nil
+    end
+    local parts = vim.split(fields, " ", { plain = true })
+    if parts[1] == "Z" or parts[1] == "X" or not parts[20] or not parts[20]:match("^%d+$") then
+        return nil
+    end
+    return {
+        comm = comm,
+        group = tonumber(parts[3]),
+        session = parts[4],
+        tty = parts[5],
+        foreground = tonumber(parts[6]),
+        start = parts[20],
+    }
+end
+
+-- A process name or a job's launch command alone cannot authorize a PTY
+-- response. Resolve a recognized process in the current foreground group.
+function M.foreground_agent(pid)
+    local owner = tty_process(pid)
+    if not owner or owner.tty == "0" or not valid_pid(owner.foreground) then
+        return nil
+    end
+    local visited = 0
+    local function find(current, depth)
+        if depth > MAX_TREE_DEPTH or visited >= MAX_VISITED_PROCESSES then
+            return nil
+        end
+        visited = visited + 1
+        local info = tty_process(current)
+        if
+            not info
+            or info.group ~= owner.foreground
+            or info.tty ~= owner.tty
+            or info.session ~= owner.session
+        then
+            return nil
+        end
+        local executable = vim.uv.fs_readlink("/proc/" .. current .. "/exe")
+        local agent = identify_token(executable)
+        local runtime = executable and basename(executable)
+        if
+            not agent
+            and (
+                runtime == "node"
+                or runtime == "bun"
+                or runtime == "deno"
+                or (runtime and runtime:match("^python%d*%.?%d*$"))
+            )
+        then
+            local args = read_argv(current)
+            if args then
+                -- Pi sets process.title before negotiation. Node overwrites
+                -- argv with that title and NUL padding on Linux.
+                if
+                    runtime == "node"
+                    and info.comm == "pi"
+                    and args[1] == "pi"
+                    and (not args[2] or args[2] == "")
+                then
+                    agent = "pi"
+                else
+                    args[1] = runtime:match("^python") and "python3" or runtime
+                    agent = M.command_agent(args)
+                end
+            end
+        end
+        local verified = tty_process(current)
+        if
+            agent
+            and verified
+            and verified.start == info.start
+            and verified.group == info.group
+            and verified.tty == info.tty
+            and verified.session == info.session
+        then
+            return agent, current .. ":" .. info.start
+        end
+        for _, child in ipairs(M.children(current)) do
+            local name, run = find(child, depth + 1)
+            if name then
+                return name, run
+            end
+        end
+    end
+    local agent, run = find(owner.foreground, 0)
+    local current = tty_process(pid)
+    if
+        current
+        and current.start == owner.start
+        and current.foreground == owner.foreground
+        and current.tty == owner.tty
+        and current.session == owner.session
+    then
+        return agent, run
+    end
 end
 
 function M.tree_agent(pid, resolve_client)

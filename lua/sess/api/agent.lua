@@ -417,7 +417,7 @@ local function fallback_status(bufnr, name, probe_options)
     return "unknown", { "agent status probe unavailable" }, true, nil
 end
 
-local function all_agents(session_id, use_cache)
+local function all_agents(session_id, use_cache, include_status_epoch)
     local by_id = state.get_agents(session_id)
     local registered_agents = {}
     local by_buffer = {}
@@ -435,8 +435,11 @@ local function all_agents(session_id, use_cache)
         target_validated = use_cache == true,
     }
     local discovery_diagnostic
-    local discovered_ok, discovered_agents, discovery_diagnostics =
-        pcall(detector.list, session_id, probe_options)
+    local discovered_ok, discovered_agents, discovery_diagnostics = pcall(
+        detector.list,
+        session_id,
+        vim.tbl_extend("force", probe_options, { identity_only = true })
+    )
     if not discovered_ok then
         discovery_diagnostic = "agent discovery failed: " .. tostring(discovered_agents)
         discovered_agents = {}
@@ -517,6 +520,9 @@ local function all_agents(session_id, use_cache)
                 agent.source = observation and observation.source or (selected_report and "integration" or "unknown")
                 agent.authority = observation and observation.authority
                     or (selected_report and "lifecycle" or "none")
+                if include_status_epoch and observation then
+                    agent.status_epoch = observation.status_epoch
+                end
                 agent.stale = observation and observation.stale == true or false
                 if observation and observation.evidence then agent.evidence = vim.deepcopy(observation.evidence) end
                 if probe_failed then agent.probe_failed = true end
@@ -542,8 +548,9 @@ local function all_agents(session_id, use_cache)
     return result, discovery_diagnostic, discovery_diagnostics
 end
 
-local function snapshot_for_id(session_id, use_cache)
-    local result, discovery_err, discovery_diagnostics = all_agents(session_id, use_cache)
+local function snapshot_for_id(session_id, use_cache, include_status_epoch)
+    local result, discovery_err, discovery_diagnostics =
+        all_agents(session_id, use_cache, include_status_epoch)
     local focused_id = state.get_focused_agent_id(session_id)
     local focused
     if focused_id then
@@ -592,13 +599,13 @@ end
 
 -- The active-session query already owns a validated runtime session record.
 -- Avoid resolving that ID through the persistent catalog on every poll.
-function M.snapshot_active(session_id)
+function M.snapshot_active(session_id, include_status_epoch)
     if type(session_id) ~= "string" or vim.trim(session_id) == "" then
         return false, "invalid active session id", nil, nil, {}
     end
 
     local result, focused, diagnostics, discovery_err, discovery_incomplete =
-        snapshot_for_id(session_id, true)
+        snapshot_for_id(session_id, true, include_status_epoch)
     return discovery_err == nil, discovery_err, result, focused, diagnostics, discovery_incomplete
 end
 

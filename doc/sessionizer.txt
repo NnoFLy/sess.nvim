@@ -643,24 +643,25 @@ are reported and skipped.
 
 Agents are detected from live terminal jobs or registered through api.agent and
 belong to active sessions only. Discovery looks at the terminal job command and
-process tree where available. For persistent terminal views it uses the verified
-live tmux pane's process tree. For a manually attached tmux client it uses the
+process tree where available. A verified foreground agent takes precedence over
+other agents in the tree. For persistent terminal views discovery uses the verified
+live tmux pane. For a manually attached tmux client it uses the
 active pane when the client can be matched on its server. The server comes from
 the client's explicit -L or -S argument when available, the inherited socket,
 or the default server. Relative -S sockets can be resolved on Linux using the
 client's working directory. Completed terminal history is excluded. Discovery
 is best-effort and never starts or stops terminal workloads.
-Known terminal agents also inspect recent output from the local terminal buffer
-and report idle, working, blocked, done, or unknown. In a manually attached tmux
-client, the status bar or other panes can obscure the agent's prompt.
+Known terminal agents report idle, working, blocked, done, or unknown.
+Discovery reads recent output from the local terminal buffer or captures the
+verified live tmux pane, including its alternate screen.
 The terminal probe skips trailing blank lines and looks for the current
 prompt in the preceding 25 lines. It trims retained scrollback to leave room
 for current status evidence in long transcripts.
 Idle detection recognizes prompt
 markers on the final non-empty line, including prompts with suggestions or
 drafts, and common prompt layouts for Codex, Claude, OpenCode, and Gemini CLI.
-The Codex startup prompt can include a shortcuts footer. When a live agent
-observed as working returns to a recognized input prompt, discovery reports
+The Codex startup prompt can include a shortcuts or Plan Mode footer. When a
+new screen shows a recognized input prompt after observed work, discovery reports
 done if its terminal is in the background or Neovim lacks focus. Further
 recognized prompt updates preserve done until you focus the live terminal in
 Neovim or successfully call `api.agent.focus()`. The status then becomes idle
@@ -669,23 +670,34 @@ terminal show as idle. This screen-derived behavior depends on observing the
 working state during the same agent run. Explicit registered statuses and
 lifecycle reports retain their reported values, subject to source arbitration.
 Matched approval and working signals take precedence over idle matches.
-Codex detection uses title spinners and approval titles from the terminal or
-the matched tmux pane. Screen detection recognizes elapsed timers when the
+Codex detection uses title spinners and approval titles as display hints
+when the screen is inconclusive. These hints do not drive completion or
+notification transitions. Screen detection recognizes elapsed timers when the
 interrupt shortcut is hidden or a warning appears above the composer. It
 ignores activity superseded by newer output and keeps the last observed status
 while the transcript viewer is open. The active picker polls and redraws
 changed statuses while it is open.
-A fresh lifecycle integration report takes precedence over screen matches,
-except when a current high-confidence approval is visible and the report has
-a non-blocking status.
+On Linux, verified foreground runs of Codex, Claude Code, and Pi can supply
+OSC 7501 status in a direct terminal ("terminal-osc"). A capable tmux server
+can also provide it ("tmux-program-status"). Tmux reports become authoritative
+after a change is observed within the verified process run. A Codex startup
+dialog can override its direct terminal's root report until the dialog clears.
+Native idle is literal, including after cancellation. Native error is exposed
+as unknown with a diagnostic. Report text and raw payloads are discarded.
+When native status is unavailable, discovery uses screen detection. Manual
+statuses and fresh lifecycle integration reports take precedence. A current
+high-confidence visible blocker can override a non-blocking native or
+lifecycle integration report.
 The API returns (ok, err, result, diagnostics); list is sorted by agent id and all
 results are defensive copies. register, update, unregister, list, focus, and
 focused do not write storage. `api.agent.explain(target, agent_id)` is a
 read-only query returning (ok, err, explanation, diagnostics). The explanation
 identifies the effective status source, bounded sanitized evidence, identity,
 manifest and matched rule, screen summary, cache state, and diagnostics. The
-identity source is "tmux-pane-process-tree" for a detected tmux agent, and
-its identity PID is the pane leader. The agent still targets the local buffer.
+identity source is "tmux-pane-process-tree" for ordinary tmux detection, or
+"tmux-pane-foreground" when foreground verification supplies the agent identity.
+A direct terminal can likewise report "job-foreground". A tmux agent's identity
+PID is the pane leader, and its target is the local terminal buffer.
 The error return is reserved for target/agent operation errors; probe and observation
 failures remain non-fatal diagnostics in the fourth return value and in
 explanation.diagnostics. Explanation results are defensive copies and do not
@@ -701,7 +713,7 @@ report is authoritative except that a high-confidence live screen blocker may
 override a non-blocking (`idle`, `working`, or `done`) report. Failed, stale,
 or skipped screen observations leave the integration report in effect.
 A release marks that source released,
-lets screen detection resume, and retains its record for diagnostics and sequence
+lets terminal detection resume, and retains its record for diagnostics and sequence
 ordering. `explanation.integration` identifies the selected fresh record, or the
 newest stale record when none is selected; it includes source, sequence,
 acceptance/expiry, freshness, and release state. Expired or released reports are

@@ -146,9 +146,9 @@ local function add_marks(result)
     return true
 end
 
-local function add_agents(result, session, previous)
+local function add_agents(result, session, previous, include_status_epoch)
     local called, listed, list_err, found, focused_id, diagnostics, membership_uncertain =
-        pcall(agents.snapshot_active, session.id)
+        pcall(agents.snapshot_active, session.id, include_status_epoch)
     local stale = false
     if not called then
         append_diagnostic(result, string.format(
@@ -231,6 +231,7 @@ end
 function M.snapshot_async(callback, options)
     options = options or {}
     local include_marks = options.marks ~= false
+    local include_status_epoch = options.cache == false and options.include_status_epoch == true
     local result = new_snapshot()
     if options.previous_snapshot then
         result.marks_by_id = vim.deepcopy(options.previous_snapshot.marks_by_id or {})
@@ -238,6 +239,10 @@ function M.snapshot_async(callback, options)
     end
     local cancelled = false
     local restart_cancel
+
+    local function add_session_agents(session)
+        return pcall(add_agents, result, session, options.previous_snapshot, include_status_epoch)
+    end
 
     local function report_error(err)
         if cancelled or type(options.on_error) ~= "function" then
@@ -283,7 +288,7 @@ function M.snapshot_async(callback, options)
                 if cancelled or async.is_closing() then
                     return
                 end
-                local ok, err = pcall(add_agents, result, session, options.previous_snapshot)
+                local ok, err = add_session_agents(session)
                 if not ok then
                     report_error(err)
                     return
@@ -316,7 +321,7 @@ function M.snapshot_async(callback, options)
             return
         end
 
-        local ok, err = pcall(add_agents, result, session, options.previous_snapshot)
+        local ok, err = add_session_agents(session)
         if not ok then
             report_error(err)
             return

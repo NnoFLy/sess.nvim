@@ -238,32 +238,7 @@ function M.changedtick(bufnr)
     return value
 end
 
----@param bufnr integer
----@return Sess.AgentScreen
-function M.snapshot(bufnr)
-    local tick, live_title = M.changedtick(bufnr)
-    local ok, count = pcall(vim.api.nvim_buf_line_count, bufnr)
-    if not ok then return failed_snapshot(bufnr, tick, count) end
-
-    local function read(first, last)
-        local read_ok, lines = pcall(vim.api.nvim_buf_get_lines, bufnr, first, last, false)
-        if not read_ok then return nil, lines end
-        if type(lines) ~= "table" then return nil, "terminal buffer lines must be a table" end
-        return lines
-    end
-
-    local raw_top, raw_recent
-    if count <= MAX_READ_LINES then
-        raw_recent, ok = read(0, count)
-        if not raw_recent then return failed_snapshot(bufnr, tick, ok) end
-        raw_top = raw_recent
-    else
-        raw_top, ok = read(0, MAX_TOP_LINES)
-        if not raw_top then return failed_snapshot(bufnr, tick, ok) end
-        raw_recent, ok = read(count - MAX_READ_LINES, count)
-        if not raw_recent then return failed_snapshot(bufnr, tick, ok) end
-    end
-
+local function normalize_snapshot(bufnr, tick, live_title, raw_top, raw_recent)
     local title
     local function normalize_lines(lines, field)
         local result = {}
@@ -345,6 +320,116 @@ function M.snapshot(bufnr)
         complete = true,
         error = nil,
     }
+end
+
+---@param bufnr integer
+---@return Sess.AgentScreen
+function M.snapshot(bufnr)
+    local tick, live_title = M.changedtick(bufnr)
+    local ok, count = pcall(vim.api.nvim_buf_line_count, bufnr)
+    if not ok then
+        return failed_snapshot(bufnr, tick, count)
+    end
+
+    local function read(first, last)
+        local read_ok, lines = pcall(vim.api.nvim_buf_get_lines, bufnr, first, last, false)
+        if not read_ok then
+            return nil, lines
+        end
+        if type(lines) ~= "table" then
+            return nil, "terminal buffer lines must be a table"
+        end
+        return lines
+    end
+
+    local raw_recent, err = read(math.max(0, count - MAX_READ_LINES), count)
+    if not raw_recent then
+        return failed_snapshot(bufnr, tick, err)
+    end
+    local raw_top = raw_recent
+    if count > MAX_READ_LINES then
+        raw_top, err = read(0, MAX_TOP_LINES)
+        if not raw_top then
+            return failed_snapshot(bufnr, tick, err)
+        end
+    end
+    return normalize_snapshot(bufnr, tick, live_title, raw_top, raw_recent)
+end
+
+local pane_samples = {}
+local pane_revision = 0
+
+function M.pane_sample(pane, run)
+    local key = table.concat({ pane.flag, pane.endpoint, pane.server, pane.pane, pane.pid }, "|")
+    local now = vim.uv.hrtime() / 1000000
+    local sample = pane_samples[key]
+    if
+        sample
+        and not sample.capture_failed
+        and sample.run == run
+        and now - sample.time < 250
+        and (sample.title == pane.title or sample.request_title == pane.title)
+    then
+        return sample
+    end
+
+    local grid, title, status, name = require("sess.terminal.tmux").capture_live(pane)
+    local foreground, verified_run = require("sess.agent.process_probe").foreground_agent(pane.pid)
+    if not grid or verified_run ~= run then
+        -- Retry capture on the next read while preserving the run's baseline.
+        if sample then
+            sample.capture_failed = true
+        end
+        return nil
+    end
+    local revision = sample and sample.revision
+    if not sample or sample.grid ~= grid then
+        pane_revision = pane_revision + 1
+        revision = pane_revision
+    end
+    -- Keep only recent grids and cap the number of retained panes.
+    local oldest, count
+    count = 0
+    for id, item in pairs(pane_samples) do
+        if now - item.time > 60000 then
+            pane_samples[id] = nil
+        else
+            count = count + 1
+            if not oldest or item.time < pane_samples[oldest].time then
+                oldest = id
+            end
+        end
+    end
+    if not pane_samples[key] and count >= 64 then
+        pane_samples[oldest] = nil
+    end
+    local status_value = require("sess.agent.program_status").tmux_status(status, name, foreground)
+    local same_run = sample and run and sample.run == run
+    local clears = same_run and sample.clears or 0
+    local changed = same_run and sample.native ~= status_value
+    if changed and sample.native and not status_value then
+        clears = clears + 1
+    end
+    sample = {
+        time = now,
+        run = run,
+        grid = grid,
+        title = title,
+        request_title = pane.title,
+        native = status_value,
+        trusted = same_run and (changed or sample.trusted) or false,
+        clears = clears,
+        revision = revision,
+    }
+    pane_samples[key] = sample
+    return sample
+end
+
+function M.pane_snapshot(bufnr, sample)
+    local lines = vim.split(sample.grid, "\n", { plain = true })
+    local top = { unpack(lines, 1, math.min(#lines, MAX_TOP_LINES)) }
+    local recent = { unpack(lines, math.max(1, #lines - MAX_READ_LINES + 1)) }
+    return normalize_snapshot(bufnr, sample.revision, clean_title(sample.title), top, recent)
 end
 
 function M.lines(bufnr)

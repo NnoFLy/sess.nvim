@@ -1,0 +1,259 @@
+if vim.uv.os_uname().sysname ~= "Linux" or vim.fn.executable("python3") ~= 1 then
+    return
+end
+
+fixture.setup()
+local api = require("sess.api")
+local process = require("sess.agent.process_probe")
+local sidebar = require("sess.ui.sidebar")
+local _, _, session = api.session.create(fixture.directory("project"))
+assert(api.session.load(session.id))
+
+local script = [[
+import os, select, sys, tty
+
+tty.setraw(0)
+osc = b"\x1b]7501;"
+st = b"\x1b\\"
+reports = {
+    b"w": b"app=" + os.path.basename(sys.argv[0]).encode() + b":state=working",
+    b"i": b"app=codex:state=idle",
+    b"d": b"app=codex:state=done",
+    b"e": b"app=codex:state=error:msg=c2VjcmV0",
+    b"a": b"app=codex:id=startup/trust:state=blocked:kind=permission",
+    b"h": b"app=codex:id=startup/hooks:state=blocked",
+    b"b": b"id=startup/trust:state=clear",
+    b"c": b"id=startup:state=clear",
+    b"r": b"state=clear",
+    b"m": b"id=startup//trust:state=idle",
+    b"n": b"app=pi:state=idle",
+    b"f": b"state=idle:msg=Cg",
+    b"l": b"state=idle:msg=" + b"Y" * 4100,
+    b"u": b"state=working:state=idle",
+}
+os.write(1, b"\x1b[2J\x1b[H" + "› Ready\r\n  Plan mode".encode())
+with open(sys.argv[2], "ab") as ack:
+    ack.write(b"+")
+while True:
+    key = os.read(0, 1)
+    if key in (b"q", b"s"):
+        os.write(1, osc + b"?" + (b"\x07" if key == b"q" else st) + b"\x1b[c")
+        response = b""
+        while not response.endswith(b"c") and select.select([0], [], [], 1)[0]:
+            response += os.read(0, 1)
+        with open(sys.argv[1], "ab") as log:
+            log.write(response + b"\n")
+    elif key in reports:
+        os.write(1, osc + reports[key] + (b"\x07" if key == b"w" else st))
+    elif key == b"z":
+        os.write(1, osc + reports[b"w"] + st + osc + reports[b"d"] + st)
+    elif key == b"p":
+        os.write(1, b"\x1b[2J\x1b[HAnswer these questions\r\n  enter to submit all")
+    elif key == b"v":
+        os.write(1, b"\x1b[2J\x1b[H" + "› Ready\r\n  Plan mode".encode())
+    elif key == b"x" or not key:
+        break
+    with open(sys.argv[2], "ab") as ack:
+        ack.write(key)
+]]
+local path = fixture.root .. "/codex"
+local responses = fixture.root .. "/response"
+local acknowledgements = fixture.root .. "/ack"
+assert(vim.fn.writefile(vim.split(script, "\n", { plain = true }), path) == 0)
+local win = vim.api.nvim_get_current_win()
+local buf = vim.api.nvim_get_current_buf()
+local job = vim.fn.jobstart({ "bash", "--noprofile", "--norc", "-i" }, { term = true })
+assert(job > 0)
+local pid = vim.fn.jobpid(job)
+local function send(input)
+    local before = vim.uv.fs_stat(acknowledgements)
+    vim.api.nvim_chan_send(job, input)
+    assert(
+        vim.wait(1600, function()
+            local current = vim.uv.fs_stat(acknowledgements)
+            return current and current.size > (before and before.size or 0)
+        end, 10),
+        "PTY helper did not acknowledge input"
+    )
+end
+local function launch(executable)
+    send(
+        ("python3 %s %s %s\n"):format(
+            vim.fn.shellescape(executable),
+            vim.fn.shellescape(responses),
+            vim.fn.shellescape(acknowledgements)
+        )
+    )
+end
+launch(path)
+local run
+assert(
+    vim.wait(1000, function()
+        local name, key = process.foreground_agent(pid)
+        run = key
+        return name == "codex" and key ~= nil
+    end, 10),
+    "the job's foreground Codex process was not verified"
+)
+
+local request = send
+local reply = "\27]7501;?\27\\"
+request("q")
+local visible = vim.fn.readfile(responses, "b")[1]
+assert(vim.startswith(visible, reply .. "\27[?"), vim.inspect(visible))
+
+local placeholder = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_win_set_buf(win, placeholder)
+assert(#vim.fn.win_findbuf(buf) == 0)
+request("s")
+local hidden = vim.fn.readfile(responses, "b")[2]
+assert(vim.startswith(hidden, reply .. "\27[?"), vim.inspect(hidden))
+vim.api.nvim_win_set_buf(win, buf)
+
+sidebar.configure({ refresh_interval = 60000 })
+assert(sidebar.open())
+local sidebar_buf = vim.api.nvim_get_current_buf()
+sidebar.stop()
+local function explain()
+    local ok, err, value = api.agent.explain(session.id, "terminal:" .. buf)
+    assert(ok, err)
+    return value
+end
+local function status(expected, source)
+    local last
+    assert(
+        vim.wait(1200, function()
+            last = explain()
+            return last.status == expected and last.source == source
+        end, 20),
+        vim.inspect(last)
+    )
+    return last
+end
+
+status("idle", "screen")
+local refreshes = 0
+vim.api.nvim_create_autocmd("User", {
+    pattern = "SessAgentProgramStatusChanged",
+    callback = function()
+        refreshes = refreshes + 1
+    end,
+})
+request("w")
+assert(
+    vim.wait(1000, function()
+        return table
+            .concat(vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false), "\n")
+            :find("working", 1, true)
+    end, 20),
+    "the Sidebar did not update with polling stopped"
+)
+status("working", "terminal-osc")
+local listed, list_error, rows = api.agent.list(session.id)
+assert(listed, list_error)
+assert(rows[1].source == "terminal-osc" and rows[1].status_epoch == nil)
+for _, key in ipairs({ "m", "n", "f", "l", "w" }) do
+    request(key)
+    status("working", "terminal-osc")
+end
+vim.wait(1100, function()
+    return false
+end, 20)
+fixture.equal(1, refreshes)
+status("working", "terminal-osc")
+request("a")
+status("blocked", "terminal-osc")
+request("h")
+request("b")
+status("blocked", "terminal-osc")
+request("c")
+status("working", "terminal-osc")
+request("u")
+status("idle", "terminal-osc")
+request("p")
+status("blocked", "screen")
+request("v")
+status("idle", "terminal-osc")
+request("e")
+local failure = status("unknown", "terminal-osc")
+assert(vim.tbl_contains(failure.diagnostics, "terminal program reported an error"))
+assert(not vim.inspect(failure):find("secret", 1, true))
+request("a")
+status("blocked", "terminal-osc")
+request("r")
+status("idle", "screen")
+request("d")
+status("done", "terminal-osc")
+local detector = require("sess.agent.discovery")
+detector.acknowledge(buf)
+local alias = assert(detector.explain(buf, "claude")).observation
+assert(alias.state == "idle" and alias.source == "terminal-osc", vim.inspect(alias))
+status("idle", "terminal-osc")
+request("z")
+status("done", "terminal-osc")
+
+vim.api.nvim_chan_send(job, "x")
+assert(vim.wait(1000, function()
+    return not process.foreground_agent(pid)
+end, 10))
+launch(path)
+assert(vim.wait(1000, function()
+    local agent, key = process.foreground_agent(pid)
+    return agent == "codex" and key ~= run
+end, 10))
+status("idle", "screen")
+vim.api.nvim_chan_send(job, "x")
+assert(vim.wait(1000, function()
+    return not process.foreground_agent(pid)
+end, 10))
+
+local unknown = fixture.root .. "/unrecognized"
+assert(vim.fn.writefile(vim.split(script, "\n", { plain = true }), unknown) == 0)
+launch(unknown)
+request("q")
+local denied = vim.fn.readfile(responses, "b")[3]
+assert(vim.startswith(denied, "\27[?"), vim.inspect(denied))
+assert(not denied:find(reply, 1, true))
+
+local background = fixture.directory("background-agent") .. "/codex"
+assert(vim.fn.writefile({ "import time", "time.sleep(5)" }, background) == 0)
+local claude = fixture.root .. "/claude"
+assert(vim.fn.writefile(vim.split(script, "\n", { plain = true }), claude) == 0)
+vim.api.nvim_chan_send(job, "x")
+vim.api.nvim_chan_send(job, "python3 " .. vim.fn.shellescape(background) .. " &\n")
+assert(vim.wait(1000, function()
+    local ok, _, agent = api.agent.explain(session.id, "terminal:" .. buf)
+    return ok and agent.name == "codex"
+end, 20))
+launch(claude)
+request("w")
+local foreground = status("working", "terminal-osc")
+fixture.equal("codex", process.tree_agent(pid))
+fixture.equal("claude", foreground.name)
+fixture.equal("job-foreground", foreground.identity.source)
+vim.api.nvim_chan_send(job, "x")
+
+if vim.fn.executable("node") == 1 then
+    local node_script = [[
+process.title = "pi";
+process.stdin.setRawMode(true);
+let input = "";
+process.stdin.on("data", (chunk) => {
+    input += chunk;
+    if (input.startsWith("\x1b]7501;?\x1b\\") && /\x1b\[\?[^c]+c/.test(input)) {
+        process.stdout.write("\x1b]7501;state=working:app=pi\x1b\\");
+    }
+});
+process.stdout.write("\x1b]7501;?\x1b\\\x1b[c");
+]]
+    vim.cmd.tabnew()
+    local pi_buf = vim.api.nvim_get_current_buf()
+    assert(vim.fn.jobstart({ "node", "-e", node_script }, { term = true }) > 0)
+    assert(
+        vim.wait(1000, function()
+            local ok, _, pi = api.agent.explain(session.id, "terminal:" .. pi_buf)
+            return ok and pi.name == "pi" and pi.status == "working" and pi.source == "terminal-osc"
+        end, 20),
+        "Pi's Node process title did not support native status at startup"
+    )
+end

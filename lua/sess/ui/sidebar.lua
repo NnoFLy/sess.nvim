@@ -2200,7 +2200,11 @@ vim.api.nvim_create_autocmd("User", {
 })
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
-    pattern = { "SessTerminalViewChanged", "SessAgentCompletionSeen" },
+    pattern = {
+        "SessTerminalViewChanged",
+        "SessAgentCompletionSeen",
+        "SessAgentProgramStatusChanged",
+    },
     callback = queue_terminal_refresh,
 })
 vim.api.nvim_create_autocmd("WinClosed", {

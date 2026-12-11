@@ -283,12 +283,14 @@ local function resolve_query(expected)
     return args, prefix, socket
 end
 
-local function resolve_output(expected, output, prefix)
+local function resolve_output(expected, output, prefix, socket)
     local line, title, cwd = output:match("^([^\n]+)\n([^\n]*)\n(.*)\n$")
     local value = line and record(line, prefix)
     if value and M.same(expected, value) and (expected.running or not value.running) then
         value.cwd = absolute_path(cwd)
         value.title = title
+        value.flag = socket and "-S" or "-L"
+        value.endpoint = socket or server_name()
         return value
     end
 end
@@ -302,7 +304,7 @@ local function resolve(expected)
     if not output then
         return nil, err
     end
-    local value = resolve_output(expected, output, prefix)
+    local value = resolve_output(expected, output, prefix, socket)
     if value then
         return value, nil, socket
     end
@@ -327,7 +329,7 @@ function M.check_completion(expected, callback)
             callback(false, nil, missing)
             return
         end
-        local value = resolve_output(expected, result.stdout, prefix)
+        local value = resolve_output(expected, result.stdout, prefix, socket)
         local completed = value
             and not value.running
             and (not value.pid or value.pid == expected.pid)
@@ -377,16 +379,25 @@ local function client_endpoint(command)
     end
 end
 
-local function client_pane(pid, flag, endpoint)
+local function valid_live_endpoint(flag, endpoint)
+    if type(endpoint) ~= "string" then
+        return false
+    end
     if flag == "-S" then
         if endpoint:sub(1, 1) ~= "/" or not uv.getuid then
-            return nil
+            return false
         end
         local stat = uv.fs_lstat(endpoint)
-        if not stat or stat.type ~= "socket" or stat.uid ~= uv.getuid() then
-            return nil
-        end
-    elseif not endpoint:match("^[%w_.-]+$") or endpoint == "." or endpoint == ".." then
+        return stat ~= nil and stat.type == "socket" and stat.uid == uv.getuid()
+    end
+    return flag == "-L"
+        and endpoint ~= "."
+        and endpoint ~= ".."
+        and endpoint:match("^[%w_.-]+$") ~= nil
+end
+
+local function client_pane(pid, flag, endpoint)
+    if not valid_live_endpoint(flag, endpoint) then
         return nil
     end
     local format = "#{client_pid}|#{pane_id}|#{pane_pid}|#{pane_dead}|#{pid}|#{"
@@ -413,6 +424,9 @@ local function client_pane(pid, flag, endpoint)
                 server = tonumber(server),
                 command = name,
                 title = title,
+                client = pid,
+                flag = flag,
+                endpoint = endpoint,
             }
         end
     end
@@ -432,6 +446,76 @@ function M.client_pane(pid, command)
     end
     local inherited = (vim.env.TMUX or ""):match("^(.*),%d+,%d+$")
     return (inherited and client_pane(pid, "-S", inherited)) or client_pane(pid, "-L", "default")
+end
+
+local live_format = "#{pid}|#{pane_id}|#{pane_pid}|#{pane_dead}|"
+    .. "#{s/[^a-z]/?/g:#{=16:pane_program_state}}|"
+    .. "#{s/[^A-Za-z0-9._+-]/?/g:#{=33:pane_program_name}}|"
+    .. pane_title
+
+function M.capture_live(pane)
+    local endpoint, flag = pane.endpoint, pane.flag
+    if
+        type(pane.pane) ~= "string"
+        or not pane.pane:match("^%%%d+$")
+        or not valid_live_endpoint(flag, endpoint)
+    then
+        return nil
+    end
+
+    -- The metadata frames bracket the live grid in the same server command
+    -- queue. The final frame supplies the title and optional native status.
+    local target = pane.pane
+    local query = { "display-message", "-p", "-t", target, live_format }
+    local args = { "tmux", flag, endpoint, "-u", "-N" }
+    vim.list_extend(args, query)
+    vim.list_extend(args, { ";", "capture-pane", "-p", "-t", target, ";" })
+    vim.list_extend(args, query)
+    local chunks, bytes = {}, 0
+    local ok, result = pcall(function()
+        return vim.system(args, {
+            env = { LC_ALL = "C" },
+            timeout = 200,
+            stderr = false,
+            stdout = function(err, data)
+                if err then
+                    bytes = math.huge
+                end
+                if not data then
+                    return
+                end
+                bytes = bytes + #data
+                if bytes <= 262144 then
+                    chunks[#chunks + 1] = data
+                end
+            end,
+        }):wait()
+    end)
+    if not ok or result.code ~= 0 or bytes > 262144 then
+        return nil
+    end
+
+    local first, grid, last = table.concat(chunks):match("^([^\n]+)\n(.*)\n([^\n]+)\n$")
+    local identity = table.concat({ pane.server, target, pane.pid, 0, "" }, "|")
+    if not first or not vim.startswith(first, identity) or not vim.startswith(last, identity) then
+        return nil
+    end
+    if pane.client then
+        local current = client_pane(pane.client, flag, endpoint)
+        if
+            not current
+            or current.pane ~= target
+            or current.server ~= pane.server
+            or current.pid ~= pane.pid
+        then
+            return nil
+        end
+    end
+    local status, name, title = last:sub(#identity + 1):match("^([^|]*)|([^|]*)|(.*)$")
+    if not status then
+        return nil
+    end
+    return grid, title, status, name
 end
 
 -- tmux's argv parser treats a trailing semicolon as a command separator.

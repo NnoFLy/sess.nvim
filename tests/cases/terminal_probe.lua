@@ -55,3 +55,32 @@ local missing = probe.snapshot(-1)
 assert(not missing.complete)
 assert(type(missing.error) == "string" and #missing.error > 0)
 assert(#missing.bottom_lines == 0 and #missing.recent_lines == 0)
+
+local tmux = require("sess.terminal.tmux")
+local process = require("sess.agent.process_probe")
+local capture_live, foreground_agent = tmux.capture_live, process.foreground_agent
+local pane = { flag = "-L", endpoint = "test", server = 1, pane = "%1", pid = 2 }
+local run, live_status = "2:1", "idle"
+tmux.capture_live = function()
+    if live_status then
+        return "visible screen", pane.title, live_status, "codex"
+    end
+end
+process.foreground_agent = function()
+    return "codex", run
+end
+
+pane.title = "initial"
+assert(not probe.pane_sample(pane, run).trusted)
+pane.title, live_status = "changed", "working"
+assert(probe.pane_sample(pane, run).trusted)
+pane.title, live_status = "failed", nil
+assert(probe.pane_sample(pane, run) == nil)
+pane.title = "changed"
+assert(probe.pane_sample(pane, run) == nil, "capture failure served an earlier grid")
+live_status = "working"
+local recovered = probe.pane_sample(pane, run)
+assert(recovered.trusted and recovered.native == "working")
+run = "2:2"
+assert(not probe.pane_sample(pane, run).trusted)
+tmux.capture_live, process.foreground_agent = capture_live, foreground_agent

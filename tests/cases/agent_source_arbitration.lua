@@ -110,5 +110,26 @@ assert(explanation.observation.authority == "lifecycle")
 assert(explanation.screen.complete == true)
 assert(explanation.cache.status == false)
 
+local unreliable_work = detector.new(vim.tbl_extend("force", probes, {
+    status = {
+        observe = function(input)
+            local result = status.observe(input)
+            if screen.tick == 4 then
+                result.state = "working"
+                result.stale = true
+            end
+            return result
+        end,
+    },
+}))
+vim.api.nvim_exec_autocmds("FocusLost", { modeline = false })
+screen.current, screen.bottom, screen.tick = { "❯" }, { "❯" }, 4
+rows = unreliable_work:list(session.id)
+assert(rows[1].status == "working" and rows[1].stale, vim.inspect(rows))
+screen.tick = 5
+rows = unreliable_work:list(session.id)
+assert(rows[1].status == "idle", vim.inspect(rows))
+vim.api.nvim_exec_autocmds("FocusGained", { modeline = false })
+
 -- The injected discovery path never starts or stops a process.
 assert(type(probes.terminal.job_alive) == "function")

@@ -21,6 +21,7 @@ local agent_session
 local agent_refresh_pending = false
 local next_terminal = 1
 local focused_terminal
+local last_focused_terminal
 local label_redraw_pending = false
 local sweep_interval = 2000
 local minimum_probe_interval = 250
@@ -57,7 +58,7 @@ local function refresh_agent_labels(delay)
             or #terminal_tabs == 0
         then
             terminal_tabs, terminals_by_buffer, agent_session = {}, {}, nil
-            focused_terminal, next_terminal = nil, 1
+            focused_terminal, last_focused_terminal, next_terminal = nil, nil, 1
             agent_refresh_pending = false
             return
         end
@@ -66,9 +67,14 @@ local function refresh_agent_labels(delay)
         local next_target = terminal_tabs[next_terminal]
         local now = vim.uv.now()
         local target = focused_terminal
-        if not target or (target.checked_at and now - target.checked_at < sweep_interval) then
+        if
+            not target
+            or target == last_focused_terminal
+            or (target.checked_at and now - target.checked_at < sweep_interval)
+        then
             target = next_target
         end
+        last_focused_terminal = focused_terminal
         if target == next_target then
             next_terminal = next_terminal + 1
         end

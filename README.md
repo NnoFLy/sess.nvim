@@ -499,9 +499,13 @@ Agent state is runtime-only and is never stored in session snapshots. Detected
 and registered agents are shown by `:Sess active`. Discovery checks ordinary
 terminal jobs, live persistent terminal panes, and the active pane of manually
 attached tmux clients when their server and client can be resolved.
-Status detection reads the local terminal display. For Codex, it also uses
-working and approval signals from the terminal title. A manually attached
-tmux client's status bar or other panes can obscure the agent's prompt.
+Status detection reads the terminal display or captures the live tmux pane,
+including its alternate screen. Codex recognizes ready Plan Mode composers
+and uses title hints when the screen is inconclusive.
+On Linux, supported versions of Codex, Claude Code, and Pi can also provide
+native OSC 7501 status in Neovim terminals or through a tmux server with
+native program status support. Fresh integration reports and visible approval
+or question prompts still participate in status selection.
 See [`:help sess-api`](doc/sessionizer.txt) for the agent integration API and full
 failure behavior.
 
@@ -509,8 +513,10 @@ Neovim notifies you when an agent finishes or needs input in any active
 session, including with the sidebar closed. The first status observed for
 each agent is recorded silently. Each poll groups agents that finish or need
 input into one `vim.notify` message per status, with requests for input first.
-Screen-derived completions are eligible for a notice until you focus the
-agent's terminal. Each notice identifies the agents and their sessions.
+Completions from terminal detection are eligible for a notice until you focus
+the agent's terminal. A screen-derived completion requires a new ready screen
+after observed work in the same run. Title hints are display-only and do not
+trigger notices. Each notice identifies the agents and their sessions.
 Polling runs while a Neovim UI is attached and can miss brief changes between
 polls. Set `notifications.done` or `notifications.blocked` to `false` to turn off that
 event, or `notifications.enabled = false` to disable agent notifications.

@@ -148,6 +148,8 @@ local function title_status(title, expected)
     )
 end
 title_status("⠋ project", "working")
+render("› A draft\r\n  Plan mode", "idle")
+render("an inconclusive screen", "working")
 title_status("Action Required", "blocked")
 title_status("project", "unknown")
 

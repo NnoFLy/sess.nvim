@@ -2,6 +2,7 @@ local state = require("sess.state")
 local default_process = require("sess.agent.process_probe")
 local default_terminal = require("sess.agent.terminal_probe")
 local default_status = require("sess.agent.status")
+local program_status = require("sess.agent.program_status")
 local log = require("sess.log")
 local scope = require("sess.lifecycle.operation_scope")
 local terminal_views = require("sess.terminal.views")
@@ -87,7 +88,11 @@ local function call(probe, name, ...)
 end
 
 local function pane_key(pane)
-    return pane and table.concat({ pane.server, pane.pane, pane.pid, pane.command or "" }, "|")
+    return pane
+            and table.concat(
+                { pane.server, pane.pane, pane.pid, pane.flag or "", pane.endpoint or "" },
+                "|"
+            )
         or nil
 end
 
@@ -287,6 +292,7 @@ end
 
 local function is_screen_observation(value)
     return is_valid_observation(value)
+        and value.rule_region ~= "osc_title"
         and (value.source == "screen" or value.source == "fallback")
 end
 
@@ -345,10 +351,33 @@ function M.new(probes)
     local status = probes.status or default_status
     local identity_cache = {}
     local status_cache = {}
-    local previous_observation = {}
+    local terminal_runs = {}
+    local epoch = 0
+
+    local function forget_status(bufnr)
+        status_cache[bufnr] = nil
+        terminal_runs[bufnr] = nil
+    end
+
+    local function foreground_run(pid)
+        if pid and type(process.foreground_agent) == "function" then
+            local ok, agent, run = call(process, "foreground_agent", pid)
+            if
+                ok
+                and type(agent) == "string"
+                and agent ~= ""
+                and #agent <= MAX_OBSERVATION_FIELD_LENGTH
+                and type(run) == "string"
+                and run ~= ""
+            then
+                return agent, run
+            end
+        end
+    end
 
     local function acknowledge(bufnr)
-        local previous = previous_observation[bufnr]
+        local current = terminal_runs[bufnr]
+        local previous = current and current.last_screen
         local completed = previous and previous.state == "done"
         if completed then
             previous.state = "idle"
@@ -357,6 +386,10 @@ function M.new(probes)
         if cached and cached.value.state == "done" then
             cached.value.state = "idle"
             completed = true
+        end
+        if current and current.native_state == "done" then
+            completed = completed or not current.completion_seen
+            current.completion_seen = true
         end
         return completed == true
     end
@@ -418,8 +451,7 @@ function M.new(probes)
         end
         if not alive then
             identity_cache[bufnr] = nil
-            status_cache[bufnr] = nil
-            previous_observation[bufnr] = nil
+            forget_status(bufnr)
             local reason = workload == false and "persistent terminal workload is unavailable"
                 or "terminal job is no longer running"
             return nil,
@@ -439,15 +471,24 @@ function M.new(probes)
             use_cache
             and cached
             and (not workload or cached.agent)
+            and not (cached.pane and cached.pane.client)
             and cached.job_id == job_id
             and cached.terminal_name == terminal_name
             and cached.managed_key == managed_key
+            and (not workload or cached.pane.command == workload.command)
             and cached.expires_at > now_ms()
         then
-            if workload then
-                cached.pane_title = workload.title
+            local foreground, run = foreground_run(cached.identity.pid)
+            -- The same job can switch foreground agents without changing its
+            -- terminal name or pane. The cached tree is only a fallback.
+            if cached.foreground == foreground then
+                if workload then
+                    cached.pane_title = workload.title
+                    cached.pane = workload
+                end
+                cached.run = run
+                return cached.agent, cached, true
             end
-            return cached.agent, cached, true
         end
 
         -- A new job is a new identity, even when the terminal buffer was
@@ -460,8 +501,7 @@ function M.new(probes)
                 or cached.managed_key ~= managed_key
             )
         then
-            status_cache[bufnr] = nil
-            previous_observation[bufnr] = nil
+            forget_status(bufnr)
         end
 
         local agent
@@ -477,10 +517,18 @@ function M.new(probes)
                 agent_ok, value, pane = false, "tmux client probe returned an invalid pane", nil
             end
         end
+        local pid = pane and pane.pid
+        if not pid and type(job_id) == "number" then
+            local pid_ok, value = pcall(vim.fn.jobpid, job_id)
+            if pid_ok and type(value) == "number" and value > 0 then
+                pid = value
+            end
+        end
+        local foreground, run = foreground_run(pid)
         if agent_ok then
             agent = value
             if job_diagnostic then
-                identity_probe_failed = not agent or identity_probe_failed
+                identity_probe_failed = not (agent or foreground) or identity_probe_failed
                 add_diagnostic(
                     identity_diagnostics,
                     "job identity probe incomplete: " .. diagnostic(job_diagnostic)
@@ -490,8 +538,12 @@ function M.new(probes)
                 identity_source = pane and "tmux-pane-process-tree" or "job-process-tree"
             end
         else
-            identity_probe_failed = true
+            identity_probe_failed = not foreground or identity_probe_failed
             add_diagnostic(identity_diagnostics, "job identity probe failed: " .. diagnostic(value))
+        end
+        if foreground and foreground ~= agent then
+            agent = foreground
+            identity_source = pane and "tmux-pane-foreground" or "job-foreground"
         end
         if not agent and not pane and terminal_name then
             local command_ok, command_agent, command_diagnostic =
@@ -538,23 +590,18 @@ function M.new(probes)
 
         local current_pane_key = pane_key(pane)
         if cached and (cached.pane_key ~= current_pane_key or cached.agent ~= agent) then
-            status_cache[bufnr] = nil
-            previous_observation[bufnr] = nil
-        end
-        local pid = pane and pane.pid
-        if not pid and type(job_id) == "number" then
-            local pid_ok, value = pcall(vim.fn.jobpid, job_id)
-            if pid_ok and type(value) == "number" and value > 0 then
-                pid = value
-            end
+            forget_status(bufnr)
         end
         local entry = {
             job_id = job_id,
             terminal_name = terminal_name,
             managed_key = managed_key,
             pane_key = current_pane_key,
+            pane = pane,
             pane_title = pane and pane.title,
             agent = agent,
+            foreground = foreground,
+            run = run,
             identity = {
                 source = identity_source,
                 command = pane and (pane.command or agent) or terminal_name or agent,
@@ -649,8 +696,8 @@ function M.new(probes)
         return { state = result, source = result == "unknown" and "unknown" or "screen", diagnostics = {} }, {}
     end
 
-    local function arbitrate(bufnr, name, screen_result, probe_diagnostics, options)
-        local previous = previous_observation[bufnr]
+    local function arbitrate(screen_result, probe_diagnostics, options, current, revision, native)
+        local previous = current.last_screen
         local integration, integration_fresh = fresh_integration(options and options.integration, now_ms())
         local result = screen_result and copy_observation(screen_result) or nil
         local observation_failed = #probe_diagnostics > 0 or (result and result.probe_failed == true) or false
@@ -662,46 +709,56 @@ function M.new(probes)
         if result then
             for _, message in ipairs(result.diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
         end
+        local authoritative
         if integration_fresh then
-            -- A current high-confidence approval prompt is safer than a
-            -- non-blocking integration state. The integration still wins for
-            -- blocked, and ordinary screen text never overrides it.
+            authoritative = integration
+        elseif native then
+            authoritative = {
+                state = native == "error" and "unknown" or native,
+                source = current.native_source,
+                authority = "lifecycle",
+            }
+            if native == "error" then
+                diagnostics[#diagnostics + 1] = "terminal program reported an error"
+            elseif native == "done" and current.completion_seen then
+                authoritative.state = "idle"
+            end
+        end
+        if authoritative then
+            current.work_revision = nil
             if
-                integration.authority == "lifecycle"
-                and integration.state ~= "blocked"
+                authoritative.authority == "lifecycle"
+                and authoritative.state ~= "blocked"
                 and not observation_failed
                 and result
                 and result.source == "screen"
                 and not result.stale
                 and not result.skip_state_update
                 and result.state == "blocked"
-                and result.rule_priority
-                and result.rule_priority >= 100
+                and (result.rule_priority or 0) >= 100
                 and (
                     result.rule_region == "current_prompt"
-                    or (
-                        result.manifest_id == "codex"
-                        and (
-                            result.rule_id == "title-approval"
-                            or result.rule_id == "approval-footer"
-                        )
-                    )
+                    or (result.manifest_id == "codex" and result.rule_id == "approval-footer")
                 )
             then
                 result.authority = "derived"
                 result.diagnostics = diagnostics
-                result.diagnostics[#result.diagnostics + 1] =
-                    "high-confidence screen blocker overrides integration status"
+                diagnostics[#diagnostics + 1] = "high-confidence screen blocker overrides "
+                    .. authoritative.source
+                    .. " status"
                 return result
             end
-            integration.diagnostics = diagnostics
-            return integration
+            authoritative.diagnostics = diagnostics
+            return authoritative
         end
 
         -- A result explicitly marked as failed is not usable even when it
         -- contains a state. Treat it like a failed snapshot so it cannot
         -- become the last-good observation or a successful cache entry.
-        if observation_failed then result = nil end
+        if observation_failed then
+            result = nil
+            current.work_revision = nil
+        end
 
         if result and result.skip_state_update then
             if previous and is_valid_observation(previous) then
@@ -722,15 +779,26 @@ function M.new(probes)
         end
 
         if result and is_valid_observation(result) then
+            local actual_screen = result.source == "screen"
+                and result.rule_region ~= "osc_title"
+                and not result.stale
             if
-                result.state == "idle"
-                and result.source == "screen"
+                actual_screen
+                and result.state == "idle"
                 and previous
                 and previous.manifest_id == result.manifest_id
-                and (previous.state == "working" or previous.state == "done")
+                and (
+                    previous.state == "done"
+                    or (
+                        current.work_revision
+                        and revision ~= nil
+                        and revision ~= current.work_revision
+                    )
+                )
             then
                 result.state = "done"
             end
+            current.work_revision = actual_screen and result.state == "working" and revision or nil
             result.authority = result.authority or "derived"
             result.diagnostics = diagnostics
             if integration then
@@ -738,6 +806,7 @@ function M.new(probes)
             end
             return result
         end
+        current.work_revision = nil
 
         if integration then
             diagnostics[#diagnostics + 1] = "integration status is stale; it was not retained"
@@ -786,14 +855,90 @@ function M.new(probes)
         return value, {}, title
     end
 
+    local function run_status(bufnr, name, identity, sample)
+        local job = identity and identity.job_id
+        local pane = identity and identity.pane_key
+        local run = identity and identity.run
+        -- Registered names select a screen classifier. Native state and
+        -- completion acknowledgements belong to the verified process run.
+        local agent = identity and identity.agent or name
+        local current = terminal_runs[bufnr]
+        local same_run = current
+            and current.job == job
+            and current.pane == pane
+            and current.run == run
+            and current.agent == agent
+        -- No new sample is available to arbitrate. Keep the prior run history
+        -- so recovery cannot turn an already acknowledged completion into a new one.
+        if pane and not sample and same_run then
+            return current
+        end
+        local program
+        if pane and sample then
+            program = {
+                state = sample.trusted and sample.native or nil,
+                clears = sample.clears,
+            }
+        elseif not pane and terminal == default_terminal and process == default_process then
+            program = program_status.direct_status(bufnr, job, run)
+        end
+        local native = program and program.state
+        local clears = program and program.clears or 0
+        local completion_revision = program and program.completion_revision
+        if not same_run or current.clears ~= clears then
+            epoch = epoch + 1
+            current =
+                { job = job, pane = pane, run = run, agent = agent, clears = clears, epoch = epoch }
+            terminal_runs[bufnr] = current
+            status_cache[bufnr] = nil
+        end
+        if current.completion_revision ~= completion_revision then
+            current.completion_seen = false
+            current.completion_revision = completion_revision
+            status_cache[bufnr] = nil
+        end
+        if current.native_state ~= native then
+            if pane then
+                current.completion_seen = false
+            end
+            current.native_state = native
+            status_cache[bufnr] = nil
+            if native then
+                current.last_screen = nil
+            end
+        end
+        current.native_source = pane and "tmux-program-status" or "terminal-osc"
+        return current
+    end
+
     local function classify(bufnr, name, identity, use_cache, options)
-        local tick, tick_diagnostics, title = changedtick(bufnr)
+        local pane = identity and identity.pane
+        local run = identity and identity.run
+        local sample, tick, tick_diagnostics, title
+        local live_pane = pane and pane.endpoint and type(terminal.pane_sample) == "function"
+        if live_pane then
+            local ok, value = call(terminal, "pane_sample", pane, run)
+            sample = ok and value or nil
+            tick = sample and sample.revision
+            title = sample and sample.title
+            tick_diagnostics = sample and {} or { "live tmux pane capture unavailable" }
+        else
+            tick, tick_diagnostics, title = changedtick(bufnr)
+        end
         local pane_title = identity and identity.pane_title
         if type(pane_title) ~= "string" or #pane_title > MAX_SNAPSHOT_LINE_LENGTH then
             pane_title = nil
         end
-        title = pane_title or title
+        if not live_pane then
+            title = pane_title or title
+        end
         local job_id = identity and identity.job_id
+        local current = run_status(bufnr, name, identity, sample)
+        if current.classifier ~= name then
+            current.classifier = name
+            current.last_screen = nil
+            current.work_revision = nil
+        end
         local cached = status_cache[bufnr]
         if use_cache
             and not (options and options.integration)
@@ -810,16 +955,46 @@ function M.new(probes)
             return cached.value, cached.screen, true
         end
 
-        local screen, snapshot_diagnostics = snapshot(bufnr)
-        if pane_title and #snapshot_diagnostics == 0 then
+        local screen, snapshot_diagnostics
+        if live_pane then
+            snapshot_diagnostics = {}
+            if sample then
+                local ok, value = call(terminal, "pane_snapshot", bufnr, sample)
+                local valid, err = validate_snapshot(value)
+                if ok and valid then
+                    screen = value
+                else
+                    snapshot_diagnostics[1] = ok and err or "live tmux screen normalization failed"
+                end
+            end
+        else
+            screen, snapshot_diagnostics = snapshot(bufnr)
+        end
+        if not live_pane and pane_title and #snapshot_diagnostics == 0 then
             screen = vim.tbl_extend("force", screen, { osc_title = pane_title })
         end
         local probe_diagnostics = {}
-        for _, message in ipairs(tick_diagnostics) do probe_diagnostics[#probe_diagnostics + 1] = message end
-        for _, message in ipairs(snapshot_diagnostics) do probe_diagnostics[#probe_diagnostics + 1] = message end
-        local screen_result, status_diagnostics = screen_observation(name, screen, probe_diagnostics)
-        for _, message in ipairs(status_diagnostics or {}) do probe_diagnostics[#probe_diagnostics + 1] = message end
-        local value = arbitrate(bufnr, name, screen_result, probe_diagnostics, options)
+        for _, message in ipairs(tick_diagnostics) do
+            probe_diagnostics[#probe_diagnostics + 1] = message
+        end
+        for _, message in ipairs(snapshot_diagnostics) do
+            probe_diagnostics[#probe_diagnostics + 1] = message
+        end
+        local screen_result, status_diagnostics =
+            screen_observation(name, screen, probe_diagnostics)
+        for _, message in ipairs(status_diagnostics or {}) do
+            probe_diagnostics[#probe_diagnostics + 1] = message
+        end
+        local revision = tick
+            or (
+                #probe_diagnostics == 0
+                and screen
+                and table.concat(screen.bottom_lines or {}, "\n")
+            )
+        local native = (not live_pane or sample) and current.native_state or nil
+        local value =
+            arbitrate(screen_result, probe_diagnostics, options, current, revision, native)
+        value.status_epoch = current.epoch
         if value.state == "done" and value.source ~= "integration" and is_focused(bufnr) then
             acknowledge(bufnr)
             value.state = "idle"
@@ -830,10 +1005,10 @@ function M.new(probes)
         -- would make a later failed screen probe report integration state as
         -- stale screen data.
         if is_screen_observation(value) and not value.stale and not value.skip_state_update then
-            previous_observation[bufnr] = copy_observation(value)
+            current.last_screen = copy_observation(value)
         elseif screen_result and not screen_result.skip_state_update and not value.probe_failed
             and value.source ~= "integration" then
-            previous_observation[bufnr] = nil
+            current.last_screen = nil
         end
         local screen_summary = {
             changedtick = type(screen) == "table" and screen.changedtick or tick,
@@ -920,7 +1095,8 @@ function M.new(probes)
             }
         end
 
-        local observation, screen_summary, status_cached = classify(bufnr, name, identity, true, options)
+        local observation, screen_summary, status_cached =
+            classify(bufnr, name or agent, identity, options.cache ~= false, options)
         local diagnostics = {}
         for _, message in ipairs(identity.diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
         for _, message in ipairs(observation.diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
@@ -955,7 +1131,14 @@ function M.new(probes)
                     local agent, identity =
                         discover(bufnr, options.cache == true, options.target_validated == true)
                     if agent then
-                        result[#result + 1] = row(bufnr, agent, identity, options)
+                        result[#result + 1] = options.identity_only
+                                and {
+                                    id = "terminal:" .. bufnr,
+                                    name = agent,
+                                    target = { bufnr = bufnr },
+                                    probe_failed = identity.probe_failed or nil,
+                                }
+                            or row(bufnr, agent, identity, options)
                     elseif identity and identity.probe_failed then
                         for _, message in ipairs(identity.diagnostics) do
                             if #diagnostics >= MAX_OBSERVATION_DIAGNOSTICS then
@@ -967,8 +1150,7 @@ function M.new(probes)
                     end
                 else
                     identity_cache[bufnr] = nil
-                    status_cache[bufnr] = nil
-                    previous_observation[bufnr] = nil
+                    forget_status(bufnr)
                 end
             end
             return result, diagnostics

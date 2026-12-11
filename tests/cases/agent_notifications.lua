@@ -52,7 +52,7 @@ local started, completed, cancelled = 0, 0, 0
 local held_callback
 local hold = false
 active.snapshot_async = function(callback, opts)
-    assert(opts.marks == false and opts.cache == false)
+    assert(opts.marks == false and opts.cache == false and opts.include_status_epoch == true)
     started = started + 1
     if hold then
         held_callback = callback
@@ -265,3 +265,31 @@ for index, expected in ipairs({
     table.sort(lines)
     fixture.equal(expected[3], lines)
 end
+
+messages = {}
+local sample = { source = "fallback", authority = "none", status = "blocked", status_epoch = 1 }
+api.agent.snapshot_active = function(id, include_status_epoch)
+    local ok, err, rows, focused, diagnostics = snapshot_active(id, include_status_epoch)
+    if id == background.id then
+        rows[1] = vim.tbl_extend("force", rows[1], sample)
+    end
+    return ok, err, rows, focused, diagnostics
+end
+scan()
+sample.source, sample.authority, sample.status = "terminal-osc", "lifecycle", "done"
+scan()
+fixture.equal({}, messages)
+sample.status = "working"
+scan()
+sample.status = "idle"
+scan()
+sample.status, sample.probe_failed = "done", true
+scan()
+sample.status_epoch, sample.probe_failed = 2, nil
+scan()
+fixture.equal({}, messages)
+sample.status = "working"
+scan()
+sample.status = "done"
+scan()
+fixture.equal({ finished }, messages)

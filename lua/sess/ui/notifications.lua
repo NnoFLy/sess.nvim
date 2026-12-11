@@ -54,13 +54,29 @@ local function collect(snapshot, previous, opts)
                 and type(agent.name) == "string"
             then
                 local last = known[agent.id]
-                if last and (last.bufnr ~= target.bufnr or last.name ~= agent.name) then
+                if
+                    last
+                    and (
+                        last.bufnr ~= target.bufnr
+                        or last.name ~= agent.name
+                        or last.epoch ~= agent.status_epoch
+                    )
+                then
                     last = nil
                 end
                 local status = agent.status
-                if known_statuses[status] and not agent.stale and not agent.probe_failed then
-                    observed[agent.id] =
-                        { bufnr = target.bufnr, name = agent.name, status = status }
+                if
+                    known_statuses[status]
+                    and not agent.stale
+                    and not agent.probe_failed
+                    and not (agent.source == "fallback" and agent.authority == "none")
+                then
+                    observed[agent.id] = {
+                        bufnr = target.bufnr,
+                        name = agent.name,
+                        status = status,
+                        epoch = agent.status_epoch,
+                    }
                     local entries = entries_by_status[status]
                     if last and last.status ~= status and entries and opts[status] then
                         entries[#entries + 1] = {
@@ -138,7 +154,7 @@ function M.setup(group, opts)
                 end
             end
             finish()
-        end, { marks = false, cache = false, on_error = finish })
+        end, { marks = false, cache = false, include_status_epoch = true, on_error = finish })
         if ok then
             request.cancel = cancel
         else

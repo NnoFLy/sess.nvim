@@ -59,17 +59,17 @@ local ok, err = xpcall(function()
     local launch = table.concat({
         "stty -echo",
         vim.fn.shellescape(executable) .. " 30 &",
-        "printf 'AGENT READY\\n› \\n'",
+        "printf 'PRIMARY SCREEN\\n\\033[?1049h\\033[HAGENT READY\\n› \\n'",
         "read -r input || exit",
-        "printf '◦ Working (2s • esc to interrupt)\\n\\n› Ask Codex to do anything\\n  ? for shortcuts\\n'",
+        "printf '\\033[2J\\033[H◦ Working (2s • esc to interrupt)\\n\\n› Ask Codex to do anything\\n  Plan mode\\n'",
         "read -r input || exit",
-        "printf '› Ask Codex to do anything\\n'",
+        "printf '\\033[2J\\033[H› Ask Codex to do anything\\n  Plan mode (⇧tab to cycle)\\n'",
         "read -r input || exit",
-        "printf '\\033]2;⠋ project | work\\007'",
+        "printf '\\033[2J\\033[H\\033]2;⠋ project | work\\007'",
         "read -r input || exit",
         "printf '\\033]2;Action Required\\007'",
         "read -r input || exit",
-        "printf '\\033]2;project\\007'",
+        "printf '\\033]2;project\\007AGENT READY\\n› \\n'",
         "wait",
     }, "\n")
     local sidebar = require("sess.ui.sidebar")
@@ -133,7 +133,7 @@ local ok, err = xpcall(function()
     vim.api.nvim_set_current_tabpage(agent_tab)
     wait_for_sidebar("idle")
     wait_for_status("idle")
-    -- The following reads change only the pane title.
+    -- Codex title hints remain available when the grid has no composer.
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     wait_for_status("working")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
@@ -302,9 +302,11 @@ local ok, err = xpcall(function()
         "-T",
         "⠋ project | work",
     })
-    local external_ok, external_err, external_agents = api.agent.list(session.id)
-    assert(external_ok, external_err)
-    fixture.equal("working", external_agents[1].status)
+    assert(vim.wait(1000, function()
+        local external_ok, external_err, external_agents = api.agent.list(session.id)
+        assert(external_ok, external_err)
+        return external_agents[1].status == "working"
+    end, 20))
 end, debug.traceback)
 
 vim.system({ "tmux", "-S", socket, "kill-server" }):wait(1000)
