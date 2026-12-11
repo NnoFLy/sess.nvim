@@ -61,7 +61,7 @@ require("sess").setup({
     auto_save = true,
     integrations = {
         git = { enabled = true },
-        tmux = { server = nil }, -- or a socket name such as "sess"
+        tmux = { server = nil, history_limit = 2000 }, -- server can be a socket name such as "sess"
     },
     exclude_filetypes = { "gitcommit" },
     marks = {
@@ -73,7 +73,7 @@ require("sess").setup({
         },
     },
     terminal_icons = true,
-    tabline = { enabled = true },
+    tabline = { enabled = true, show_agent_status = true },
     notifications = {
         enabled = true,
         done = true,
@@ -162,8 +162,9 @@ Git status can run repository-configured filters. Set
 `integrations.git.enabled = false` to disable these checks and summaries.
 Session actions work from either line.
 A recognized input prompt shows as idle on startup, including when it contains
-a suggestion or draft. When a working agent returns to a recognized prompt,
-it shows as done. An undetermined status displays as unknown.
+a suggestion or draft. When a detected agent finishes in the background, it
+shows as done until you focus its terminal. An agent that finishes in the focused
+terminal shows as idle. An undetermined status displays as unknown.
 Repeated diagnostics from completed refreshes appear once while they persist in
 the open sidebar.
 Resize the sidebar by dragging its split separator or running
@@ -199,9 +200,11 @@ Terminal labels show `./` when their folder is the session root. Live tmux
 tabs show subfolders as `./some/path` and folders outside the session as absolute
 paths, abbreviating the home directory to `~`. The history ID comes from
 `:Sess terms`. Older terminals without a starting folder use the session folder.
-The built-in native tabline also shows detected agent names for terminal tabs
-and refreshes those names while visible. Press `rr` on a tab in the current
-session to name it, or submit an empty name to restore its default label.
+The built-in native tabline shows agent names and statuses, such as
+`codex ● working`. It uses the sidebar's agent name and status when the
+sidebar shows them for a tab, including while browsing live terminal scrollback.
+Press `rr` on a tab in the current session to name it, or submit an empty name to
+restore its default label.
 Custom names appear in the built-in native tabline and are saved for tabs
 included in the editor snapshot. A tab containing only persistent terminal or
 history views keeps its name during in-process session switches.
@@ -275,16 +278,22 @@ configurable action keys.
 
 ### Native tabline
 
-Setup defaults to `tabline = { enabled = true }`. It decorates an existing
-custom native tabline without changing its dynamic content, click targets or
-highlights. When `vim.o.tabline` is empty, Sess supplies a clickable tab list.
+Setup defaults to `tabline = { enabled = true, show_agent_status = true }`.
+It decorates an existing custom native tabline without changing its dynamic
+content, click targets or highlights. When `vim.o.tabline` is empty, Sess supplies
+a clickable tab list. To hide status indicators in that list:
+
+```lua
+require("sess").setup({ tabline = { show_agent_status = false } })
+```
+
 To opt out entirely:
 
 ```lua
 require("sess").setup({ tabline = { enabled = false } })
 ```
 
-`enabled` is the only tabline option and must be boolean. Disabling it leaves
+`enabled` and `show_agent_status` are booleans. Disabling `enabled` leaves
 both `tabline` and `showtabline` untouched. Setup is one-shot. Sandboxed providers
 and raw script-local references are left unchanged, with a warning; explicit
 `<SNR>` references are supported. Providers installed later are not rewrapped.
@@ -384,10 +393,12 @@ requires Neovim mouse reporting. Full-screen and mouse-aware programs keep their
 wheel input in Terminal mode. Use normal motions, search, or Visual mode to inspect
 and yank text.
 Press `i`, `I`, `a`, or `A`, or use `:startinsert` to resume live input.
-Each visit captures fresh output in the same window, including scrollback from
-before reconnecting. Output stays fixed while you browse. The in-place history
-view skips `TermOpen` so automatic Terminal-mode entry stays scoped to the live
-terminal.
+Each visit captures the pane and up to the configured number of retained
+history rows, including output from before reconnecting. Widening the window
+reflows the fixed snapshot of wrapped shell output. The pager skips
+`TermOpen` and `TermClose`.
+If the live client detaches while you browse, resuming reconnects to the same
+running workload.
 
 Set `remap = true` on a custom Terminal-mode shortcut so it invokes Sess's
 buffer-local scrollback mapping.
@@ -408,6 +419,12 @@ the workload running. A load reconnects to running
 terminals found in tmux, and repeated loads reuse existing views. Sess snapshots
 omit the terminal and history views. Normal files and ordinary Neovim terminals
 follow the usual session behavior.
+
+Set `integrations.tmux.history_limit` to an integer from 0 to 100,000
+(default 2,000). It sets tmux history retention for new managed panes and
+limits how many retained rows Sess includes in history captures alongside the
+visible pane. Existing panes keep their original tmux retention. Use 0 to
+capture only the visible pane and disable history retention in new panes.
 
 Persistent terminals require tmux with the options used by tmux 3.8. Where
 `/usr/bin/env -C` is available, new shells start in the requested directory
@@ -492,9 +509,10 @@ Neovim notifies you when an agent finishes or needs input in any active
 session, including with the sidebar closed. The first status observed for
 each agent is recorded silently. Each poll groups agents that finish or need
 input into one `vim.notify` message per status, with requests for input first.
-Each notice identifies the agents and their sessions. Polling runs while a
-Neovim UI is attached and can miss brief changes between polls. Set
-`notifications.done` or `notifications.blocked` to `false` to turn off that
+Screen-derived completions are eligible for a notice until you focus the
+agent's terminal. Each notice identifies the agents and their sessions.
+Polling runs while a Neovim UI is attached and can miss brief changes between
+polls. Set `notifications.done` or `notifications.blocked` to `false` to turn off that
 event, or `notifications.enabled = false` to disable agent notifications.
 
 ## Hooks and events

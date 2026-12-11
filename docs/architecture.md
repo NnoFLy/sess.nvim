@@ -108,8 +108,10 @@ identity checks as other targeted operations. A completed view keeps its final
 screen until dismissed with a key in Terminal mode. A history buffer replays
 one bounded, styled capture to a local terminal channel. In-place scrollback
 temporarily displays that capture in the live window while keeping its tmux
-client attached. Agent discovery and focus resolve the scrollback buffer to
-that live client. Only the live client participates in tmux sizing.
+client attached. It replays the same capture on window-width changes and
+verifies or reconnects the client before resuming input. Agent discovery and
+focus resolve the scrollback buffer to that live client. Only the live client
+participates in tmux sizing.
 The editor adapter keeps managed buffers in live captures. For disk saves it
 projects a layout without them, writes through the
 existing descriptor boundary using `:mksession`, and restores the original live

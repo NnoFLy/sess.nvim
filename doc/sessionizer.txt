@@ -19,7 +19,7 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
         auto_save = true,
         integrations = {
             git = { enabled = true },
-            tmux = { server = nil }, -- or a tmux socket name, e.g. "sess"
+            tmux = { server = nil, history_limit = 2000 },
         },
         exclude_filetypes = { "gitcommit" },
         log_level = "info", -- debug | info | warn | error
@@ -55,7 +55,7 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
             },
         },
         terminal_icons = true,
-        tabline = { enabled = true },
+        tabline = { enabled = true, show_agent_status = true },
         notifications = {
             enabled = true,
             done = true,
@@ -155,6 +155,8 @@ Agent notifications                                      *sess-notifications*
     The first reliable status for each agent is recorded silently. Each poll
     groups later transitions into one notice per enabled status and lists the
     agents and their sessions. Requests for input appear before completions.
+    Screen-derived completions are eligible for a notice until you focus the
+    agent's terminal.
     Unknown or stale statuses and failed probes leave the last reliable
     status intact.
     Transitions between polls can go unreported.
@@ -523,23 +525,29 @@ COMMANDS                                                     *sess-commands*
 
 NATIVE TABLINE                                               *sess-tabline*
 
-    setup() defaults to tabline = { enabled = true }. It decorates an existing
-    custom native tabline, or supplies Sess's clickable tab list when 'tabline'
-    is empty. To disable both the UI and decoration: >lua
+    setup() defaults to tabline = { enabled = true, show_agent_status = true }.
+    It decorates an existing custom native tabline, or supplies Sess's clickable
+    tab list when 'tabline' is empty. To disable both the UI and decoration: >lua
         require("sess").setup({ tabline = { enabled = false } })
 <
-    tabline must be a table with enabled as its only option; enabled must be
-    boolean. Unknown nested keys (including ui) are rejected before editor
-    options, storage or mappings change. setup() is one-shot, not a runtime toggle.
+    Set tabline.show_agent_status=false to hide statuses in the built-in tabline
+    while keeping agent names visible there.
+    enabled and show_agent_status must be booleans. Unknown nested keys
+    (including ui) are rejected before editor options, storage or mappings change.
+    setup() is one-shot.
     enabled=false leaves both 'tabline' and 'showtabline' untouched.
     'showtabline' is always preserved:
         0   Tabline hidden; sidebar keeps its in-buffer heading.
         1   Tabline visible only with multiple tabs; one tab keeps that heading.
         2   Tabline always visible.
     Sess's own UI shows each tab's number and escaped label. Custom tab names
-    take precedence. It refreshes agent names for terminal tabs while visible,
-    including before a session is attached. Checks are spread across terminals,
-    so background titles can take longer to update with many open terminals.
+    take precedence. It refreshes terminal agent names and statuses while
+    visible, including before a session is attached. Checks are spread across
+    terminals, so background labels can take longer to update with many open
+    terminals. When the sidebar shows an agent for a tab, the tabline uses the
+    same name and status, including for a tab browsing live terminal scrollback.
+    Custom tab names retain the agent status. The label() helper returns only
+    the escaped name.
     File buffers use the basename. A regular terminal uses a descriptive title
     from its shell or program when available. The sidebar and built-in tabline
     use Nerd Fonts icons for default terminal labels. Set terminal_icons = false
@@ -653,9 +661,13 @@ markers on the final non-empty line, including prompts with suggestions or
 drafts, and common prompt layouts for Codex, Claude, OpenCode, and Gemini CLI.
 The Codex startup prompt can include a shortcuts footer. When a live agent
 observed as working returns to a recognized input prompt, discovery reports
-done. Further recognized prompt updates, including edits to a draft, preserve
-done. This is a screen-derived transition and depends on observing the working
-state during the same agent run.
+done if its terminal is in the background or Neovim lacks focus. Further
+recognized prompt updates preserve done until you focus the live terminal in
+Neovim or successfully call `api.agent.focus()`. The status then becomes idle
+even if the terminal output has not changed. Completions in the focused
+terminal show as idle. This screen-derived behavior depends on observing the
+working state during the same agent run. Explicit registered statuses and
+lifecycle reports retain their reported values, subject to source arbitration.
 Matched approval and working signals take precedence over idle matches.
 Codex detection uses title spinners and approval titles from the terminal or
 the matched tmux pane. Screen detection recognizes elapsed timers when the
@@ -792,6 +804,12 @@ creation if needed. Keep tmux's global exit-unattached option off so workloads
 survive the last client detaching. The smallest live view determines the
 shared workload's terminal size.
 
+The integrations.tmux.history_limit option accepts an integer from 0 to
+100,000 and defaults to 2,000. It sets retention for new managed panes and
+caps the retained rows included in Sess history captures. Existing panes
+keep their original tmux retention. Zero captures only the visible pane and
+disables history retention in new panes.
+
 Neovim's local terminal job is a tmux client. Hiding or deleting its buffer,
 switching sessions, closing Neovim, and editor crashes leave the tmux workload
 and its output intact. Loading a session, including startup resume or a load of
@@ -813,17 +831,20 @@ when the pane is in a full-screen application, reports mouse input, or is in
 copy mode.
 The history supports Normal and Visual mode motions, search, and yank.
 Use i, I, a, A, or |:startinsert| to resume live input. Scrolling to the
-bottom keeps the view in Normal mode. Each visit takes a fresh snapshot of
-the output retained by tmux, including lines produced before reconnecting.
-The workload stays attached and the snapshot stays fixed while browsing.
-The in-place history view skips |TermOpen| so automatic Terminal-mode entry
-stays scoped to the live terminal.
+bottom keeps the view in Normal mode. Each visit captures the visible pane
+and up to the configured number of history rows, including output from
+before reconnecting.
+Widening the window reflows the fixed snapshot of wrapped shell output.
+The pager skips |TermOpen| and |TermClose|. If the live client detaches while
+you browse, resuming reconnects to the same running workload. If reconnecting
+fails or the workload has completed, the pager keeps the snapshot visible.
 Use `remap = true` when mapping a custom Terminal-mode shortcut to
 CTRL-\ CTRL-N with |vim.keymap.set()| so the shortcut invokes the buffer-local
 scrollback mapping.
 
-Open history captures the pane and up to 2,000 tmux scrollback lines at that
-moment. It preserves colors, text attributes, and native search and yank.
+Open history captures the visible pane and up to the configured number of
+history rows. It preserves colors, text attributes, and native search and
+yank.
 It has no input connection to tmux and leaves the shared terminal size alone.
 Open it again to refresh the capture. The exit result and history of completed
 terminals are available until removal. Sess snapshots omit managed terminal and

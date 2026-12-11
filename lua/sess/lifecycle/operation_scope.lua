@@ -1,9 +1,14 @@
 local M = {}
 local busy = false
+local revision = 0
 
 ---@return boolean
 function M.is_busy()
     return busy
+end
+
+function M.revision()
+    return revision
 end
 
 -- Public entry points own setup validation; this module only scopes lifecycle
@@ -16,6 +21,7 @@ function M.wrap(operation, mutation)
 
         if mutation then
             busy = true
+            revision = revision + 1
         end
 
         local args, count = { ... }, select("#", ...)

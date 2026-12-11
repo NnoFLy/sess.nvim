@@ -8,7 +8,7 @@ assert(require("sess").setup({
     smart_auto_load = "none",
     auto_save = false,
     terminal_icons = false,
-    tabline = { enabled = true },
+    tabline = { show_agent_status = false },
 }))
 assert(vim.o.tabline ~= "")
 fixture.equal(2, vim.o.showtabline)
@@ -86,6 +86,16 @@ assert(
     "native tabline did not pick up the agent name"
 )
 fixture.equal("agent % title", displayed_name())
+assert(api.agent.update(session.id, "helper", { status = "working" }))
+local sidebar = require("sess.ui.sidebar")
+assert(sidebar.open())
+local sidebar_buf = vim.api.nvim_get_current_buf()
+assert(vim.wait(1000, function()
+    local lines = table.concat(vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false), "\n")
+    return lines:find("agent % title", 1, true) and lines:find("working", 1, true)
+end, 20))
+fixture.equal("agent % title", displayed_name())
+assert(sidebar.close())
 require("sess.tab_name").set(0, "Custom name")
 fixture.equal("Custom name", displayed_name())
 require("sess.tab_name").set(0)

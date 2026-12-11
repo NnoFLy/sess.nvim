@@ -84,7 +84,7 @@ local ok, err = xpcall(function()
     fixture.equal(record.id, assert(operations.list())[1].id)
 
     fail_tmux_when(function(arg)
-        return arg:find("^capture%-pane") ~= nil
+        return arg:find("capture-pane", 1, true) ~= nil
     end)
     local captured, capture_err = operations.act("history", record)
     assert(not captured and capture_err:match("injected tmux failure"), capture_err)

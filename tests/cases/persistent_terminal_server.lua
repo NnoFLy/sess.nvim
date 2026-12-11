@@ -14,6 +14,11 @@ local ok, err = xpcall(function()
         local configured, setup_err = opts.setup({ integrations = { tmux = { server = invalid } } })
         assert(not configured and setup_err:match("integrations%.tmux%.server"), setup_err)
     end
+    for _, invalid in ipairs({ false, "2000", -1, 0.5, 100001, math.huge, 0 / 0 }) do
+        local configured, setup_err =
+            opts.setup({ integrations = { tmux = { history_limit = invalid } } })
+        assert(not configured and setup_err:match("integrations%.tmux%.history_limit"), setup_err)
+    end
     fixture.setup()
     local backend = require("sess.terminal.tmux")
 
@@ -47,18 +52,28 @@ local ok, err = xpcall(function()
 check(function()
     local backend = require("sess.terminal.tmux")
     assert(require("sess").setup({
-        integrations = { tmux = { server = "named" } },
+        integrations = { tmux = { server = "named", history_limit = 0 } },
         store_path = vim.env.SESS_TEST_ROOT .. "/store",
         smart_auto_load = "none",
     }))
     local records, err, warnings = backend.discover("owner", true)
     assert(records, err)
     assert(#records == 0 and #warnings == 0)
-    local terminal = assert(backend.create("owner", vim.fn.getcwd(), "/bin/sh", "printf named; exit 42"))
+    local terminal = assert(backend.create(
+        "owner", vim.fn.getcwd(), "/bin/sh",
+        "printf named; while [ ! -f named-finish ]; do sleep 0.02; done; exit 42"
+    ))
+    assert(vim.wait(1000, function()
+        return assert(backend.capture(terminal)):find("named", 1, true)
+    end))
+    local result = vim.system({
+        "tmux", "-L", "named", "display-message", "-p", "-t", terminal.pane, "#{history_limit}",
+    }, { text = true }):wait(1000)
+    assert(result.code == 0 and vim.trim(result.stdout) == "0", result.stderr)
+    assert(vim.fn.writefile({}, "named-finish") == 0)
     assert(vim.wait(1000, function()
         return assert(backend.resolve(terminal)).status == 42
     end))
-    assert(assert(backend.capture(terminal)):find("named", 1, true))
 end)
     ]])
     assert(tmux("named", "list-sessions", "-F", "#{session_name}"):match("sess%-v2%-"))

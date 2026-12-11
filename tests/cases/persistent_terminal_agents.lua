@@ -93,9 +93,11 @@ local ok, err = xpcall(function()
     require("sess.ui.command").setup()
     local script = fixture.root .. "/agent.sh"
     assert(vim.fn.writefile(vim.split(launch, "\n", { plain = true }), script) == 0)
+    local background_tab = vim.api.nvim_get_current_tabpage()
     vim.cmd("Sess term /bin/sh " .. vim.fn.shellescape(script))
     local first = vim.api.nvim_get_current_buf()
     local agent_tab = vim.api.nvim_get_current_tabpage()
+    local agent_number = vim.api.nvim_tabpage_get_number(agent_tab)
     local managed = assert(tmux.discover(session.id))[1]
     wait_for_sidebar("codex")
     vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true })
@@ -121,10 +123,16 @@ local ok, err = xpcall(function()
     wait_for_status("idle")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     wait_for_sidebar("working")
+    local working_labels = vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true }).str
+    assert(working_labels:find(agent_number .. ": codex ● working", 1, true), working_labels)
     wait_for_status("working")
+    vim.api.nvim_set_current_tabpage(background_tab)
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     wait_for_sidebar("done")
     wait_for_status("done")
+    vim.api.nvim_set_current_tabpage(agent_tab)
+    wait_for_sidebar("idle")
+    wait_for_status("idle")
     -- The following reads change only the pane title.
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     wait_for_status("working")
@@ -137,9 +145,23 @@ local ok, err = xpcall(function()
 
     local agent_win = vim.api.nvim_get_current_win()
     vim.fn.maparg("<Plug>(SessTerminalScrollback)", "n", false, true).callback()
+    assert(
+        vim.wait(1000, function()
+            return vim.api.nvim_get_current_buf() ~= first
+        end),
+        "the scrollback capture did not open"
+    )
     local history = vim.api.nvim_get_current_buf()
     assert(history ~= first and views.live_buffer(history) == first)
     wait_for_agent(first, managed.pid, "tmux-pane-process-tree")
+    assert(sidebar.open())
+    sidebar_buf = vim.api.nvim_get_current_buf()
+    wait_for_sidebar("codex")
+    wait_for_sidebar("idle")
+    local labels = vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true }).str
+    assert(labels:find(agent_number .. ": codex ○ idle", 1, true), labels)
+    fixture.equal("codex", tabline.tab_name(agent_tab))
+    assert(sidebar.close())
     local focused, focus_err, focused_agent =
         api.agent._focus_in_window(session.id, "terminal:" .. first, agent_win)
     assert(focused, focus_err)

@@ -1,7 +1,10 @@
 local detector = require("sess.agent.detect")
 local terminal_probe = require("sess.agent.terminal_probe")
+local agents = require("sess.api.agent")
+local opts = require("sess.api.opts")
 local editor = require("sess.editor")
 local display = require("sess.ui.display")
+local icons = require("sess.ui.icons")
 local state = require("sess.state")
 local tab_name = require("sess.tab_name")
 
@@ -31,11 +34,13 @@ local function native_tabline()
     return true
 end
 
+local function tabline_visible()
+    local show = vim.o.showtabline
+    return show ~= 0 and (show ~= 1 or vim.fn.tabpagenr("$") > 1) and native_tabline()
+end
+
 local function built_in_visible()
-    return expression == built_in
-        and vim.o.tabline == built_in
-        and (vim.o.showtabline == 2 or (vim.o.showtabline == 1 and vim.fn.tabpagenr("$") > 1))
-        and native_tabline()
+    return expression == built_in and vim.o.tabline == built_in and tabline_visible()
 end
 
 local function refresh_agent_labels(delay)
@@ -69,18 +74,23 @@ local function refresh_agent_labels(delay)
         end
         target.checked_at = now
         local buf = target.buf
-        local name, ok = nil, true
+        local name, status, ok = nil, nil, true
         if
             vim.api.nvim_buf_is_valid(buf)
             and vim.b[buf].terminal_job_id == target.job
             and not terminal_probe.job_exited(buf, target.job)
             and terminal_probe.workload(buf, target.job) ~= false
         then
-            local registered = session and state.get_registered_agent_name(session, buf)
+            local registered = session and state.get_registered_agent(session, buf)
             if registered then
-                name = terminal_probe.job_alive(buf) and registered or nil
+                name = terminal_probe.job_alive(buf) and registered.name or nil
             else
                 ok, name = pcall(detector.terminal_agent, buf)
+            end
+            if ok and type(name) == "string" and opts.tabline_agent_status_enabled() then
+                local status_ok, observed =
+                    pcall(agents.status_for_terminal, session, buf, name, registered)
+                status = status_ok and icons.status[observed] and observed or "unknown"
             end
         end
         local changed = false
@@ -90,8 +100,8 @@ local function refresh_agent_labels(delay)
             and terminals_by_buffer[buf] == target
         then
             name = type(name) == "string" and name:gsub("[%c]", " ") or nil
-            changed = name ~= target.name
-            target.name = name
+            changed = name ~= target.name or status ~= target.status
+            target.name, target.status = name, status
         end
         agent_refresh_pending = false
         if #terminal_tabs > 0 then
@@ -124,13 +134,7 @@ local function sync_sidebar()
 end
 
 local function geometry()
-    if not expression or vim.o.tabline ~= expression or vim.o.showtabline == 0 then
-        return nil
-    end
-    if vim.o.showtabline == 1 and #vim.api.nvim_list_tabpages() < 2 then
-        return nil
-    end
-    if not native_tabline() then
+    if not expression or vim.o.tabline ~= expression or not tabline_visible() then
         return nil
     end
     local sidebar = package.loaded["sess.ui.sidebar"]
@@ -151,18 +155,26 @@ function M.setup(value)
     return true
 end
 
-local function display_name(tab, buf, session, terminal)
-    local custom = tab_name.get(tab)
-    if custom then
-        return custom
+local function display_name(tab, win, buf, session, terminal)
+    local sidebar = package.loaded["sess.ui.sidebar"]
+    local agent, status
+    if sidebar and session then
+        agent, status = sidebar.tabline_agent(session.id, tab, win, buf)
     end
-    return (terminal and terminal.name)
-        or tab_name.for_buffer(buf, session and session.metadata.cwd)
+    if agent then
+        agent = agent:gsub("[%c]", " ")
+    elseif terminal then
+        agent, status = terminal.name, terminal.status
+    end
+    local custom = tab_name.get(tab)
+    return custom or agent or tab_name.for_buffer(buf, session and session.metadata.cwd), status
 end
 
 --- Return plain text for use in either a buffer or the native tabline.
 function M.tab_name(tab)
-    tab = tab or vim.api.nvim_get_current_tabpage()
+    if tab == nil or tab == 0 then
+        tab = vim.api.nvim_get_current_tabpage()
+    end
     local win = editor.editing_window(tab)
     local buf = win and vim.api.nvim_win_get_buf(win)
     local session = state.get_current_session()
@@ -178,7 +190,7 @@ function M.tab_name(tab)
     then
         terminal = nil
     end
-    return display_name(tab, buf, session, terminal)
+    return (display_name(tab, win, buf, session, terminal))
 end
 
 --- Return an escaped label for a tabpage handle (current by default).
@@ -221,6 +233,7 @@ function M.provider()
     local session = state.get_current_session()
     local session_id = session and session.id
     local collect_terminals = built_in_visible()
+    local show_agent_status = opts.tabline_agent_status_enabled()
     local previous = session_id == agent_session and terminals_by_buffer or {}
     local terminals, by_buffer = {}, {}
     local focused
@@ -249,6 +262,9 @@ function M.provider()
                 end
             end
         end
+        local name, status = display_name(tab, win, buf, session, terminal)
+        local suffix = show_agent_status and status and " " .. icons.status[status] .. " " .. status
+            or ""
         tabs[#tabs + 1] = "%"
             .. number
             .. "T%#"
@@ -256,7 +272,8 @@ function M.provider()
             .. "# "
             .. number
             .. ": "
-            .. display_name(tab, buf, session, terminal):gsub("%%", "%%%%")
+            .. name:gsub("%%", "%%%%")
+            .. suffix
             .. " "
     end
     terminal_tabs, terminals_by_buffer, agent_session = terminals, by_buffer, session_id
@@ -403,7 +420,7 @@ function M.heading_visible()
     return renderer_confirmed and geometry() ~= nil
 end
 
-local function redraw_labels()
+function M.redraw_labels()
     if label_redraw_pending or not built_in_visible() then
         return
     end
@@ -421,14 +438,14 @@ vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "TermOpen", "TermClose", "
     group = group,
     callback = function(event)
         if event.event ~= "TermRequest" or tab_name.is_title_request(event) then
-            redraw_labels()
+            M.redraw_labels()
         end
     end,
 })
 vim.api.nvim_create_autocmd("User", {
     group = group,
     pattern = "SessTerminalViewDirectoryChanged",
-    callback = redraw_labels,
+    callback = M.redraw_labels,
 })
 vim.api.nvim_create_autocmd(
     { "TabEnter", "TabClosed", "WinClosed", "WinResized", "VimResized", "UIEnter", "UILeave" },

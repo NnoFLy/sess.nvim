@@ -372,6 +372,18 @@ local function valid_terminal_target(bufnr, use_cache)
     return terminal_buffer(bufnr) and terminal_job_alive(bufnr, use_cache)
 end
 
+-- The tabline refreshes one terminal at a time without building a session snapshot.
+function M.status_for_terminal(session_id, bufnr, name, registered)
+    local report
+    if registered then
+        report = integration_details(session_id, registered.id, registered)
+        if not report and registered.status then
+            return registered.status
+        end
+    end
+    return detector.status(bufnr, name, { cache = true, integration = report })
+end
+
 local function fallback_status(bufnr, name, probe_options)
     if type(detector.explain) == "function" then
         local ok, explanation, returned_diagnostics = pcall(detector.explain, bufnr, name, probe_options)
@@ -833,6 +845,10 @@ local function focus(target, agent_id, preferred_win)
     end
 
     agent.target.winid = win_or_err
+    detector.acknowledge(agent.target.bufnr)
+    if agent.status == "done" and agent.source ~= "integration" then
+        agent.status = "idle"
+    end
     -- Focusing must not register derived status as an explicit override.
     local registered = state.get_agents(item.id)[agent.id]
     if registered and registered.target.winid then

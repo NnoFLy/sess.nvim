@@ -13,7 +13,7 @@ local defaults = {
     exclude_filetypes = { "gitcommit" },
     store_path = vim.fn.stdpath("data") .. "/sess.nvim",
     hooks = {},
-    integrations = { git = { enabled = true }, tmux = {} },
+    integrations = { git = { enabled = true }, tmux = { history_limit = 2000 } },
     marks = {
         enabled = true,
         keymaps = {
@@ -24,7 +24,7 @@ local defaults = {
     },
     mark_window = window.defaults(),
     terminal_icons = true,
-    tabline = { enabled = true },
+    tabline = { enabled = true, show_agent_status = true },
     notifications = { enabled = true, done = true, blocked = true, refresh_interval = 1000 },
     sidebar = {
         enabled = true,
@@ -162,12 +162,14 @@ local function validate_tabline(tabline)
         return false, "tabline must be a table"
     end
     for name in pairs(tabline) do
-        if name ~= "enabled" then
+        if defaults.tabline[name] == nil then
             return false, "unknown tabline option: " .. tostring(name)
         end
     end
-    if type(tabline.enabled) ~= "boolean" then
-        return false, "tabline.enabled must be boolean"
+    for _, name in ipairs({ "enabled", "show_agent_status" }) do
+        if type(tabline[name]) ~= "boolean" then
+            return false, "tabline." .. name .. " must be boolean"
+        end
     end
     return true
 end
@@ -219,7 +221,7 @@ local function validate_integrations(integrations)
         return false, "integrations.tmux must be a table"
     end
     for name in pairs(tmux) do
-        if name ~= "server" then
+        if name ~= "server" and name ~= "history_limit" then
             return false, "unknown tmux integration option: " .. tostring(name)
         end
     end
@@ -235,6 +237,10 @@ local function validate_integrations(integrations)
     then
         return false,
             "integrations.tmux.server must be nil or a socket name using letters, digits, ., _, or -"
+    end
+    local limit = tmux.history_limit
+    if type(limit) ~= "number" or limit < 0 or limit > 100000 or limit % 1 ~= 0 then
+        return false, "integrations.tmux.history_limit must be an integer from 0 to 100000"
     end
     return true
 end
@@ -438,6 +444,10 @@ end
 
 function M.terminal_icons_enabled()
     return (configured or defaults).terminal_icons
+end
+
+function M.tabline_agent_status_enabled()
+    return (configured or defaults).tabline.show_agent_status
 end
 
 return M

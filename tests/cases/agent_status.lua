@@ -6,6 +6,7 @@ local _, _, session = api.session.create(fixture.directory("project"))
 vim.o.lines = 80
 local terminal = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_win_set_buf(0, terminal)
+local terminal_win = vim.api.nvim_get_current_win()
 local channel = vim.api.nvim_open_term(terminal, {})
 vim.b[terminal].terminal_job_id = 99
 
@@ -67,6 +68,8 @@ render(
     "working"
 )
 render("◦ Working (2s • esc to interrupt)\r\n\r\n› Explain this code" .. footer, "working")
+vim.cmd("new")
+local background_win = vim.api.nvim_get_current_win()
 render(
     "• Working (2s • esc to interrupt)\r\n\r\n⚠ Approaching a usage limit"
         .. "\r\n\r\n› Explain this code"
@@ -96,6 +99,31 @@ render("› " .. footer, "done")
 render("Checking files (1m 02s • F12 to interrupt) · 1 background terminal running", "working")
 render("› Explain this code" .. footer, "done")
 render("› What does Working (2s • esc to interrupt) mean?" .. footer, "done")
+local _, _, explanation = api.agent.explain(session.id, agent_id)
+fixture.equal("done", explanation.status)
+fixture.equal("done", current_status())
+-- Layout changes during a session operation do not count as a visit.
+local visit_during_transition = require("sess.lifecycle.operation_scope").wrap(function()
+    vim.api.nvim_set_current_win(terminal_win)
+    vim.api.nvim_set_current_win(background_win)
+    return true
+end, true)
+assert(visit_during_transition())
+fixture.equal("done", current_status())
+-- A visit acknowledges the completion even if no reader runs while focused.
+vim.api.nvim_set_current_win(terminal_win)
+vim.api.nvim_set_current_win(background_win)
+local _, _, cached_agents = api.agent.snapshot_active(session.id)
+fixture.equal("idle", cached_agents[1].status)
+render("› Draft after seeing the result" .. footer, "idle")
+vim.api.nvim_set_current_win(terminal_win)
+render("Working...", "working")
+render("› ", "idle")
+vim.api.nvim_exec_autocmds("FocusLost", {})
+render("Working...", "working")
+render("› ", "done")
+vim.api.nvim_exec_autocmds("FocusGained", {})
+fixture.equal("idle", current_status())
 render("Working...", "working")
 render("Checking files (1m 02s)\r\nUse esc to interrupt a running task in Codex.", "unknown")
 render("• Working (2s • esc to interrupt)\r\n\r\n› Allow command? [y/n]", "blocked")
@@ -125,14 +153,19 @@ title_status("project", "unknown")
 
 -- Registration and focus must not turn inferred status into an override.
 assert(api.agent.register(nil, { id = "registered", name = name, bufnr = terminal }))
+vim.api.nvim_set_current_win(background_win)
 render("Working...", "working")
-assert(api.agent.focus(nil, "registered"))
 render("› ", "done")
+local focused, focus_err, focused_agent = api.agent.focus(nil, "registered")
+assert(focused, focus_err)
+fixture.equal("idle", focused_agent.status)
+fixture.equal("idle", current_status())
 vim.b[terminal].terminal_job_id = 100
 render("› Explain this code" .. model, "idle")
 assert(api.agent.update(nil, "registered", { status = "done" }))
 render("Working...", "done")
 assert(api.agent.unregister(nil, "registered"))
+vim.api.nvim_set_current_win(background_win)
 
 name = "claude"
 render("❯ Explain this code", "idle")

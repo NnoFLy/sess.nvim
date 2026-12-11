@@ -2,9 +2,16 @@ local state = require("sess.state")
 local default_process = require("sess.agent.process_probe")
 local default_terminal = require("sess.agent.terminal_probe")
 local default_status = require("sess.agent.status")
+local log = require("sess.log")
+local scope = require("sess.lifecycle.operation_scope")
 local terminal_views = require("sess.terminal.views")
 
 local M = {}
+local editor_focused = true
+
+local function is_focused(bufnr)
+    return editor_focused and not scope.is_busy() and vim.api.nvim_get_current_buf() == bufnr
+end
 
 local function session_buffers(session_id)
     local result, seen = {}, {}
@@ -339,6 +346,20 @@ function M.new(probes)
     local identity_cache = {}
     local status_cache = {}
     local previous_observation = {}
+
+    local function acknowledge(bufnr)
+        local previous = previous_observation[bufnr]
+        local completed = previous and previous.state == "done"
+        if completed then
+            previous.state = "idle"
+        end
+        local cached = status_cache[bufnr]
+        if cached and cached.value.state == "done" then
+            cached.value.state = "idle"
+            completed = true
+        end
+        return completed == true
+    end
 
     local function discover(bufnr, use_cache, target_validated)
         local identity_diagnostics = {}
@@ -783,6 +804,9 @@ function M.new(probes)
             and cached.changedtick == tick
             and cached.title == title
         then
+            if is_focused(bufnr) then
+                acknowledge(bufnr)
+            end
             return cached.value, cached.screen, true
         end
 
@@ -796,6 +820,10 @@ function M.new(probes)
         local screen_result, status_diagnostics = screen_observation(name, screen, probe_diagnostics)
         for _, message in ipairs(status_diagnostics or {}) do probe_diagnostics[#probe_diagnostics + 1] = message end
         local value = arbitrate(bufnr, name, screen_result, probe_diagnostics, options)
+        if value.state == "done" and value.source ~= "integration" and is_focused(bufnr) then
+            acknowledge(bufnr)
+            value.state = "idle"
+        end
 
         -- Integration observations are authoritative for this call only. They
         -- must never become the last-good screen observation, since doing so
@@ -910,6 +938,7 @@ function M.new(probes)
     end
 
     return {
+        acknowledge = acknowledge,
         identify = process.identify,
         explain = explain,
         terminal_agent = function(bufnr)
@@ -956,10 +985,36 @@ function M.new(probes)
 end
 
 local default = M.new()
+function M.acknowledge(bufnr)
+    if default.acknowledge(bufnr) then
+        vim.schedule(function()
+            local ok, err = pcall(vim.api.nvim_exec_autocmds, "User", {
+                pattern = "SessAgentCompletionSeen",
+                modeline = false,
+            })
+            if not ok then
+                log.warn("SessAgentCompletionSeen: " .. tostring(err))
+            end
+        end)
+    end
+end
 M.identify = default.identify
 M.terminal_agent = default.terminal_agent
 M.list = function(session_id, options) return default:list(session_id, options) end
 M.status = function(bufnr, name, options) return default:status(bufnr, name, options) end
 M.explain = function(bufnr, name, options) return default.explain(bufnr, name, options) end
+
+vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter", "FocusGained", "FocusLost" }, {
+    group = vim.api.nvim_create_augroup("sess-agent-focus", { clear = true }),
+    callback = function(event)
+        if event.event == "FocusLost" or event.event == "FocusGained" then
+            editor_focused = event.event == "FocusGained"
+        end
+        local buf = vim.api.nvim_get_current_buf()
+        if is_focused(buf) then
+            M.acknowledge(buf)
+        end
+    end,
+})
 
 return M

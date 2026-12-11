@@ -473,6 +473,7 @@ end
 local function active_tab_row(tab, agent, parent, options, last)
     local branch = last and options.symbols.tree.last_branch or options.symbols.tree.branch
     local name = tab.name or (agent and agent.name) or tab.filename
+    local agent_status = agent and status(agent.status)
     local highlight = tab.selected and options.highlights.focused or options.highlights.name
     local parts = {
         {
@@ -487,10 +488,9 @@ local function active_tab_row(tab, agent, parent, options, last)
         },
     }
     if agent then
-        local state = status(agent.status)
         parts[#parts + 1] = {
-            text = "  " .. options.symbols.status[state] .. " " .. state,
-            highlight = options.highlights[state] or options.highlights.agent,
+            text = "  " .. options.symbols.status[agent_status] .. " " .. agent_status,
+            highlight = options.highlights[agent_status] or options.highlights.agent,
         }
         if agent.info and agent.info ~= "" then
             parts[#parts + 1] = {
@@ -511,6 +511,8 @@ local function active_tab_row(tab, agent, parent, options, last)
     })
     row.session_id = parent.session_id
     row.agent_id = agent and agent.id
+    row.agent_name = agent and agent.name
+    row.agent_status = agent_status
     row.display_parts = display.fit_parts(parts, options.available_width)
     row.display = parts_text(row.display_parts)
     return row

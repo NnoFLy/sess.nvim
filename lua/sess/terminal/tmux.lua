@@ -1,7 +1,7 @@
 local opts = require("sess.api.opts")
 local storage = require("sess.storage")
 
-local M = { history_limit = 2000 }
+local M = {}
 local uv = vim.uv
 local legacy_prefix = "sess-v1-"
 local bootstrap_window = "sess-bootstrap"
@@ -242,7 +242,7 @@ function M.discover(owner, explicit)
     return found, nil, diagnostics
 end
 
-local function resolve_query(expected)
+local function resolve_endpoint(expected)
     local namespace, err = store_namespace()
     if not namespace then
         return nil, err
@@ -250,6 +250,25 @@ local function resolve_query(expected)
     local changed = "persistent terminal is missing or changed: " .. expected.id
     if type(expected.pane) ~= "string" or not expected.pane:match("^%%%d+$") then
         return nil, changed
+    end
+    if expected.legacy then
+        local uid = uv.getuid and uv.getuid()
+        local socket
+        if uid then
+            socket, err = legacy_socket(uid, namespace)
+        end
+        if not socket then
+            return nil, err or changed
+        end
+        return legacy_prefix, nil, socket
+    end
+    return "sess-v2-" .. namespace .. "-"
+end
+
+local function resolve_query(expected)
+    local prefix, err, socket = resolve_endpoint(expected)
+    if not prefix then
+        return nil, err
     end
     -- The directory is the entire payload after the title line, so filename
     -- characters cannot be interpreted as metadata fields or additional panes.
@@ -261,18 +280,7 @@ local function resolve_query(expected)
         expected.pane,
         format .. "\n" .. pane_title .. "\n#{pane_current_path}",
     }
-    if expected.legacy then
-        local uid = uv.getuid and uv.getuid()
-        local socket
-        if uid then
-            socket, err = legacy_socket(uid, namespace)
-        end
-        if not socket then
-            return nil, err or changed
-        end
-        return args, legacy_prefix, socket
-    end
-    return args, "sess-v2-" .. namespace .. "-"
+    return args, prefix, socket
 end
 
 local function resolve_output(expected, output, prefix)
@@ -554,7 +562,7 @@ function M.create(owner, cwd, shell, command, command_flags)
         { "prefix2", "None" },
         { "destroy-unattached", "off" },
         { "detach-on-destroy", "on" },
-        { "history-limit", tostring(M.history_limit) },
+        { "history-limit", tostring(opts.get().integrations.tmux.history_limit) },
         { "@sess-start-cwd", hex(cwd) },
     }) do
         vim.list_extend(args, { ";", "set-option", "-t", target, option[1], option[2] })
@@ -610,11 +618,7 @@ end
 
 -- Recheck inside tmux in the same command sequence as the action. Pane IDs
 -- alone are reused on restart. The session name includes the creation nonce.
-local function guarded(expected, action, required_state)
-    local actual, err, socket = resolve(expected)
-    if not actual then
-        return nil, err
-    end
+local function guarded_args(actual, action, required_state, socket)
     local condition = "#{==:#{session_name}," .. actual.name .. "}"
     for _, field in ipairs({
         { "session_id", actual.session },
@@ -623,8 +627,12 @@ local function guarded(expected, action, required_state)
         { "window_linked", 0 },
         { "window_panes", 1 },
         { "session_windows", 1 },
+        { "pane_id", actual.pane },
     }) do
         condition = "#{&&:" .. condition .. ",#{==:#{" .. field[1] .. "}," .. field[2] .. "}}"
+    end
+    if not actual.legacy then
+        condition = "#{&&:" .. condition .. ",#{!=:#{window_name}," .. bootstrap_window .. "}}"
     end
     if required_state == "running" and not actual.running then
         return nil, "persistent terminal has completed: " .. actual.id
@@ -654,6 +662,14 @@ local function guarded(expected, action, required_state)
         "display-message -p " .. marker,
     }, socket)
     return args, nil, marker
+end
+
+local function guarded(expected, action, required_state)
+    local actual, err, socket = resolve(expected)
+    if not actual then
+        return nil, err
+    end
+    return guarded_args(actual, action, required_state, socket)
 end
 
 function M.attach(expected)
@@ -698,38 +714,103 @@ local function execute(expected, action, required_state)
     return output
 end
 
-local function capture_action(expected)
-    return "capture-pane -p -e -S - -t " .. expected.pane
+local function capture_action(expected, join)
+    local limit = opts.get().integrations.tmux.history_limit
+    return ("capture-pane -p -e %s-S %d -t %s"):format(join and "-J " or "", -limit, expected.pane)
 end
 
 function M.capture(expected)
     return execute(expected, capture_action(expected))
 end
 
-function M.capture_scrollback(expected, wheel)
-    local action = capture_action(expected)
-    if not wheel then
-        return execute(expected, action, "running")
+local function snapshot_action(expected, wheel, tagged)
+    local prefix = tagged and "display-message -p capture; " or ""
+    local full_screen = wheel and "display-message -p forward" or prefix .. capture_action(expected)
+    return "if-shell -F -t "
+        .. expected.pane
+        .. " '#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}'"
+        .. " { "
+        .. full_screen
+        .. " }"
+        .. " { "
+        .. prefix
+        .. capture_action(expected, true)
+        .. " }"
+end
+
+function M.capture_history(expected)
+    return execute(expected, snapshot_action(expected))
+end
+
+-- A parsed running record already supplies the identity for the server-side
+-- guard. Verify its namespace and fields before interpolating any of them.
+local function scrollback_args(expected, wheel)
+    local prefix, err, socket = resolve_endpoint(expected)
+    if not prefix then
+        return nil, err
     end
-    local output, err = execute(
-        expected,
-        "if-shell -F -t "
-            .. expected.pane
-            .. " '#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}'"
-            .. " { display-message -p forward }"
-            .. " { display-message -p capture; "
-            .. action
-            .. " }",
-        "running"
-    )
+    local id, owner = ownership(type(expected.name) == "string" and expected.name or "", prefix)
+    if
+        not id
+        or id ~= expected.id
+        or owner ~= expected.owner
+        or type(expected.session) ~= "string"
+        or not expected.session:match("^%$%d+$")
+        or type(expected.window) ~= "string"
+        or not expected.window:match("^@%d+$")
+        or type(expected.server) ~= "number"
+        or not tostring(expected.server):match("^%d+$")
+        or type(expected.pid) ~= "number"
+        or not tostring(expected.pid):match("^%d+$")
+        or expected.running ~= true
+    then
+        return nil, "invalid running persistent terminal identity"
+    end
+    return guarded_args(expected, snapshot_action(expected, wheel, true), "running", socket)
+end
+
+local function scrollback_output(expected, output, err, marker)
     if not output or output == "forward\n" then
         return nil, err
+    end
+    if output == marker .. "\n" then
+        return nil, "persistent terminal changed or has completed: " .. expected.id
     end
     local content = output:match("^capture\n(.*)$")
     if not content then
         return nil, "tmux did not confirm the capture target"
     end
     return content
+end
+
+function M.capture_scrollback(expected, wheel)
+    local args, err, marker = scrollback_args(expected, wheel)
+    if not args then
+        return nil, err
+    end
+    local output, run_err = invoke(args, { env = { LC_ALL = "C" } }, wheel and 100 or nil)
+    return scrollback_output(expected, output, run_err, marker)
+end
+
+function M.capture_scrollback_async(expected, callback)
+    local args, err, marker = scrollback_args(expected, false)
+    if not args then
+        callback(nil, err)
+        return
+    end
+    local on_exit = vim.schedule_wrap(function(result)
+        if result.code ~= 0 then
+            local message = vim.trim(result.stderr or "")
+            callback(nil, "tmux: " .. (message ~= "" and message or ("exit " .. result.code)))
+            return
+        end
+        callback(scrollback_output(expected, result.stdout, nil, marker))
+    end)
+    local started, start_err =
+        pcall(vim.system, args, { timeout = 3000, env = { LC_ALL = "C" } }, on_exit)
+    if not started then
+        callback(nil, "cannot run tmux: " .. tostring(start_err))
+    end
 end
 
 function M.remove(expected)

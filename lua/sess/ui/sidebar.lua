@@ -29,6 +29,7 @@ local state = {
     snapshot = nil,
     git_enabled = false,
     rows = {},
+    tabline_agents = {},
     selected_key = nil,
     view = nil,
     expanded = {},
@@ -728,6 +729,25 @@ local function commit(snapshot, candidate, new_window, session_loaded)
     end
     state.snapshot = vim.deepcopy(snapshot)
     state.rows = vim.deepcopy(candidate)
+    local agents = {}
+    for _, row in ipairs(candidate) do
+        if
+            row.handle
+            and row.session_id == snapshot.current_id
+            and type(row.agent_name) == "string"
+        then
+            agents[row.handle] = {
+                win = row.winid,
+                buf = row.bufnr,
+                name = row.agent_name,
+                status = row.agent_status,
+            }
+        end
+    end
+    if not vim.deep_equal(state.tabline_agents, agents) then
+        state.tabline_agents = agents
+        tabline.redraw_labels()
+    end
     state.rendered_tab = state.tab
     state.selected_key = selected
     save_view()
@@ -1832,6 +1852,7 @@ local function close_sidebar()
     state.open = false
     state.instance, state.pending_action = nil, nil
     state.win, state.tab = nil, nil
+    tabline.redraw_labels()
     return true
 end
 
@@ -1905,6 +1926,21 @@ end
 
 function M.is_open()
     return state.open and valid_window(state.win) or false
+end
+
+-- Return the committed agent only while the same editing view owns the row.
+function M.tabline_agent(session, tab, win, buf)
+    local agent = state.tabline_agents[tab]
+    if
+        agent
+        and M.is_open()
+        and state.tab == vim.api.nvim_get_current_tabpage()
+        and session == state.snapshot.current_id
+        and win == agent.win
+        and terminal_views.live_buffer(buf) == agent.buf
+    then
+        return agent.name, agent.status
+    end
 end
 
 -- Internal UI seam: report only an attached edge split in the current tab.
@@ -2164,7 +2200,7 @@ vim.api.nvim_create_autocmd("User", {
 })
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
-    pattern = "SessTerminalViewChanged",
+    pattern = { "SessTerminalViewChanged", "SessAgentCompletionSeen" },
     callback = queue_terminal_refresh,
 })
 vim.api.nvim_create_autocmd("WinClosed", {
@@ -2233,7 +2269,11 @@ vim.api.nvim_create_autocmd("BufWipeout", {
 vim.api.nvim_create_autocmd({ "TermClose", "BufUnload" }, {
     group = sidebar_group,
     callback = function(event)
-        if vim.bo[event.buf].buftype == "terminal" then
+        -- Neovim may delete the buffer in an earlier TermClose callback.
+        if
+            event.event == "TermClose"
+            or (valid_buffer(event.buf) and vim.bo[event.buf].buftype == "terminal")
+        then
             queue_terminal_refresh()
         end
     end,

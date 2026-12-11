@@ -1,4 +1,7 @@
 vim.o.showtabline = 2
+pcall(function()
+    vim.o.showtabline = 3
+end)
 fixture.setup()
 
 local api = require("sess.api")
@@ -73,3 +76,57 @@ vim.o.showtabline = 0
 assert(not vim.wait(400, function()
     return #probes > probes_before_hide
 end, 10), "hidden tabline continued probing terminals")
+
+-- A sidebar refresh already knows the names of all open agents, including
+-- those in background tabs. Render that snapshot before the next sweep.
+vim.o.showtabline = 2
+vim.o.columns = 240
+vim.api.nvim_set_current_tabpage(file_tab)
+local function rendered()
+    return vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true, maxwidth = 240 }).str
+end
+rendered()
+local second_win = vim.api.nvim_tabpage_get_win(vim.api.nvim_list_tabpages()[3])
+api.agent.snapshot_active = function()
+    return true,
+        nil,
+        {
+            { id = "first", name = "claude", target = { bufnr = buffers[1] }, status = "idle" },
+            {
+                id = "second",
+                name = "pi",
+                target = { bufnr = buffers[2], winid = second_win },
+                status = "working",
+            },
+        },
+        nil,
+        nil,
+        true
+end
+local sidebar = require("sess.ui.sidebar")
+assert(sidebar.open())
+local sidebar_buf = vim.api.nvim_get_current_buf()
+assert(vim.wait(1000, function()
+    local lines = table.concat(vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false), "\n")
+    return lines:find("claude", 1, true) and lines:find("pi", 1, true)
+end, 10))
+local labels = rendered()
+assert(labels:find("2: claude ○ idle", 1, true), labels)
+assert(labels:find("3: pi ● working", 1, true), labels)
+assert(labels:find("10: claude ○ idle", 1, true), labels)
+
+assert(sidebar.close())
+vim.api.nvim_set_current_win(second_win)
+assert(api.agent.register(session.id, {
+    id = "registered",
+    name = "pi",
+    bufnr = buffers[2],
+    status = "blocked",
+}))
+assert(vim.wait(4000, function()
+    return rendered():find("3: pi ⚠ blocked", 1, true)
+end, 20))
+assert(api.agent.report(session.id, "registered", { source = "test", seq = 1, status = "done" }))
+assert(vim.wait(4000, function()
+    return rendered():find("3: pi ✓ done", 1, true)
+end, 20))

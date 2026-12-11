@@ -168,7 +168,7 @@ class Editor:
         return json.loads(result.stdout or result.stderr)
 
     def call(self, method, *args):
-        values = ", ".join(json.dumps(arg) for arg in args)
+        values = ", ".join(json.dumps(arg, ensure_ascii=False) for arg in args)
         return self.eval(f"terminal_probe.{method}({values})")
 
     def send_keys(self, keys, check=True):
@@ -652,7 +652,7 @@ def scrollback(fixture):
     try:
         first = fixture.editor("first")
         first.call("setup_plugin", True)
-        first.call("send", "stty -echo; printf 'EARLY MARKER\\n'; seq 100; printf 'READY MARKER\\n'")
+        first.call("send", "stty -echo; printf 'EARLY MARKER\\n'; seq 70; printf 'READY MARKER\\n'")
         lines_with(first, "READY MARKER")
         first.quit()
         assert first.process.wait(timeout=5) == 0
@@ -660,11 +660,18 @@ def scrollback(fixture):
         editor = fixture.editor("reconnected")
         editor.eval(r"""(function()
             vim.o.eventignore = "CursorHold"
+            terminal_probe.closed_buffers = {}
+            vim.api.nvim_create_autocmd("TermClose", {
+                callback = function(event)
+                    table.insert(terminal_probe.closed_buffers, event.buf)
+                end,
+            })
             for _, key in ipairs({ "<M-[>", "<C-M-[>" }) do
                 vim.keymap.set("t", key, "<C-\\><C-N>", { remap = true })
             end
             vim.api.nvim_create_autocmd("TermOpen", {
                 callback = function(event)
+                    vim.bo[event.buf].bufhidden = "wipe"
                     local function start()
                         vim.schedule(function()
                             if vim.api.nvim_get_current_buf() == event.buf then
@@ -687,6 +694,16 @@ def scrollback(fixture):
         clients = tmux("list-clients", "-F", "#{client_pid}")
         editor.eval("(function() vim.o.mouse = 'a'; return true end)()")
         until(lambda: editor.eval("vim.fn.mode()") == "t")
+        pane_width = int(tmux("display-message", "-p", "#{pane_width}").strip())
+        wrapped_token = "WRAPλTOKEN"
+        editor.call(
+            "send",
+            "printf '\\033[31m%s\\033[0m\\n' "
+            + "x" * (pane_width - 4)
+            + wrapped_token
+            + "; seq 16; printf 'WRAP READY\\n'",
+        )
+        lines_with(editor, "WRAP READY")
         history = keyboard_history(editor, live, "<M-[>")
         visible_output(editor, "EARLY MARKER")
         assert editor.eval("vim.api.nvim_get_current_win()") == window
@@ -695,6 +712,25 @@ def scrollback(fixture):
         assert tmux("list-clients", "-F", "#{client_pid}") == clients
         bottom = editor.eval("vim.fn.line('w0')")
         assert bottom > 1
+        assert not any(wrapped_token in line for line in editor.call("history_lines", history))
+        editor.set_size(pane_width + 25, 23)
+        visible_output(editor, wrapped_token)
+        assert buffer(editor) == history
+        editor.send_keys(f"gg/{wrapped_token}<CR>yy")
+        until(lambda: wrapped_token in editor.eval("vim.fn.getreg('\"')"))
+        styled, plain = editor.eval("""(function()
+            vim.cmd.nohlsearch()
+            vim.cmd.normal({ args = { "zt" }, bang = true })
+            vim.cmd.redraw()
+            local function attr(line)
+                local pos = vim.fn.screenpos(0, line, 1)
+                assert(pos.row > 0 and pos.col > 0)
+                return vim.fn.screenattr(pos.row, pos.col)
+            end
+            local line = vim.fn.line(".")
+            return { attr(line), attr(line + 1) }
+        end)()""")
+        assert styled != plain
         editor.send_keys("gg/EARLY MARKER<CR>yy")
         until(lambda: "EARLY MARKER" in editor.eval("vim.fn.getreg('\"')"))
 
@@ -707,6 +743,7 @@ def scrollback(fixture):
         editor.send_keys(":startinsert<CR>")
         until(lambda: buffer(editor) == live and editor.eval("vim.fn.mode()") == "t")
         assert not editor.eval(f"vim.api.nvim_buf_is_valid({history})")
+        assert history not in editor.eval("terminal_probe.closed_buffers")
 
         os.write(editor.master, b"\x1b[<64;6;5M")
         wheel_history = until(lambda: buffer(editor), lambda current: current != live)
@@ -762,9 +799,11 @@ def scrollback(fixture):
         assert editor.eval("""(function()
             local tmux = require("sess.terminal.tmux")
             local log = require("sess.log")
-            terminal_probe.capture = tmux.capture_scrollback
+            terminal_probe.capture = tmux.capture_scrollback_async
             terminal_probe.warn = log.warn
-            tmux.capture_scrollback = function() return nil, "injected capture failure" end
+            tmux.capture_scrollback_async = function(_, callback)
+                callback(nil, "injected capture failure")
+            end
             log.warn = function(message) terminal_probe.warning = message end
             return true
         end)()""")
@@ -773,7 +812,7 @@ def scrollback(fixture):
         assert buffer(editor) == live
         assert "injected capture failure" in editor.eval("terminal_probe.warning")
         assert editor.eval("""(function()
-            require("sess.terminal.tmux").capture_scrollback = terminal_probe.capture
+            require("sess.terminal.tmux").capture_scrollback_async = terminal_probe.capture
             require("sess.log").warn = terminal_probe.warn
             return true
         end)()""")

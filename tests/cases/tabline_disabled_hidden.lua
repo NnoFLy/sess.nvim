@@ -6,6 +6,6 @@ assert(require("sess").setup({
     auto_save = false,
     tabline = { enabled = false },
 }))
-fixture.equal({ enabled = false }, require("sess.api.opts").get().tabline)
+fixture.equal({ enabled = false, show_agent_status = true }, require("sess.api.opts").get().tabline)
 fixture.equal("existing custom tabline", vim.o.tabline)
 fixture.equal(0, vim.o.showtabline)

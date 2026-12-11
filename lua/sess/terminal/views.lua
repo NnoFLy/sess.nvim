@@ -180,6 +180,15 @@ local function display(action, record, kind, existing, reconnect, placement)
             error("the terminal view changed before attachment")
         end
         action(buf, views[buf])
+        if
+            reconnect
+            and (
+                not vim.api.nvim_win_is_valid(reconnect.win)
+                or vim.api.nvim_win_get_buf(reconnect.win) ~= buf
+            )
+        then
+            error("the terminal window changed before attachment completed")
+        end
     end)
     if not ok then
         if
@@ -311,8 +320,13 @@ local function existing_view(record)
             and vim.api.nvim_buf_is_loaded(buf)
             and tmux.same(record, association.record)
         then
-            if active(association) and tmux.attached(record, association.pid) then
-                return buf
+            if active(association) then
+                local attached, err = tmux.attached(record, association.pid)
+                if attached then
+                    return buf
+                elseif err then
+                    return nil, nil, err
+                end
             end
             local win = vim.fn.win_findbuf(buf)[1]
             if win then
@@ -323,58 +337,106 @@ local function existing_view(record)
     return nil, reconnect
 end
 
-local function render_capture(buf, record, label, content, ready)
-    vim.api.nvim_buf_set_name(buf, ("[Sess %s %s:%d]"):format(label, record.id:sub(1, 8), buf))
+local function render_capture(buf, content, ready, pager)
+    local eventignore = vim.o.eventignore
+    if pager then
+        vim.opt.eventignore:append({ "TermOpen", "TermClose" })
+    end
     local channel
-    if ready then
-        -- In-place history is a pager. A TermOpen hook that starts Terminal
-        -- mode would immediately resume the live view.
-        local eventignore = vim.o.eventignore
-        vim.opt.eventignore:append("TermOpen")
-        local ok, result = pcall(vim.api.nvim_open_term, buf, {})
-        vim.o.eventignore = eventignore
-        if not ok then
-            error(result)
-        end
-        channel = result
-    else
+    local ok, err = pcall(function()
         channel = vim.api.nvim_open_term(buf, {})
-    end
-    -- Allow for the visible pane and reflow when a capture came from a
-    -- wider client than this editor. Tmux remains the bound on input.
-    vim.bo[buf].scrollback = 100000
-    if ready then
-        local attached = vim.api.nvim_buf_attach(buf, false, {
-            on_lines = function()
-                vim.schedule(ready)
-                return true
-            end,
-        })
-        if not attached then
-            error("could not track terminal scrollback output")
+        -- Allow for the visible pane and reflow when a capture came from a
+        -- wider client than this editor. Tmux remains the bound on input.
+        vim.bo[buf].scrollback = 100000
+        if ready then
+            local attached = vim.api.nvim_buf_attach(buf, false, {
+                on_lines = function()
+                    vim.schedule(ready)
+                    return true
+                end,
+            })
+            if not attached then
+                error("could not track terminal scrollback output")
+            end
+        end
+        vim.api.nvim_chan_send(channel, content)
+    end)
+    if pager then
+        local closed, result = true, 1
+        if channel and channel > 0 then
+            closed, result = pcall(vim.fn.chanclose, channel)
+        end
+        vim.o.eventignore = eventignore
+        if ok and (not closed or result ~= 1) then
+            error("could not close the scrollback renderer")
         end
     end
-    vim.api.nvim_chan_send(channel, content)
+    if not ok then
+        error(err)
+    end
 end
 
 local function shows(win, buf)
     return vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf
 end
 
+local attach
+
+local function with_hidden(buf, action)
+    local previous = vim.bo[buf].bufhidden
+    vim.bo[buf].bufhidden = "hide"
+    local ok, result, err = pcall(action)
+    if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].bufhidden == "hide" then
+        vim.bo[buf].bufhidden = previous
+    end
+    if not ok then
+        return false, tostring(result)
+    end
+    return result, err
+end
+
 function M.resume_history(win, buf, insert)
     local history = views[buf]
-    if not history or not shows(win, buf) then
+    if not history or history.kind ~= "browse" or not shows(win, buf) then
         return false, "the terminal history window changed"
     end
-    local live = history.live
-    if not live or views[live] == nil or not vim.api.nvim_buf_is_loaded(live) then
-        return false, "the live terminal view is unavailable"
+    local record, err = tmux.resolve(history.record)
+    if not record then
+        return false, err
     end
-    vim.api.nvim_win_set_buf(win, live)
-    if not shows(win, live) then
-        return false, "the terminal window changed before live input resumed"
+    if not record.running then
+        return false, "the workload has completed; use :Sess terms to view its final output"
     end
-    if insert and vim.api.nvim_get_current_win() == win then
+    local live, _, probe_err = existing_view(record)
+    if probe_err then
+        return false, probe_err
+    end
+    if not shows(win, buf) then
+        return false, "the terminal history window changed"
+    end
+    local resumed
+    resumed, err = with_hidden(buf, function()
+        if live then
+            vim.api.nvim_win_set_buf(win, live)
+            return shows(win, live), "the terminal window changed before live input resumed"
+        end
+        return attach(record, { win = win, buf = buf }, nil, true)
+    end)
+    if not resumed then
+        return false, err
+    end
+    local resumed_buf = vim.api.nvim_win_get_buf(win)
+    if
+        vim.api.nvim_buf_is_valid(buf)
+        and not vim.bo[buf].modified
+        and #vim.fn.win_findbuf(buf) == 0
+    then
+        local deleted, delete_err = pcall(vim.api.nvim_buf_delete, buf, { force = true })
+        if not deleted then
+            log.warn("could not close persistent terminal scrollback: " .. tostring(delete_err))
+        end
+    end
+    if insert and shows(win, resumed_buf) and vim.api.nvim_get_current_win() == win then
         vim.cmd.startinsert()
     end
     return true
@@ -399,11 +461,18 @@ local function browse_history(win, live, association, content, wheel, leave_term
         if leave_terminal then
             vim.cmd.stopinsert()
         end
-        vim.api.nvim_win_set_buf(win, buf)
-        if not shows(win, buf) then
-            error("the terminal window changed before history was displayed")
-        end
-        render_capture(buf, association.record, "scrollback", (content:gsub("\n$", "")), function()
+        local swapped, swap_err = with_hidden(live, function()
+            vim.api.nvim_win_set_buf(win, buf)
+            return shows(win, buf), "the terminal window changed before history was displayed"
+        end)
+        assert(swapped, swap_err)
+        vim.api.nvim_buf_set_name(
+            buf,
+            ("[Sess scrollback %s:%d]"):format(association.record.id:sub(1, 8), buf)
+        )
+        content = content:gsub("\n$", "")
+        local width = vim.api.nvim_win_get_width(win)
+        render_capture(buf, content, function()
             if not shows(win, buf) then
                 return
             end
@@ -417,7 +486,46 @@ local function browse_history(win, live, association, content, wheel, leave_term
             then
                 replay_wheel()
             end
-        end)
+        end, true)
+
+        local resize = vim.api.nvim_create_autocmd("WinResized", {
+            callback = function()
+                if scope.is_busy() or not shows(win, buf) or vim.bo[buf].modified then
+                    return
+                end
+                local resized = vim.api.nvim_win_get_width(win)
+                if resized == width then
+                    return
+                end
+                local redrawn, redraw_err = pcall(vim.api.nvim_win_call, win, function()
+                    local saved = vim.fn.winsaveview()
+                    local last = vim.fn.line("w$") == vim.fn.line("$") and vim.fn.line("$")
+                    render_capture(buf, content, function()
+                        if shows(win, buf) then
+                            vim.api.nvim_win_call(win, function()
+                                if last then
+                                    local delta = vim.fn.line("$") - last
+                                    saved.lnum = math.max(1, saved.lnum + delta)
+                                    saved.topline = math.max(1, saved.topline + delta)
+                                end
+                                vim.fn.winrestview(saved)
+                            end)
+                        end
+                    end, true)
+                    width = resized
+                end)
+                if not redrawn then
+                    log.warn("persistent terminal scrollback: " .. tostring(redraw_err))
+                end
+            end,
+        })
+        vim.api.nvim_create_autocmd("BufWipeout", {
+            buffer = buf,
+            once = true,
+            callback = function()
+                pcall(vim.api.nvim_del_autocmd, resize)
+            end,
+        })
 
         local function resume()
             if scope.is_busy() then
@@ -459,24 +567,27 @@ local function browse_history(win, live, association, content, wheel, leave_term
 end
 
 local function map_scrollback(buf, association)
+    local pending = {}
     local function can_browse()
         return not association.completed and not association.exited and not scope.is_busy()
     end
     local function browse(wheel)
         local win = vim.api.nvim_get_current_win()
-        local terminal_mode = vim.api.nvim_get_mode().mode == "t"
-        if can_browse() and (not wheel or vim.fn.getmousepos().winid == win) then
-            local content, err = tmux.capture_scrollback(association.record, wheel)
+        local mode = vim.api.nvim_get_mode().mode
+        local revision = scope.revision()
+        local function finish(content, err)
             if
                 not shows(win, buf)
                 or vim.api.nvim_get_current_win() ~= win
                 or views[buf] ~= association
+                or vim.api.nvim_get_mode().mode ~= mode
+                or scope.revision() ~= revision
             then
                 return
             end
             if content and can_browse() then
                 local opened
-                opened, err = browse_history(win, buf, association, content, wheel, terminal_mode)
+                opened, err = browse_history(win, buf, association, content, wheel, mode == "t")
                 if opened then
                     return
                 end
@@ -484,9 +595,35 @@ local function map_scrollback(buf, association)
             if err then
                 log.warn("persistent terminal scrollback: " .. err)
             end
+            if wheel then
+                replay_wheel()
+            end
         end
-        if wheel then
-            replay_wheel()
+        if not can_browse() or (wheel and vim.fn.getmousepos().winid ~= win) then
+            if wheel then
+                replay_wheel()
+            end
+        elseif wheel then
+            finish(tmux.capture_scrollback(association.record, true))
+        elseif not pending[win] then
+            local request = {}
+            pending[win] = request
+            local cancel = vim.api.nvim_create_autocmd({ "WinLeave", "BufLeave", "TermEnter" }, {
+                buffer = buf,
+                once = true,
+                callback = function()
+                    request.cancelled = true
+                end,
+            })
+            tmux.capture_scrollback_async(association.record, function(content, err)
+                pcall(vim.api.nvim_del_autocmd, cancel)
+                if pending[win] == request then
+                    pending[win] = nil
+                    if not request.cancelled then
+                        finish(content, err)
+                    end
+                end
+            end)
         end
     end
     local browse_key = "<Plug>(SessTerminalScrollback)"
@@ -504,7 +641,7 @@ local function map_scrollback(buf, association)
     end, { buffer = buf, desc = "Scroll persistent terminal history" })
 end
 
-local function attach(record, reconnect, placement, show_completed)
+attach = function(record, reconnect, placement, show_completed)
     local argv, attach_err = tmux.attach(record)
     if not argv then
         return false, attach_err
@@ -546,13 +683,15 @@ local function attach(record, reconnect, placement, show_completed)
 end
 
 local function show_capture(record, label, placement)
-    local content, err = tmux.capture(record)
+    local completed = label == "completed"
+    local capture = completed and tmux.capture or tmux.capture_history
+    local content, err = capture(record)
     if not content then
         return false, err
     end
-    local completed = label == "completed"
     return display(function(buf, association)
-        render_capture(buf, record, label, content)
+        vim.api.nvim_buf_set_name(buf, ("[Sess %s %s:%d]"):format(label, record.id:sub(1, 8), buf))
+        render_capture(buf, content)
         if completed then
             mark_completed(association)
         end
@@ -566,7 +705,22 @@ function M.open(expected, options)
         return false, err
     end
     if record.running then
-        local existing, reconnect = existing_view(record)
+        local existing, reconnect, probe_err = existing_view(record)
+        if probe_err then
+            return false, probe_err
+        end
+        for buf, association in pairs(views) do
+            if association.kind == "browse" and tmux.same(record, association.record) then
+                local win = vim.fn.win_findbuf(buf)[1]
+                if win and (not existing or #vim.fn.win_findbuf(existing) == 0) then
+                    if options.focus then
+                        vim.api.nvim_set_current_win(win)
+                        return M.resume_history(win, buf)
+                    end
+                    return true
+                end
+            end
+        end
         if existing then
             local windows = vim.fn.win_findbuf(existing)
             if #windows > 0 then
@@ -574,16 +728,6 @@ function M.open(expected, options)
                     vim.api.nvim_set_current_win(windows[1])
                 end
                 return true
-            end
-            for buf, association in pairs(views) do
-                local win = association.live == existing and vim.fn.win_findbuf(buf)[1]
-                if win then
-                    if options.focus then
-                        vim.api.nvim_set_current_win(win)
-                        return M.resume_history(win, buf)
-                    end
-                    return true
-                end
             end
             return display(nil, record, "live", existing, nil, options.placement)
         end

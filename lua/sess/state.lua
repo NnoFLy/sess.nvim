@@ -166,14 +166,14 @@ function M.get_agents(id)
     return result
 end
 
-function M.get_registered_agent_name(session_id, buf)
-    local name, first_id
+function M.get_registered_agent(session_id, buf)
+    local first
     for id, agent in pairs(state.agents_by_session[session_id] or {}) do
-        if agent.target and agent.target.bufnr == buf and (not first_id or id < first_id) then
-            first_id, name = id, agent.name
+        if agent.target and agent.target.bufnr == buf and (not first or id < first.id) then
+            first = agent
         end
     end
-    return name
+    return first and vim.deepcopy(first)
 end
 
 function M.set_agent(session_id, agent)
