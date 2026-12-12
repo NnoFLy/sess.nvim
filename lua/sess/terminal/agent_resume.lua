@@ -314,13 +314,21 @@ local function resume_args(entry)
     return { exe, "--session", ref.path }
 end
 
-local function eligible(entry, host, data)
+local function recovery_identity(entry)
     local valid, err = M.identity(entry)
     if not valid then
         return nil, err
     end
     if entry.socket ~= tmux.server_socket() then
         return nil, "select the original tmux socket to recover this terminal"
+    end
+    return true
+end
+
+local function eligible(entry, host, data)
+    local valid, err = recovery_identity(entry)
+    if not valid then
+        return nil, err
     end
     local absent, absent_err = lost(entry, host, true)
     if not absent then
@@ -432,12 +440,9 @@ function M.resume(selection, automatic)
     if not host then
         return nil, host_err
     end
-    local valid, identity_err = M.identity(entry)
+    local valid, identity_err = recovery_identity(entry)
     if not valid then
         return nil, identity_err
-    end
-    if entry.socket ~= tmux.server_socket() then
-        return nil, "select the original tmux socket to recover this terminal"
     end
     for _, pane in ipairs(panes) do
         if M.matches_pane(entry, pane, selection.id) then
