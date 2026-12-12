@@ -64,8 +64,7 @@ function M.delete(destination, options, context)
         return false, identity_err
     end
 
-    local current = state.get_current_session()
-    local is_current = current and current.id == item.id
+    local is_current = state.is_current_session(item.id)
     if is_current then
         local ready, pre_err = observer.before("delete", item, callbacks)
         if not ready then

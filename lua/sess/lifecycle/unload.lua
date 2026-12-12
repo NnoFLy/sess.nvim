@@ -33,8 +33,7 @@ function M.run(destination, options, context)
         return false, err
     end
 
-    local current = state.get_current_session()
-    local is_current = current and current.id == item.id
+    local is_current = state.is_current_session(item.id)
     if not is_current then
         local active = false
         for _, session in ipairs(state.get_active_sessions()) do
