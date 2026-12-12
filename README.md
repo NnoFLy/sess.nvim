@@ -325,9 +325,9 @@ for your own autocommands.
 
 | Command | Description |
 | --- | --- |
-| `:Sess create [path]` | Create or load the session for a path. |
-| `:Sess load [name/id/path/@mark]` | Load a session. Defaults to the current directory. |
-| `:Sess save` | Save the current session. |
+| `:Sess create [path]` | Create or load the session for a directory. Defaults to the current directory. |
+| `:Sess load [name/id/path/@mark]` | Load a saved session, or create one for a directory with no session. Defaults to the current directory. |
+| `:Sess save` | Save a snapshot of the current session, not modified files. |
 | `:Sess term [command]` | Start a persistent terminal and open its live view. |
 | `:Sess terms [all]` | List running persistent and built-in terminals. With `all`, include other sessions and show each terminal's session name. |
 | `:Sess terms recover` | Inspect or resume an eligible agent conversation in the current session. |
@@ -341,13 +341,25 @@ for your own autocommands.
 | `:Sess unmark @mark` | Remove a mark. |
 | `:Sess list` | Open the Telescope session picker. |
 | `:Sess sidebar` | Toggle the optional native active-session sidebar. |
+| `:Sess next` / `:Sess prev` | Navigate session headers or switch active sessions in sidebar order. |
+| `:Sess move up` / `:Sess move down` | Reorder the sidebar selection or the current session, depending on focus. |
+
+Run `:Sess load` to start or return to the session for the current directory.
+For another directory, use a path beginning with `./`, `../`, `~/`, or `/`, such
+as `:Sess load ./project`. A bare name such as `:Sess load project` looks up a
+saved session instead. Directories must already exist; an invalid path or failed
+lookup does not create a replacement session.
+
+Switching sessions keeps the outgoing session active, including its modified
+buffers and running jobs. Use `:Sess unload` to close resources owned exclusively
+by a session, with confirmation for unsaved buffers and running jobs. The saved
+snapshot remains available to load later.
 
 Unloading or deleting the current session returns to the previous session and
 clears `:Sess last` for this Neovim instance until another switch establishes
 a previous session. If the previous session is unavailable, the editor has no
-current session after removal.
-| `:Sess next` / `:Sess prev` | Navigate session headers or switch active sessions in sidebar order. |
-| `:Sess move up` / `:Sess move down` | Reorder the sidebar selection or the current session, depending on focus. |
+current session after removal. See `:help sess-commands` for target defaults and
+confirmation behavior.
 
 For example:
 

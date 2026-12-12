@@ -239,14 +239,23 @@ unexpected exception failures may return only (false, err).
 COMMANDS                                                     *sess-commands*
 
 :Sess create [path]                                          *:Sess-create*
-    Create and enter a session. If one exists for the path, load it instead.
-    With no path, use current cwd.
+    Create and enter a session for an existing directory. If one exists for
+    the path, load it instead. With no path, use the current directory.
 
 :Sess load [target]                                          *:Sess-load*
-    Load by id/name/path/@mark. Path targets, including the current cwd, load
-    an existing session or create one. Invalid or missing directories are
-    rejected. With no target, use current cwd. Mark targets are resolved
-    through the normal load lifecycle.
+    Load by id/name/path/@mark. With no target, use the current working
+    directory. Path targets load an existing session or create one if no
+    session matches. Invalid or missing directories are rejected; a failed
+    lookup does not create a replacement session.
+
+    Paths must begin with ./, ../, ~/, or /. For example, :Sess load ./project
+    uses a directory, while :Sess load project looks up a saved session.
+    Mark targets are resolved through the normal load lifecycle.
+
+    Switching keeps the outgoing session active, with modified buffers and
+    running jobs alive. Returning to an active session restores its live view
+    without reloading its snapshot. To close its exclusive resources instead,
+    use |:Sess-unload|.
 
 :Sess mark @mark [target]                                     *:Sess-mark*
     Assign a persistent one-character lowercase ASCII letter or digit mark.
@@ -258,7 +267,8 @@ COMMANDS                                                     *sess-commands*
     Restoring a deleted session makes its marks usable again.
 
 :Sess save                                                   *:Sess-save*
-    Snapshot only the current session. No arguments; no implicit creation.
+    Save a snapshot of only the current session. This does not write modified
+    files to disk. No arguments; no implicit session creation.
 
 :Sess term [command]                                         *:Sess-term*
     Create a persistent terminal for the current session and open its view.
