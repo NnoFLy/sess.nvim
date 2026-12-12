@@ -135,18 +135,13 @@ function M.get_items()
             return a_is_session
         end
 
-        local an = a_is_session and a.metadata.name or a.name
-        local bn = b_is_session and b.metadata.name or b.name
-        an = an:lower()
-        bn = bn:lower()
+        local an = a.name:lower()
+        local bn = b.name:lower()
         if an ~= bn then
             return an < bn
         end
 
-        local apath = a_is_session and a.metadata.cwd or a.path
-        local bpath = b_is_session and b.metadata.cwd or b.path
-
-        return apath < bpath
+        return a.path < b.path
     end)
 
     if current_session then
