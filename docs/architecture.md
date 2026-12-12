@@ -147,38 +147,36 @@ Stop fails when ownership or pidfd support cannot be established. Normal exits
 and local view cleanup use the tmux client's lifetime independently of the
 workload.
 
-### Agent conversation recovery
+### Persistent terminal recovery
 
-The opt-in Linux integration records provider-reported conversation
-references for agents started in new interactive managed shells. The
-Claude Code and Codex hooks and the Pi extension call a headless Neovim
-reporter. The reporter verifies the exact managed tmux pane and server
-generation and attributes the report to the foreground provider. A
-provider or pane exit can be observed independently of editor views.
-Runtime agent discovery and terminal output supply no recovery identity.
+On Linux, `terminal/agent_resume.lua` owns a recovery ledger separate from
+the editor snapshot and the live tmux inventory. It records a logical
+terminal ID, host and boot, Sess session identity, physical launch nonce,
+and last known directory. An optional agent reference includes the provider
+cwd and verified workload identity. The ledger contains neither terminal
+output nor command text. Terminals are recorded before launch and eligible
+for shell restore only once tmux confirms a running pane. A session-local
+tmux hook retires normal completions even while all editors are closed.
+Attached views checkpoint directory changes. Stop, Remove, and deletion
+persist intent before touching tmux so late reports cannot revive recovery.
 
-An atomic store record holds the provider reference, provider cwd, report
-time, Sess session identity, logical terminal ID, and workload identity.
-Pi records the exact session path and ID. A pending Pi reference becomes
-usable only when a readable regular file has the matching header. An
-ephemeral Pi session clears the previous candidate. Its extension reports
-shutdown completion for quit.
+New managed shells and commands resolve supported agent commands through
+pane-local launchers. These pass the bundled Pi extension or per-launch
+provider hook configuration without modifying global settings. Reports go to
+a headless Neovim helper, which verifies the pane and server generation and
+attributes the report to the foreground provider. Runtime discovery and
+terminal output supply no recovery identity. For Pi, only a session file with
+a matching header is usable; an ephemeral session clears the old reference.
 
-Session loading discovers and attaches to live panes. Explicit Resume
-rereads the record under the catalog lock, validates the host and original
-workload, and reattaches to an exact surviving pane when available.
-Replacement requires verified loss of the server generation and old
-workload. An observed completion or missing pane on the original server
-blocks replacement. Under the lock, Sess checks for duplicate claims and
-records the reservation before launch. When enabled, reboot recovery runs
-between session activation and terminal-view reconciliation. It uses the same
-locked eligibility and launch path, but only considers active records from a
-prior boot on the same host and skips competing claims. Recovery errors are
-reported as load diagnostics and do not roll back the load. The launcher passes
-the saved cwd and literal provider arguments. The reservation stays visible if launch fails or
-its outcome is unclear. A verified report for the reserved conversation makes
-it eligible for later recovery. Stop, Remove, and session deletion persist
-intent before touching tmux so late reports cannot revive recovery.
+Before opening live views on session activation, Sess checks for records
+from a prior boot on the same host. It holds the catalog lock while
+validating records, checking live panes and competing claims, reserving a
+new physical nonce, and launching. Sess starts a fresh shell in the saved
+directory or passes literal resume arguments to the provider. It does not
+retry uncertain launches. A matching provider report makes the replacement
+eligible for later recovery. Manual agent Resume also supports verified
+same-boot tmux loss. Sess reports recovery failures as load diagnostics
+without rolling back the editor load.
 
 ### Runtime agents
 

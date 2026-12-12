@@ -35,8 +35,10 @@ The project should remain safe when session data is missing, corrupt, incompatib
 3. Add or update a focused regression test for behavior changes.
 4. Keep UI adapters thin and put shared behavior in the lifecycle/API layer.
 5. Update user documentation when public behavior changes.
-6. Run the test suite and formatter checks.
+6. Run the test suite and formatter checks when making code changes.
 7. Review the diff for accidental behavior, safety, or documentation changes.
+
+For commit-only requests, the test suite is not required if the user explicitly asks to skip testing. This does not change the validation workflow for implementation tasks.
 
 ## Validation commands
 

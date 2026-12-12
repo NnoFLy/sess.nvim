@@ -19,8 +19,9 @@ local defaults = {
             history_limit = 2000,
             interactive_commands = false,
             custom_shell = {},
-            agent_resume = false,
-            agent_resume_on_reboot = false,
+            restore_on_reboot = true,
+            agent_resume = true,
+            agent_resume_on_reboot = true,
         },
     },
     marks = {
@@ -235,6 +236,7 @@ local function validate_integrations(integrations)
             and name ~= "history_limit"
             and name ~= "interactive_commands"
             and name ~= "custom_shell"
+            and name ~= "restore_on_reboot"
             and name ~= "agent_resume"
             and name ~= "agent_resume_on_reboot"
         then
@@ -260,15 +262,10 @@ local function validate_integrations(integrations)
             return false, "integrations.tmux.custom_shell." .. name .. " must be a valid string"
         end
     end
-    if type(tmux.agent_resume) ~= "boolean" then
-        return false, "integrations.tmux.agent_resume must be a boolean"
-    end
-    local auto_resume = tmux.agent_resume_on_reboot
-    if type(auto_resume) ~= "boolean" then
-        return false, "integrations.tmux.agent_resume_on_reboot must be a boolean"
-    end
-    if auto_resume and not tmux.agent_resume then
-        return false, "integrations.tmux.agent_resume_on_reboot requires agent_resume"
+    for _, name in ipairs({ "restore_on_reboot", "agent_resume", "agent_resume_on_reboot" }) do
+        if type(tmux[name]) ~= "boolean" then
+            return false, "integrations.tmux." .. name .. " must be a boolean"
+        end
     end
     local server = tmux.server
     if

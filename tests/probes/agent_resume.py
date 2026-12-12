@@ -20,7 +20,6 @@ from pathlib import Path
 from threading import Thread
 
 REPO = Path(__file__).resolve().parents[2]
-ASSETS = REPO / "integrations" / "agent-resume"
 OWNER = "agent-recovery-probe"
 SERVER = "sess-agent-probe"
 
@@ -45,7 +44,7 @@ local function run()
         else
             assert(api.session.create(cwd, { id = owner }))
         end
-        local ok, err, pane = terminals.create("")
+        local ok, err, pane = terminals.create(vim.env.SESS_PROBE_COMMAND or "")
         assert(ok, err)
         return assert(pane)
     end
@@ -241,7 +240,7 @@ class Probe:
         return self.edit("list")
 
     def entry(self, logical):
-        return json.loads(self.ledger.read_text())["entries"][logical]
+        return json.loads(self.ledger.read_text())["entries"].get(logical, {})
 
     def eligible(self, expected, provider):
         def match():
@@ -329,14 +328,16 @@ def verify_pi(probe):
     (config.parent / "settings.json").write_text(
         json.dumps({"radiusIntroShown": True}) + "\n"
     )
-    shutil.copyfile(ASSETS / "pi.ts", config / "sess-agent-resume.ts")
     (config / "probe-audit.ts").write_text(PI_AUDIT)
     directory = Path(probe.env["PI_CODING_AGENT_SESSION_DIR"])
     directory.mkdir()
     first = pi_fixture(probe.project, directory)
-    primary, secondary, ephemeral = [probe.edit("create") for _ in range(3)]
+    primary = probe.edit(
+        "create", SESS_PROBE_COMMAND=shlex.join(["pi", "--session", first["path"]])
+    )
+    secondary = probe.edit("create")
+    ephemeral = probe.edit("create")
 
-    probe.type_line(primary["pane"], shlex.join(["pi", "--session", first["path"]]))
     probe.pi_event(primary["pane"], reason="startup", session=first["id"])
     probe.type_line(secondary["pane"], "pi")
     lazy = probe.pi_event(secondary["pane"], reason="startup")
@@ -430,8 +431,8 @@ def verify_pi(probe):
         "Pi did not exit cleanly",
     )
     wait_for(
-        lambda: probe.entry(primary["id"])["state"] == "ended",
-        "Pi clean exit was not recorded",
+        lambda: not probe.entry(primary["id"]),
+        "Pi clean exit did not retire the recovery record",
     )
     probe.lose_server()
     probe.eligible({secondary["id"]: second}, "pi")
@@ -515,18 +516,7 @@ wire_api = "responses"
 request_max_retries = 0
 stream_max_retries = 0
 """)
-    hooks = json.loads((ASSETS / "codex.json").read_text())
-    for groups in hooks["hooks"].values():
-        for group in groups:
-            for handler in group["hooks"]:
-                handler["command"] = (
-                    handler["command"].replace(
-                        "SESS_REPORT", shlex.quote(str(ASSETS / "report"))
-                    )
-                    + " 2>> "
-                    + shlex.quote(str(probe.root / "codex-hook-errors"))
-                )
-    (config / "hooks.json").write_text(json.dumps(hooks))
+
 
 
 def verify_codex(probe):
@@ -553,9 +543,8 @@ def codex_recovery(probe, server):
     original = probe.edit("create")
     pane, logical = original["pane"], original["id"]
     probe.tmux("resize-window", "-t", pane, "-x", "120", "-y", "35")
-    probe.type_line(pane, "codex --no-daemon")
+    probe.type_line(pane, "codex")
     probe.wait_text(pane, "Trust all and continue")
-    probe.wait_text(pane, "2 hooks are new or changed")
     probe.tmux("send-keys", "-t", pane, "Down", "Enter")
     probe.wait_text(pane, "To get started")
     probe.type_line(pane, "Disposable Sess probe")
@@ -566,9 +555,7 @@ def codex_recovery(probe, server):
             "Sess did not accept the live Codex SessionStart report",
         )
     except ProbeError as error:
-        log = probe.root / "codex-hook-errors"
-        detail = log.read_text() if log.exists() else "Codex did not invoke the hook"
-        raise ProbeError(f"{error}: {detail or probe.capture(pane)}") from error
+        raise ProbeError(f"{error}: {probe.capture(pane)}") from error
     session = saved["reference"]["id"]
     assert "/v1/responses" in server.requests, server.requests
 

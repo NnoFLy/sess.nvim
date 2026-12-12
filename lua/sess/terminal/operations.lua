@@ -28,26 +28,42 @@ M.create = scope.wrap(function(command, placement)
         return false, err
     end
     local cwd, shell, flags = vim.fn.getcwd(), vim.o.shell, vim.o.shellcmdflag
-    local record, create_err, _, lock_diagnostic = storage.with_create_lock(function()
+    local record, create_err, partial, lock_diagnostic = storage.with_create_lock(function()
         local live, resolve_err = current(item.id)
         if not live then
             return nil, resolve_err
         end
+        local config = opts.get().integrations.tmux
         local capture, capture_err
-        if command == "" and opts.get().integrations.tmux.agent_resume then
-            capture, capture_err = recovery.prepare(live.id)
+        if
+            vim.uv.os_uname().sysname == "Linux"
+            and (config.restore_on_reboot or config.agent_resume)
+        then
+            capture, capture_err = recovery.prepare(live.id, cwd)
             if not capture then
                 return nil, capture_err
             end
         end
-        return tmux.create(live.id, cwd, shell, command, flags, capture)
+        local pane, pane_err = tmux.create(live.id, cwd, shell, command, flags, capture)
+        if not pane or not capture or not capture.track then
+            return pane, pane_err
+        end
+        local confirmed, confirm_err = recovery.confirm(pane)
+        if not confirmed then
+            local message = "terminal "
+                .. pane.id
+                .. " exists; could not confirm reboot recovery: "
+                .. confirm_err
+            return nil, message, pane
+        end
+        return pane, pane_err
     end)
+    local diagnostics = lock_diagnostic and { lock_diagnostic } or {}
     if not record then
-        return false, create_err
+        return false, create_err, partial, diagnostics
     end
     local opened, open_err =
         views.open(record, { focus = true, placement = placement, completed = "dismiss" })
-    local diagnostics = lock_diagnostic and { lock_diagnostic } or {}
     if not opened then
         return false,
             "created persistent terminal "

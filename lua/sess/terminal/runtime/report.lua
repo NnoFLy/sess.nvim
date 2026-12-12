@@ -1,7 +1,7 @@
 local uv = vim.uv
 local function run()
     local script = debug.getinfo(1, "S").source:sub(2)
-    vim.opt.runtimepath:prepend(vim.fs.dirname(vim.fs.dirname(vim.fs.dirname(script))))
+    vim.opt.runtimepath:prepend(vim.fs.dirname(script):match("^(.*)/lua/sess/terminal/runtime$"))
     local root = vim.env.SESS_AGENT_ROOT
     if not root or uv.fs_realpath(root) ~= root then
         return false, "the Sess store is unavailable"
@@ -19,6 +19,9 @@ local function run()
             { pid = tonumber(arg[4]), start = arg[5] },
             { pid = tonumber(arg[6]), start = arg[7] }
         )
+    end
+    if arg[1] == "finish" then
+        return reporter.finish(vim.env.SESS_AGENT_SOCKET, arg[2], arg[3] == "shell")
     end
     local input = io.stdin:read(131073)
     if not input or #input > 131072 then

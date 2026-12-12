@@ -105,6 +105,7 @@ local function valid_entry(id, entry)
         and (entry.report_started == nil or number(entry.report_started))
         and valid_host(entry.host)
         and M.path(entry.socket)
+        and (entry.cwd == nil and entry.terminal == nil or M.path(entry.cwd) and (entry.terminal == "pending" or entry.terminal == "open"))
         and (workload == nil or valid_workload(workload))
         and (entry.state ~= "active" and entry.state ~= "idle" and entry.state ~= "ended" or workload)
         and (
@@ -152,18 +153,29 @@ function M.same_process(expected)
     return nil, err
 end
 
-local function launch_info(logical, physical)
-    local path = vim.api.nvim_get_runtime_file("integrations/agent-resume/report", false)[1]
+local function launch_info(logical, physical, track)
+    local path = vim.api.nvim_get_runtime_file("lua/sess/terminal/runtime/report", false)[1]
     path = path and uv.fs_realpath(path)
     local root = uv.fs_realpath(storage.root())
     if not root or not path or vim.fn.executable(path) ~= 1 then
-        return nil, "agent recovery helper or session store is unavailable"
+        return nil, "terminal recovery helper or session store is unavailable"
     end
-    return { logical = logical, physical = physical, root = root, report = path }
+    local wrappers
+    if opts.get().integrations.tmux.agent_resume then
+        wrappers = vim.fs.dirname(path) .. "/bin"
+    end
+    return {
+        logical = logical,
+        physical = physical,
+        root = root,
+        report = path,
+        track = track,
+        wrappers = wrappers,
+    }
 end
 
 -- Seed the physical nonce before a shell can invoke any provider hook.
-function M.prepare(owner)
+function M.prepare(owner, cwd)
     local host, host_err = M.host()
     if not host then
         return nil, host_err
@@ -180,7 +192,11 @@ function M.prepare(owner)
     if not id then
         return nil, id_err
     end
-    local info, info_err = launch_info(id, id)
+    local track = opts.get().integrations.tmux.restore_on_reboot
+    if track and not M.path(cwd) then
+        return nil, "cannot record the terminal working directory"
+    end
+    local info, info_err = launch_info(id, id, track)
     if not info then
         return nil, info_err
     end
@@ -195,12 +211,63 @@ function M.prepare(owner)
         host = host,
         socket = socket,
         state = "starting",
+        cwd = track and cwd or nil,
+        terminal = track and "pending" or nil,
     }
     local written, write_err = M.write(data)
     if not written then
         return nil, write_err
     end
     return info
+end
+
+-- A reservation that tmux never confirmed must not trigger another launch.
+function M.confirm(pane)
+    local data, err = M.read()
+    if not data then
+        return false, err
+    end
+    local entry = data.entries[pane.agent_terminal]
+    if not entry or not M.matches_pane(entry, pane, pane.agent_terminal) then
+        return false, "the terminal recovery record changed"
+    end
+    if entry.terminal == "pending" and pane.running then
+        entry.terminal = "open"
+        return M.write(data)
+    end
+    return true
+end
+
+function M.checkpoint(pane)
+    if
+        not pane.agent_terminal
+        or not M.path(pane.cwd)
+        or not opts.get().integrations.tmux.restore_on_reboot
+    then
+        return true
+    end
+    return storage.with_create_lock(function()
+        local data, err = M.read()
+        if not data then
+            return false, err
+        end
+        local logical = pane.agent_terminal
+        local entry = data.entries[logical]
+        if
+            not entry
+            or entry.terminal ~= "open"
+            or entry.cwd == pane.cwd
+            or not M.matches_pane(entry, pane, logical)
+        then
+            return true
+        end
+        local live = tmux.resolve(pane)
+        if not live or not live.running or live.cwd ~= pane.cwd then
+            return true
+        end
+        entry.cwd = live.cwd
+        return M.write(data)
+    end)
 end
 
 function M.identity(entry)
@@ -297,21 +364,20 @@ local function resume_args(entry)
     if vim.fn.isdirectory(agent.cwd) ~= 1 then
         return nil, "the saved provider directory is unavailable: " .. agent.cwd
     end
-    local exe = vim.fn.exepath(agent.provider)
-    if exe == "" then
+    if vim.fn.exepath(agent.provider) == "" then
         return nil, "provider executable is unavailable: " .. agent.provider
     end
     local ref = agent.reference
     if agent.provider == "claude" then
-        return { exe, "--resume", ref.id }
+        return { agent.provider, "--resume", ref.id }
     elseif agent.provider == "codex" then
-        return { exe, "--no-daemon", "resume", ref.id }
+        return { agent.provider, "resume", ref.id }
     end
     local valid, err = M.pi_file(ref)
     if not valid then
         return nil, err
     end
-    return { exe, "--session", ref.path }
+    return { agent.provider, "--session", ref.path }
 end
 
 local function recovery_identity(entry)
@@ -358,7 +424,7 @@ local function eligible(entry, host, data)
 end
 
 function M.list(owner, panes, diagnostics)
-    if not opts.get().integrations.tmux.agent_resume then
+    if vim.uv.os_uname().sysname ~= "Linux" or not opts.get().integrations.tmux.agent_resume then
         return
     end
     local data, err = M.read()
@@ -474,7 +540,7 @@ function M.resume(selection, automatic)
     if not physical then
         return nil, physical_err
     end
-    local info, info_err = launch_info(selection.id, physical)
+    local info, info_err = launch_info(selection.id, physical, entry.terminal ~= nil)
     if not info then
         return nil, info_err
     end
@@ -490,6 +556,7 @@ function M.resume(selection, automatic)
             return nil, "resume reserved; " .. file_err
         end
     end
+    args[1] = info.wrappers .. "/" .. args[1]
     local pane, launch_err = tmux.resume(entry.owner, entry.agent.cwd, args, info)
     if not pane then
         return nil, "resume reserved; " .. launch_err
@@ -522,8 +589,53 @@ function M.resume(selection, automatic)
     return pane
 end
 
+local function restore_shell(entry, logical, data, host)
+    local valid, err = recovery_identity(entry)
+    if not valid then
+        return nil, err
+    end
+    local panes, discover_err, warnings = tmux.discover(entry.owner, true)
+    if not panes or #warnings > 0 then
+        return nil, discover_err or table.concat(warnings, "; ")
+    end
+    for _, pane in ipairs(panes) do
+        if M.matches_pane(entry, pane, logical) then
+            return pane
+        end
+    end
+    if vim.fn.isdirectory(entry.cwd) ~= 1 then
+        return nil, "the saved terminal directory is unavailable: " .. entry.cwd
+    end
+    local physical, physical_err = tmux.allocate_id()
+    if not physical then
+        return nil, physical_err
+    end
+    local info, info_err = launch_info(logical, physical, true)
+    if not info then
+        return nil, info_err
+    end
+    entry.physical, entry.host, entry.terminal = physical, host, "pending"
+    entry.state = "starting"
+    entry.workload, entry.agent, entry.report_started = nil, nil, nil
+    local written, write_err = M.write(data)
+    if not written then
+        return nil, write_err
+    end
+    local pane, launch_err = tmux.create(entry.owner, entry.cwd, vim.o.shell, "", nil, info)
+    if not pane then
+        return nil, "shell restore reserved; " .. launch_err
+    end
+    local confirmed, confirm_err = M.confirm(pane)
+    if not confirmed then
+        return nil, "shell created; could not confirm restore: " .. confirm_err
+    end
+    return pane
+end
+
 function M.resume_after_reboot(owner, diagnostics)
-    if not opts.get().integrations.tmux.agent_resume_on_reboot then
+    local config = opts.get().integrations.tmux
+    local resume_agents = config.agent_resume and config.agent_resume_on_reboot
+    if uv.os_uname().sysname ~= "Linux" or not (config.restore_on_reboot or resume_agents) then
         return
     end
     local ok, err, _, lock_diagnostic = storage.with_create_lock(function()
@@ -539,23 +651,47 @@ function M.resume_after_reboot(owner, diagnostics)
         if not host then
             return false, host_err
         end
-        local ids = vim.tbl_keys(entries)
-        table.sort(ids)
-        for _, id in ipairs(ids) do
-            local entry = entries[id]
+        local ids = {}
+        for id, entry in pairs(entries) do
             if
                 entry.owner == owner
-                and entry.state == "active"
                 and entry.host.machine == host.machine
                 and entry.host.boot ~= host.boot
             then
-                local pane, resume_err = M.resume({
-                    id = id,
-                    owner = owner,
-                    recovery_physical = entry.physical,
-                    agent = entry.agent,
-                }, true)
-                if not pane then
+                ids[#ids + 1] = id
+            end
+        end
+        table.sort(ids)
+        for _, id in ipairs(ids) do
+            -- Resuming a contender may have changed other claims in the ledger.
+            local latest, latest_err = M.read()
+            if not latest then
+                return false, latest_err
+            end
+            local entry = latest.entries[id]
+            if
+                entry
+                and entry.owner == owner
+                and entry.host.machine == host.machine
+                and entry.host.boot ~= host.boot
+            then
+                local pane, resume_err
+                if entry.state == "active" and resume_agents then
+                    pane, resume_err = M.resume({
+                        id = id,
+                        owner = owner,
+                        recovery_physical = entry.physical,
+                        agent = entry.agent,
+                    }, true)
+                elseif
+                    config.restore_on_reboot
+                    and entry.terminal == "open"
+                    and (entry.state ~= "active" or not config.agent_resume)
+                    and entry.state ~= "reserved"
+                then
+                    pane, resume_err = restore_shell(entry, id, latest, host)
+                end
+                if not pane and resume_err then
                     local message = "could not auto-resume terminal " .. id .. ": " .. resume_err
                     diagnostics[#diagnostics + 1] = message
                 end

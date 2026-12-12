@@ -2154,6 +2154,17 @@ function M.with_create_lock(callback)
     end
 
     local acquired, acquire_err = acquire_create_lock()
+    -- Detached terminal reporters also take this lock. Allow brief contention
+    -- without running editor callbacks or waiting on a lock we already hold.
+    for _ = 1, 2 do
+        local contended = acquire_err == "session creation is already in progress"
+            or acquire_err == "session creation lock owner is not yet published"
+        if acquired or held_create_lock or not contended then
+            break
+        end
+        vim.uv.sleep(25)
+        acquired, acquire_err = acquire_create_lock()
+    end
     if not acquired then
         return false, "session creation is already in progress: " .. tostring(acquire_err)
     end

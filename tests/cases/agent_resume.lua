@@ -13,7 +13,6 @@ local project = fixture.directory("project with spaces;")
 local bin = fixture.directory("bin")
 local native = fixture.directory("native")
 local bash = vim.fn.exepath("bash")
-local report = vim.env.SESS_TEST_REPO .. "/integrations/agent-resume/report"
 local owner = "recovery"
 vim.env.PATH = bin .. ":" .. vim.env.PATH
 vim.o.shell = bash .. " --noprofile --norc -i"
@@ -22,7 +21,9 @@ assert(require("sess").setup({
     store_path = store,
     smart_auto_load = "none",
     auto_save = false,
-    integrations = { tmux = { server = "recovery", agent_resume = true } },
+    integrations = {
+        tmux = { server = "recovery", agent_resume = true, restore_on_reboot = false },
+    },
 }))
 
 local api = require("sess.api")
@@ -79,8 +80,12 @@ local function fake_provider(name)
     assert(vim.uv.fs_chmod(interpreter, 493))
     local code = [=[
 root=ROOT
-report=REPORT
+report=$SESS_AGENT_REPORT
 provider=PROVIDER
+case "$provider:$1" in
+    claude:--settings|pi:--extension)
+        shift 2 ;;
+esac
 case "$1" in
     --resume)
         printf '%s\n' "$PWD" "$@" >> "$root/claude-launch"
@@ -110,8 +115,7 @@ done
             return vim.fn.shellescape(value)
         end
     end
-    code =
-        code:gsub("ROOT", quote(root)):gsub("REPORT", quote(report)):gsub("PROVIDER", quote(name))
+    code = code:gsub("ROOT", quote(root)):gsub("PROVIDER", quote(name))
     local path = bin .. "/" .. name
     write(path, vim.split("#!" .. interpreter .. "\n" .. code, "\n", { plain = true }))
     assert(vim.uv.fs_chmod(path, 493))
@@ -175,6 +179,7 @@ local function editor_code(code, server, auto_resume)
                 server = %q,
                 agent_resume = true,
                 agent_resume_on_reboot = %s,
+                restore_on_reboot = false,
             },
         },
     }))
@@ -263,10 +268,12 @@ local ok, err = xpcall(function()
 
     assert(api.session.create(project, { id = owner }))
     assert(api.session.load(owner))
-    local first, second, finished, pi, ordinary = shell(), shell(), shell(), shell(), shell()
-
-    send(first.pane, "claude first")
+    local first = shell("claude first")
     report_finished("first", true)
+    local second = shell()
+    local finished = shell()
+    local pi = shell()
+    local ordinary = shell()
     send(first.pane, "switched")
     report_finished("switched", true)
     wait_for_ref(first, "switched")
@@ -286,7 +293,7 @@ local ok, err = xpcall(function()
     report_finished("background", false)
     send(ordinary.pane, "set +m; claude no-monitor </dev/null &")
     report_finished("no-monitor", false)
-    send(ordinary.pane, "set -m; codex daemon")
+    send(ordinary.pane, "set -m; " .. vim.fn.shellescape(bin .. "/codex") .. " daemon")
     report_finished("daemon", false)
 
     send(pi.pane, "pi pi-before-fork")

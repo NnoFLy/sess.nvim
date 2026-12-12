@@ -152,8 +152,9 @@ require("sess").setup({
             history_limit = 2000,
             interactive_commands = false,
             custom_shell = {},
-            agent_resume = false,
-            agent_resume_on_reboot = false,
+            restore_on_reboot = true,
+            agent_resume = true,
+            agent_resume_on_reboot = true,
         },
     },
     exclude_filetypes = { "gitcommit" },
@@ -276,15 +277,14 @@ new panes.
 | End a workload but keep its output | **Stop** in `:Sess terms`. **Remove** discards the pane and its history. |
 
 Closing a terminal view, switching sessions, or quitting Neovim leaves the
-workload running. When a newly created interactive shell exits or is killed,
-tmux removes its session and scrollback, even if no editor is attached.
-Commands and shells configured for agent recovery retain completed history.
-Already-retained panes are not removed automatically; use **Remove** in
-`:Sess terms`.
+workload running. New interactive shells are removed when they exit. Explicit
+commands and confirmed stops retain completed output in tmux.
 
-A reboot loses the workload and its scrollback. Unloading asks before stopping
-workloads; deleting asks before removing their history. Restoring a deleted
-session can't recover that history.
+On Linux, loading a session after a reboot reopens its previously running
+terminals in fresh tabs at their saved directories. It doesn't replay commands
+or restore scrollback. Set `integrations.tmux.restore_on_reboot = false` to
+turn off fresh-shell restore. Unloading asks before stopping workloads;
+deleting asks before removing their history.
 
 Persistent terminals require the options used by tmux 3.8. Keep tmux's global
 `exit-unattached` option off. Safe Stop requires Linux with pidfd support.
@@ -304,40 +304,21 @@ vim.keymap.set("t", "<M-[>", "<C-\\><C-N>", { remap = true, silent = true })
 
 ### Recovering an agent conversation
 
-On Linux, set `integrations.tmux.agent_resume = true` and install the provider
-integration below. Start the agent from a new shell opened with `:Sess term`
-without a command. After Sess verifies that tmux and the old workload are both
-gone, use `:Sess terms recover` to inspect the last reported conversation and
-choose **Resume**. This reopens the conversation, not the old process.
+On Linux, both `:Sess term pi` and typing `pi` inside a new `:Sess term`
+can restore the same Pi conversation after a reboot. `claude` and `codex`
+work the same way. Capture is built into Sess terminals, so there are no
+separate hooks or extensions to install. Provider trust prompts still
+apply. After upgrading, start a new Sess terminal and remove any old Sess
+hooks or Pi extension entries from your provider configuration.
 
-<details>
-<summary>Install the Claude Code, Codex, or Pi integration</summary>
-
-For Claude Code and Codex, replace `SESS_REPORT` in each hook command with the
-shell-quoted absolute path to the checkout's
-`integrations/agent-resume/report` script. Keep the provider argument.
-
-- **Claude Code:** Merge [claude.json](integrations/agent-resume/claude.json)
-  into `~/.claude/settings.json` and follow the workspace trust prompt.
-  [Claude Code hooks](https://code.claude.com/docs/en/hooks)
-- **Codex:** Merge [codex.json](integrations/agent-resume/codex.json)
-  into `$CODEX_HOME/hooks.json` (defaults to `~/.codex/hooks.json`). Review and
-  trust the hooks with `/hooks`. Start Codex with `codex --no-daemon` so hooks
-  report from the right pane. Codex 0.177.1 reports `SessionStart` at the
-  first turn.
-  [Codex hooks](https://learn.chatgpt.com/docs/hooks), [Codex attribution issue](https://github.com/openai/codex/issues/48500)
-- **Pi:** Place [pi.ts](integrations/agent-resume/pi.ts) in
-  `~/.pi/agent/extensions/` or the trusted project's `.pi/extensions/`.
-  The extension gets the report helper's path from the managed pane.
-  [Pi extensions](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md#session-events)
-
-</details>
-
-To reopen eligible conversations automatically after a verified reboot on the
-same host, also set `integrations.tmux.agent_resume_on_reboot = true`. Recovery
-runs when Sess loads the session, not at system boot. After a same-boot tmux
-crash, use **Resume** manually. See `:help sess-agent-resume` for eligibility
-rules and failed launches.
+Sess resumes the exact saved conversation, not the old process. Recovery
+runs when Sess loads the session, including at startup with
+`smart_auto_load = "all"`, not when the computer boots. After a same-boot
+tmux crash, use **Resume** in `:Sess terms recover`.
+Set `integrations.tmux.agent_resume_on_reboot = false`
+for manual-only recovery, or `integrations.tmux.agent_resume = false` to
+turn off agent capture and recovery. See `:help sess-agent-resume` for
+eligibility and launch limitations.
 
 ## Telescope picker
 

@@ -1,3 +1,4 @@
+local recovery = require("sess.terminal.agent_resume")
 local log = require("sess.log")
 local scope = require("sess.lifecycle.operation_scope")
 local path = require("sess.path")
@@ -315,6 +316,10 @@ local function watch_pane(buf, association)
             end
             if record and record.cwd and record.cwd ~= association.cwd then
                 association.cwd = record.cwd
+                local saved, err = recovery.checkpoint(record)
+                if not saved then
+                    log.warn("could not remember persistent terminal directory: " .. tostring(err))
+                end
                 notify_view("SessTerminalViewDirectoryChanged")
             end
             if changed then
