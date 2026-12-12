@@ -164,6 +164,31 @@ created_picker._sess_search_options = vim.tbl_deep_extend(
 created_picker._sess_action_status = "Failed: write failed"
 assert(picker_options[1].get_status_text() == "? - help")
 
+-- Input and action refreshes must agree on which status messages are sticky.
+for _, case in ipairs({
+    { "Done", false },
+    { "Working...", false },
+    { "Sort: name", false },
+    { "Failed: write failed", true },
+    { "operation error", true },
+    { "Done with diagnostics", true },
+}) do
+    local status = case[1]
+    local expected = case[2] and status or nil
+    local action_picker = { _sess_action_status = status }
+    actions.clear_transient_action_status(action_picker)
+    fixture.equal(expected, action_picker._sess_action_status)
+    created_picker._sess_action_status = status
+    picker_options[1].on_input_filter_cb("sessions")
+    fixture.equal(expected, created_picker._sess_action_status)
+end
+-- Missing pickers/statuses are valid during initialization and teardown.
+actions.clear_transient_action_status(nil)
+actions.clear_transient_action_status({})
+local non_string_status = { _sess_action_status = false }
+actions.clear_transient_action_status(non_string_status)
+assert(non_string_status._sess_action_status == false)
+
 config.setup({ action_help = { key = false, footer = false } })
 assert(help.help_key({ action_help = config.values.action_help }) == nil)
 assert(help.footer("regular", "i", config.values.mappings, {

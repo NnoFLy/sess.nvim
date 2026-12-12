@@ -19,7 +19,8 @@ local search = require("telescope._extensions.sess.search")
 -- start a competing lifecycle operation while the first one is pending.
 local pending_actions = {}
 
-local function clear_transient_action_status(picker)
+-- Input, hydration, and lifecycle refreshes share the same sticky-error policy.
+function M.clear_transient_action_status(picker)
     local status = picker and picker._sess_action_status
     if
         type(status) == "string"
@@ -330,7 +331,7 @@ local function refresh(prompt_bufnr, finder, key)
     if type(picker._sess_invalidate_finder_hydration) == "function" then
         picker._sess_invalidate_finder_hydration()
     end
-    clear_transient_action_status(picker)
+    M.clear_transient_action_status(picker)
     if not key then
         local ok, selected = pcall(action_state.get_selected_entry)
         key = ok and selection.key(selected and selected.value)

@@ -12,18 +12,6 @@ local selection = require("telescope._extensions.sess.selection")
 local path = require("sess.ui.path")
 local state = require("sess.api").state
 
-local function clear_transient_action_status(picker)
-    local status = picker and picker._sess_action_status
-    if
-        type(status) == "string"
-        and not status:match("^Failed:")
-        and not status:find("error", 1, true)
-        and not status:find("diagnostic", 1, true)
-    then
-        picker._sess_action_status = nil
-    end
-end
-
 local function add_cycle_sort_mapping(mappings, search_options)
     local cycle_sort = search_options and search_options.cycle_sort
     local cycle_keys = {}
@@ -235,7 +223,7 @@ local function make_picker(opts, restore_picker)
     end
 
     local function refresh_preserving_selection(next_finder, preferred_key)
-        clear_transient_action_status(picker)
+        actions.clear_transient_action_status(picker)
         local key = preferred_key or selection.current_key(picker)
         -- Hydration and resize callbacks run after the picker is visible. A
         -- renderer can mutate Telescope before raising, so use the same
@@ -354,7 +342,7 @@ local function make_picker(opts, restore_picker)
     end
     if not restore_picker then
         picker_opts.on_input_filter_cb = function(prompt)
-            clear_transient_action_status(picker)
+            actions.clear_transient_action_status(picker)
             if path.is_path(prompt) then
                 invalidate_hydration()
                 local display_opts = display_options()
