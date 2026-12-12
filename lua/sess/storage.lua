@@ -1755,12 +1755,6 @@ end
 ---@param id Sess.SessionId
 ---@return boolean, string?
 function M.exists(id)
-    local ok = validate_id(id)
-
-    if not ok then
-        return false
-    end
-
     local trusted, trust_err = trusted_dir(sessions_path(), "sessions directory")
     if not trusted then
         return false, trust_err
@@ -2200,11 +2194,6 @@ function M.create(id)
         return false, trust_err
     end
 
-    local valid, err = validate_id(id)
-    if not valid then
-        return false, err
-    end
-
     local existing, existing_err = M.exists(id)
     if existing then
         return false, "session already exists: " .. id
@@ -2433,11 +2422,6 @@ end
 ---@param id Sess.SessionId
 ---@return Sess.SessionMetadata?, string?
 function M.read_metadata(id)
-    local valid, err = validate_id(id)
-    if not valid then
-        return nil, err
-    end
-
     local exists, exists_err = M.exists(id)
     if not exists then
         return nil, exists_err or ("session does not exist: " .. id)
