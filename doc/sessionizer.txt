@@ -1,18 +1,42 @@
 ==============================================================================
-INTRODUCTION                                                     *sess.nvim*
+Introduction                                                     *sess.nvim*
 
-sess.nvim manages sessions on the latest stable Neovim release only. Older
-versions and nightly are unsupported. Telescope/plenary are optional.
+Sess keeps separate editing contexts for projects and directories. You can
+switch projects without closing your buffers or stopping terminal jobs.
+Sess supports the latest stable Neovim release. Older releases and nightly
+are unsupported. Telescope and plenary are optional.
 
 Quick start: >
     require("sess").setup()
     vim.keymap.set("n", "<M-s>s", "<cmd>Sess save<cr>")
     vim.keymap.set("n", "<M-s>l", "<cmd>Sess list<cr>")
 <
-==============================================================================
-CONFIGURATION                                      *sess-setup* *sess.setup*
+Use |:Sess-create| to enter a session for a directory and |:Sess-save| to
+save its layout. Use |:Sess-load| to switch projects, |:Sess-last| to go back,
+or |:Sess-sidebar| to browse active sessions without Telescope. The example
+mapping for :Sess list requires Telescope.
 
-setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
+Contents ~
+
+  Configure Sess and start Neovim    |sess-setup|, |sess-startup|
+  Reopen your last set of sessions   |sess-resume|
+  Look up a command                  |sess-commands|
+  Switch without losing edits        |sess-buffers|
+  Use marks and the mark popup       |sess-marks|, |sess-mark-window|
+  Use the sidebar or tabline         |:Sess-sidebar|, |sess-tabline|
+  Set up the Telescope picker        |sess-telescope|
+  Keep a terminal running in tmux    |sess-terminals|
+  See or recover an agent            |sess-agents|, |sess-agent-resume|
+  Write a Lua integration            |sess-api|, |sess-hooks|, |sess-events|
+  Inspect storage and failures       |sess-persistence|, |sess-health|
+  Run the tests                      |sess-development|
+
+==============================================================================
+Configuration                                      *sess-setup* *sess.setup*
+
+Call setup() once. It returns (ok, err) and logs failures. Omitted options
+use the defaults below. Unknown options are rejected.
+>
     require("sess").setup({
         paths = {}, -- picker directories/glob patterns
         smart_auto_load = "current", -- current | all | none
@@ -83,1032 +107,354 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
         },
     })
 <
-smart_auto_load accepts only "none", "current", or "all". Omitted/nil uses
-"current"; booleans and unsupported values are errors (no compatibility aliases).
+paths supplies directories and glob patterns to the picker. store_path is
+where Sess keeps its snapshots and records; keep it private. See
+|sess-persistence| for what a snapshot can execute.
 
-  current   Load the exact normalized startup cwd identity (realpath where
-            available); no parent/project-root search. Create only after a
-            successful lookup with no match AND an empty startup editor. With
-            meaningful unmanaged state, no match succeeds without creating or
-            changing anything. Ambiguity, failed lookup, corrupt
-            catalog entries preventing uniqueness checks, or failed load is
-            reported without replacement creation.
-  all       Resume the previous managed instance's active set, not every saved
-            session. See |sess-resume|.
-  none      Disable automatic startup loading/creation, not exit bookkeeping.
+auto_save saves only the current session on exit. Sess skips that save if
+the current buffer's filetype is in exclude_filetypes. Saving a session does
+not write modified files to disk.
 
-auto_save snapshots only the current session on exit, unless the current
-filetype is excluded. None of these options writes modified files to disk.
+Sess uses the SessNvimInternal augroup for its own autocommands. Use a
+separate group for yours.
 
-Both loading modes require setup before VimEnter and implicit launch intent.
-Files/directories, stdin (including StdinReadPre), -S scripts/sessions, -c commands,
-+cmd, and --cmd disqualify startup. Option operands are interpreted by role; a
-config/log/shada path beginning '+' is not a command. A terminal -- with no file
-is allowed. Late setup never performs catch-up loading. Existing native sessions
-or an already-started sess.nvim session also suppress automatic restoration.
-With "all", |:restart| can resume managed sessions when its carried-over
+Startup                                                        *sess-startup*
+
+smart_auto_load accepts these strings. Omit it or use nil for "current".
+Booleans and other values are errors.
+
+  current   Look for a session for the exact startup working directory. Sess
+            normalizes the path and uses its real path when available. It
+            does not search parent directories. If a healthy lookup finds
+            nothing, Sess creates a session only in an empty editor. With
+            existing editor state, a clean miss leaves it alone. Ambiguous
+            matches, lookup errors, corruption that prevents a uniqueness
+            check, and failed loads do not trigger creation.
+  all       Reopen the last managed instance's active sessions, not every
+            saved session. See |sess-resume|.
+  none      Skip automatic loads and creation. Sess still records the active
+            set on a managed exit.
+
+When automatic startup runs ~
+
+Call setup() before |VimEnter|. Sess leaves explicit launches alone: files,
+directories, stdin (including |StdinReadPre|), -S scripts or sessions, -c
+commands, +cmd, and --cmd all opt out. An option operand such as a config,
+log or ShaDa path beginning with + is not a command. A final -- without a
+file is fine. A native session or an already-started Sess session also takes
+precedence. In "all" mode, |:restart| can resume when its carried-over
 v:this_session points to a Sess snapshot in the configured store.
 
-Plugin-created buffers (including modified named/unnamed, scratch/nofile and
-terminal buffers), splits, tabs, floats, local cwd scopes and view changes do NOT
-suppress restoration. Launch intent/session membership is rechecked immediately
-before the one deferred attempt. Typed input observed by vim.on_key() from setup
-to that attempt cancels it; programmatic buffer/window changes and non-typed
-feedkeys do not. This uses Neovim's typed-input provenance, not changedticks or
-hardware identity: nvim_input() and feedkeys with the 't' flag also count as typed
-input. Input listeners are removed on cancellation, dispatch, or reconfiguration.
-Managed registrations invalidate older scheduled tokens; public setup() still
-rejects repeated setup. There is no retry or late catch-up.
+Sess rechecks launch intent and session membership before its one deferred
+attempt. Typing between setup and that attempt cancels it. Sess uses the
+input that |vim.on_key()| reports as typed, so |nvim_input()| and |feedkeys()|
+with the 't' flag count too. Programmatic edits and non-typed feedkeys do
+not count. Sess removes the listener when it cancels, runs, or is
+reconfigured. A newer managed registration invalidates older queued work.
+There is no retry or catch-up after late setup.
 
-The restored session owns the visible layout. Displaced startup buffers retain
-live IDs, contents and terminal jobs, but become unlisted and are not implicitly
-owned or saved by the restored sessions. Use :ls! and :buffer N to recover them;
-ordinary buffer pickers may omit unlisted buffers. A snapshot's explicit reference
-to the same file can reuse its live buffer, retaining unsaved contents. Explicitly
-displaying a buffer in a session can make it part of that session's live view.
-The old startup layout is not retained after success or kept as a separate active
-context. Protection covers bufhidden=wipe/delete/unload and disables autowrite
-during transitions, including buffers created in the adapter's callback drain.
-No modified files are written just to restore a session. Missing/unusable history
-leaves startup state untouched; a failed load attempts to restore its pre-transition
-live layout.
-Arbitrary sourced Vimscript or autocmd effects during any transition cannot be
-fully rolled back. This includes deletion, stopped jobs, writes, and callbacks
-that override lifetime protection (for example, resetting bufhidden to wipe
-inside BufLeave). Such callbacks can still destroy buffers or jobs.
-UI2 source-window repair remains internal to the editor adapter, including on
-source failure; no plugin allowlist controls startup eligibility.
+What happens to open buffers ~
 
-Empty-only unmatched creation requires one ordinary window/tab, no local cwd
-scopes, and empty unnamed unmodified normal buffers (extra hidden buffers must
-also be unlisted). Editor-owned UI2 presentation is ignored for this test. This
-stricter creation check never blocks restoration of an existing session.
+Buffers and windows opened by other plugins do not prevent Sess from
+restoring an existing session. That includes unsaved or scratch buffers,
+terminals, splits, tabs, floats, local working directories and view changes.
+The restored layout replaces the startup layout. Buffers left out of it
+keep their contents, IDs and running jobs, but become unlisted. List them
+with :ls! (see |:ls|) and reopen them with :buffer N. Sess does not keep a
+separate startup session or automatically save those buffers. If the restored
+layout refers to the same file, it can reuse the existing buffer with its
+unsaved text. If you display a buffer yourself, it can become part of the
+current session's live view.
 
-The reserved SessNvimInternal augroup is used for sess.nvim's managed
-autocommands. Use a different augroup for user autocommands.
+Creation is stricter: the editor must have one ordinary window and tab, no
+local working directories, and only empty, unnamed, unmodified normal
+buffers. Any additional hidden buffers must be unlisted. Sess ignores
+editor-owned UI2 presentation for this check and handles UI2 source-window
+repair internally, including on source failure. There is no plugin allowlist.
 
-Agent notifications                                      *sess-notifications*
-
-    notifications.enabled enables the monitor. notifications.done controls
-    INFO notices when an agent finishes. notifications.blocked controls WARN
-    notices when an agent needs input. All three default to true.
-    notifications.refresh_interval is a positive integer below 2^53 in
-    milliseconds and defaults to 1000. Messages use vim.notify with the title
-    "sess.nvim".
-
-    The monitor checks detected and registered agents across all active
-    sessions while a Neovim UI is attached. It works with the sidebar closed.
-    The first reliable status for each agent is recorded silently. Each poll
-    groups later transitions into one notice per enabled status and lists the
-    agents and their sessions. Requests for input appear before completions.
-    Screen-derived completions are eligible for a notice until you focus the
-    agent's terminal.
-    Unknown or stale statuses and failed probes leave the last reliable
-    status intact.
-    Transitions between polls can go unreported.
+During a restore, Sess disables autowrite and protects buffers subject to
+'bufhidden' values of wipe, delete or unload, including buffers created while
+queued callbacks run. Missing or unusable history leaves the editor alone.
+If a load fails, Sess tries to put back the original live layout. It cannot
+undo arbitrary effects of sourced Vimscript or autocommands. For example, a
+BufLeave callback that sets 'bufhidden' back to wipe can still destroy a
+buffer. Sess cannot undo writes or bring back a stopped job.
 
 ==============================================================================
-RESUME                                                         *sess-resume*
+Reopening sessions                                             *sess-resume*
 
-Each store has one version-1 data-only resume.json with ordered active_ids and
-an optional current_id belonging to that set. The optional previous_id can
-refer to a saved inactive session. IDs are validated before filesystem
-use; targets are resolved through the catalog. It contains no executable code,
-snapshot paths, or snapshot contents. Missing or intentionally empty history is
-a no-op in all mode. Malformed/incompatible/unsafe history is reported, never
-silently repaired, deleted, or replaced with cwd loading.
+Use smart_auto_load = "all" to reopen the active set from the last successful
+managed exit. Sess writes that set to resume.json even in "current" and
+"none" modes and with auto_save disabled. An instance that never managed a
+session leaves the file alone. If you unload every session, the next managed
+exit records an empty set.
 
-All mode preflights metadata, cwd and snapshot availability/structure. Unusable
-entries are skipped with diagnostics, without creating replacements. Survivors
-load in recorded order except that the recorded current session loads last. If
-it is unavailable (or absent), the first survivor in recorded order loads last
-as the deterministic selection. Active order is preserved separately, including
-partial progress. With no survivors, startup stays untouched.
-All mode restores a usable previous session for |:Sess-last| when it is
-different from the selected session. Older records may lack that selection.
+What loads ~
 
-Restoration uses ordinary lifecycle loads: outgoing saves, before hooks, commit,
-after hooks and User events, under one recursion guard. Each target is revalidated
-at execution. A before-hook, execution, editor-transition, or persistence failure
-stops further restoration and retains earlier commits; ordinary per-transition
-rollback protects reversible editor state. Post-operation hooks and subscribers
-see committed state; their failures are nonfatal diagnostics and do not halt
-restoration. Arbitrary sourced code and callback effects cannot be rolled back.
+Sess checks each saved session's metadata, directory and snapshot before
+loading it. Missing or unusable sessions are skipped with diagnostics. Sess
+does not create replacements. It loads the remaining sessions in saved order,
+except that the recorded current session loads last. If that session is absent
+or unusable, the first usable session loads last instead. This selects the
+current session without changing the saved order of the active set. A usable,
+different previous selection is also restored for |:Sess-last|. Older records
+may not contain it.
 
-On normal exit, an instance that has managed any session publishes its whole
-active set and selection, even in none/current modes or with autosave disabled.
-A never-managed instance leaves history untouched. Intentionally unloading all
-sessions publishes an empty set. No inactive snapshots are forcibly saved.
-Required current-session autosave must succeed before publication; excluded
-filetypes and auto_save=false skip that save, but still publish membership.
-Write/save failures are reported and preserve the previous resume document;
-metadata warnings can accompany a successful save/publication. Exit diagnostics
-are emitted synchronously so they are not lost when the process terminates.
-Hooks and User events are suppressed during actual exit saves.
+If no session can be loaded, the startup layout stays put. A missing or
+intentionally empty record is a successful no-op. Sess reports malformed,
+incompatible or unsafe records without repairing or deleting them, and does
+not fall back to loading a session for the startup directory.
 
-The last successful managed normal exit atomically replaces the whole record;
-instances neither merge memberships nor read/modify/write a shared active set.
-There is no transaction across snapshots and the resume document. Retaining an
-old document does not revert snapshots already saved by this or another editor.
-Resume refers to ordinary mutable snapshots, not immutable historical versions,
-and does not resurrect live processes, runtime agents, or jobs. Fidelity remains
-limited by Neovim's session capabilities/options. Keep the store private: resume
-data cannot choose arbitrary snapshot paths, but normal Vim session snapshots
-execute code under the existing trusted-store model, not a sandbox.
+Each load follows the ordinary lifecycle, including before hooks, outgoing
+saves, commit, after hooks and User events. Sess holds one mutation guard for
+the whole restore and revalidates each target at execution. If a before hook,
+load, editor transition or required write fails, Sess stops there. Earlier
+loads stay committed, in saved order, and the failed transition attempts to
+restore reversible editor state. After hooks and event subscribers see the
+committed state. Their errors are diagnostics and do not stop the restore.
+See |sess-hooks| and |sess-persistence|.
 
-Automation API (used by managed startup/exit adapters): >
+What an exit saves ~
+
+When required, the current-session snapshot must save successfully before
+Sess publishes the active set. Excluded filetypes and auto_save = false skip
+the snapshot save, not publication. Sess does not force saves of inactive
+snapshots. Exit saves do not run hooks or User events. Sess reports errors
+and diagnostics synchronously before Neovim exits. Metadata warnings can
+accompany a successful save, but a failed required save or failed write of
+the record leaves the previous resume.json in place.
+
+Each store has one version-1 resume.json. It contains ordered active_ids,
+an optional current_id from that set, and an optional previous_id that can
+refer to an inactive saved session. Sess validates the IDs and resolves them
+through the catalog. The record contains no executable code, snapshot paths
+or snapshot contents. The last successful managed exit atomically replaces
+it; instances do not merge membership. Snapshot writes are a separate step.
+Keeping the old record does not roll back snapshots that were already saved
+by this or another instance.
+
+Resume uses the latest ordinary snapshots, not historical versions. It does
+not bring back live processes, runtime agents or ordinary Neovim jobs. The
+editor layout is limited by Neovim's session support and 'sessionoptions'.
+The data-only resume record does not make the sourced snapshots safe to load
+from an untrusted store.
+
+Resume API ~
+
+Automation API used by the startup and exit adapters: >
     local api = require("sess.api")
     local ok, err, result, diagnostics = api.resume.startup(mode)
     local ok, err, record, diagnostics = api.resume.exit()
 <
-Both require setup() and hold one lifecycle operation scope through observers;
-recursive mutations fail. startup(mode) defaults to configured smart_auto_load.
-The editor/event adapter owns eligibility checks; calling startup() directly is
-not a substitute for launch-intent/input checks. The lifecycle preserves displaced
-unmanaged buffers and applies empty-only unmatched creation even for direct calls.
-result contains restored_ids in recorded order, current_id, and
-failed_id on an execution-time failure. Errors may return partial committed
-results and diagnostics; missing/empty history succeeds with no restored IDs.
-exit() uses configured autosave/filetype policy and returns the attempted record,
-or nil when never managed or when a required save fails. The managed adapter may
-pass its captured setup options to exit(options). Neither call logs directly;
-managed adapters report errors separately from diagnostics. Boundary/setup or
-unexpected exception failures may return only (false, err).
+Both calls require setup() and hold the lifecycle guard through observers.
+Neither logs on its own. Boundary or setup errors and unexpected exceptions
+may return only (false, err).
+
+startup(mode) defaults to smart_auto_load. The direct call does not check
+launch intent or typed input; the managed startup adapter does that. It
+still protects displaced buffers and creates on an unmatched "current"
+lookup only in an empty editor. The result contains restored_ids in recorded
+order, current_id, and failed_id on an execution-time failure. A failure can
+return partial committed results and diagnostics. Missing or empty history
+succeeds with no restored IDs.
+
+exit() follows the autosave and filetype settings. It returns the attempted
+record, or nil if no session was ever managed or a required save failed.
+The managed adapter can pass its captured settings as exit(options).
 
 ==============================================================================
-COMMANDS                                                     *sess-commands*
+Commands                                                     *sess-commands*
 
 :Sess create [path]                                          *:Sess-create*
-    Create and enter a session for an existing directory. If one exists for
-    the path, load it instead. With no path, use the current directory.
+    Enter a session for an existing directory. If the directory already has
+    a session, load it. Without a path, use the working directory.
 
 :Sess load [target]                                          *:Sess-load*
-    Load by id/name/path/@mark. With no target, use the current working
-    directory. Path targets load an existing session or create one if no
-    session matches. Invalid or missing directories are rejected; a failed
-    lookup does not create a replacement session.
+    Load a session by ID, name, directory or @mark. With no target, use the
+    working directory. For an existing directory, create a session if a
+    successful lookup finds no match. A failed lookup or invalid directory
+    never creates a replacement.
 
-    Paths must begin with ./, ../, ~/, or /. For example, :Sess load ./project
-    uses a directory, while :Sess load project looks up a saved session.
-    Mark targets are resolved through the normal load lifecycle.
+    Start a path argument with ./, ../, ~/ or /. For example, :Sess load
+    ./project uses the directory; :Sess load project looks up a saved
+    session. A mark goes through the same load lifecycle as any other target.
 
-    Switching keeps the outgoing session active, with modified buffers and
-    running jobs alive. Returning to an active session restores its live view
-    without reloading its snapshot. To close its exclusive resources instead,
-    use |:Sess-unload|.
-
-:Sess mark @mark [target]                                     *:Sess-mark*
-    Assign a persistent one-character lowercase ASCII letter or digit mark.
-    The default target is the current session. Replacing an existing mark
-    requires confirmation in the command or picker UI; the API is prompt-free.
-
-:Sess unmark @mark                                           *:Sess-unmark*
-    Remove a mark. Stale marks remain until explicitly unmarked or replaced.
-    Restoring a deleted session makes its marks usable again.
+    Switching leaves the outgoing session active, including unsaved edits
+    and running jobs. Returning to it restores its live view. To close
+    resources owned only by that session, use |:Sess-unload| instead.
 
 :Sess save                                                   *:Sess-save*
-    Save a snapshot of only the current session. This does not write modified
-    files to disk. No arguments; no implicit session creation.
-
-:Sess term [command]                                         *:Sess-term*
-    Create a persistent terminal for the current session and open its view.
-    The view opens in a new tab by default.
-    Use :vert Sess term for a vertical split, :hor Sess term for a horizontal
-    split, or :tab Sess term for a new tab. Split placement modifiers such as
-    :aboveleft and numbered :tab positions such as :0tab are supported.
-    Use the originating window's effective cwd. Without command, open 'shell'.
-    With command, run the text using 'shell' and 'shellcmdflag'. Shell quoting,
-    expansion, pipelines, and redirection are available. See |sess-terminals|.
-
-:Sess terms [all]                                            *:Sess-terms*
-    List running terminals, grouped as Persistent (tmux) and Built-in
-    (Neovim jobs). Uses Telescope when installed and |vim.ui.select()| otherwise.
-    In the current session, select a built-in terminal to open it or a
-    persistent terminal to choose Open, Open history, Stop, or Remove.
-    With all, include running persistent terminals from other saved sessions
-    and built-in terminals from this Neovim instance's session views. Each row
-    names its session. Selecting it loads that session if needed and opens the
-    terminal. The picker refreshes each time it opens, so exited jobs and
-    killed panes no longer appear.
-
-:Sess terms recover                                  *:Sess-terms-recover*
-    Inspect agent recovery records for the current session and explicitly
-    resume an eligible lost conversation. See |sess-agent-resume|.
+    Save only the current session's snapshot. Takes no arguments, never
+    creates a session, and does not write modified files to disk.
 
 :Sess last                                                   *:Sess-last*
-    Load the previous session, including the previous selection remembered
-    on a managed exit and restored by smart_auto_load = "all". When there is
-    no previous selection, load the most recently used session other than
-    the current session. After unloading or deleting the current session,
-    report "no previous session" until a switch establishes a previous
-    selection or Neovim restarts.
+    Go back to the previous session. In "all" mode this can be the selection
+    remembered on exit. If there is no previous selection, use the most
+    recently used saved session other than the current one. After unloading
+    or deleting the current session, Sess reports "no previous session"
+    until you switch again or restart Neovim.
 
 :Sess next                                                   *:Sess-next*
 :Sess prev                                                   *:Sess-prev*
-    Move to the next or previous session header when the sidebar has focus.
+    With the sidebar focused, move to the next or previous session header.
     From an editing window, switch to the next or previous active session in
-    sidebar order. Navigation wraps and works with the sidebar closed.
+    sidebar order. Both wrap. The sidebar does not need to be open.
 
 :Sess move {up|down}                                         *:Sess-move*
-    Move a session one position. In the focused sidebar, move the selected
-    session or the parent of the selected tab or agent row. From an editing
-    window, move the current session, even with the sidebar closed. Moving
-    past either end is a no-op. A clean exit saves the order in resume.json for
-    smart_auto_load = "all".
+    Move a session one place in the active order. In the sidebar, move the
+    selected session or the parent of the selected tab or agent. Elsewhere,
+    move the current session. Moving past either end does nothing. A clean
+    exit remembers the order for smart_auto_load = "all".
 
 :Sess unload [target]                                        *:Sess-unload*
-    Unload by id/name/path; default current. Close exclusive buffers and their
-    terminal jobs, forget the live view, and remove from active sessions.
-    Ask Save/Discard/Cancel for unsaved buffers, then Stop/Cancel for live jobs.
-    Also ask Stop/Cancel for running persistent workloads. Cancel any prompt
-    to abort before writes or teardown. Shared buffers and
-    unrelated jobs stay alive. Retain the snapshot. Inactive targets are a no-op.
-    Unloading the current session loads the previous session if available and
-    clears |:Sess-last|.
+    Close buffers and jobs owned only by the target, forget its live view,
+    and take it out of the active set. Use an ID, name or path; the default
+    is the current session. An inactive target needs no work. The snapshot
+    remains on disk. Unloading the current session returns to the previous
+    one if available and clears |:Sess-last|.
+
+    Sess asks what to do with unsaved buffers and whether to stop live jobs
+    and persistent workloads. Cancel any prompt to stop before writes or
+    teardown. Shared buffers and unrelated jobs stay open. See |sess-buffers|
+    for the full confirmation and save rules.
 
 :Sess pin [target]                                           *:Sess-pin*
-    Toggle pin. Default target is current.
+    Toggle the target's pin. The default is the current session.
 
-:Sess rename [target] [name]                                 *:Sess-rename*
-    Rename the target (default current); prompt for a missing name.
+:Sess rename [target] [name]                                  *:Sess-rename*
+    Rename the target, or the current session by default. Sess prompts if
+    you omit the name.
 
 :Sess delete [target]                                        *:Sess-delete*
-    Move the target (default current) to private trash. If it owns persistent
-    terminals, confirm before stopping and removing them and their history.
-    Ordinary buffers and jobs remain alive.
-    Deleting the current session loads the previous session if available and
-    clears |:Sess-last|.
+    Move the target's saved session to private trash. The default is the
+    current session. If the session owns persistent terminals, confirm before
+    Sess stops or removes them and their history. Ordinary buffers and jobs
+    stay alive. Deleting the current session returns to the previous one if
+    available and clears |:Sess-last|.
 
 :Sess restore [target]                                       *:Sess-restore*
-    Restore a deleted session by name, id, or trash key. Without a target,
-    open the deleted-session Telescope picker. Restore never loads or changes
-    editor state. Completion offers names, ids and keys.
+    Restore a deleted session by name, ID or trash key. With no target,
+    open the deleted-session Telescope picker. Restoring puts the snapshot
+    back in the catalog without loading it or changing the editor.
+
+:Sess mark @mark [target]                                     *:Sess-mark*
+    Assign a lowercase ASCII letter or digit to the target, or the current
+    session by default. Commands and pickers ask before replacing an
+    existing assignment. The Lua API does not prompt.
+
+:Sess unmark @mark                                           *:Sess-unmark*
+    Remove an assignment. A mark for a deleted session stays assigned until
+    you remove or replace it. Restore the session to use the mark again.
 
 :Sess list                                                   *:Sess-list*
-    Open the Telescope session picker. Rows use ● for the current session,
-    ○ for active sessions, · for inactive sessions, and + for new directories.
-    ◆ marks the previous session and ★ marks pinned sessions. The picker omits
-    the current session and aligns marks, names, and paths.
+    Open the Telescope session picker. Rows align marks, names and paths.
+    The state symbols are ● current, ○ active, · inactive and + new directory.
+    ◆ means previous and ★ means pinned. The regular picker omits the
+    current session. See |sess-telescope| for search and mappings.
 
-:Sess sidebar                                               *:Sess-sidebar*
-    Toggle the optional native active-session sidebar. It polls only while
-    open. The attached session uses ● and the previous session uses ◆. Refresh
-    preserves manual expansion and cursor position, including on the title
-    and separators.
-    The sidebar picks up agents that start or stop inside an open shell or
-    tmux pane, including status changes reported through the pane title.
-    Managed terminal views also trigger a refresh when they open or when their
-    watcher observes a change to the terminal output, pane title, or workload.
-    When a terminal job exits or its buffer unloads, the sidebar
-    refreshes and removes the detected agent when its target is gone.
-    An undetermined agent status is displayed as unknown. A diagnostic from a
-    completed refresh is reported once while it persists in the open sidebar.
-    Each session shows its name and indicators above its working directory.
-    With RGB colors enabled, both lines of every session header use the same
-    tint. Sess uses the Normal background when available and falls back to
-    black or white according to 'background'. Override SessSidebarStripe to
-    customize the tint.
-    SessSidebarCursorLine controls the cursor highlight, which
-    uses an underline by default so it stays visible on shaded rows.
-    When a Git summary is available, the directory appears beside the name.
-    The second line shows the branch and color-coded counts (main ↑2 +1 ~3 ?4).
-    ↑ counts commits ahead of the configured upstream, when available.
-    + counts staged files, ~ counts unstaged files, and ? counts untracked
-    files. A file with both staged and unstaged changes contributes to both
-    counts. Unmerged files count as unstaged. Changes inside submodule
-    worktrees are excluded. Only nonzero file counts appear.
-    Git summaries are enabled by default. Sess checks Git asynchronously from
-    the session's working directory after creating or switching to a session.
-    Opening the sidebar refreshes the current session. While the sidebar is
-    open, saving a file in the current session's Git worktree, regaining focus,
-    or leaving Terminal mode also requests a debounced refresh of that session.
-    The last saved summary remains visible after switching away and after a
-    failed check. Git status can run repository-configured filters. Set
-    integrations.git.enabled = false to disable these checks and summaries.
-    Session actions work from either line of a session, or from a tab or agent row.
-    Child rows target their parent for session operations. Confirmations identify
-    the target. View-wide actions work anywhere.
+:Sess term [command]                                         *:Sess-term*
+    Start a persistent terminal from the originating window's working
+    directory. With no command, start 'shell'. To run a command, Sess passes
+    the text to 'shell' with 'shellcmdflag', so shell quoting, expansion,
+    pipes and redirection work.
 
-    sidebar.enabled enables the command and visibility restore. With
-    sidebar.start_open = false (default), startup restores saved visibility
-    and starts closed when there is no saved setting. Set it to true to open
-    at startup. Both modes skip automatic opening when the current buffer's
-    filetype is in exclude_filetypes (gitcommit by default). Skipping preserves
-    the saved preference. Use :Sess sidebar to open it manually.
-    On clean exit, changes to visibility and width are recorded
-    in sidebar.json under store_path, independently of auto_save and
-    smart_auto_load. Invalid records are reported and skipped. A disabled
-    sidebar leaves the record intact.
-    position is left or right. width is the initial width in columns and is
-    subject to Neovim's layout constraints. Drag the split separator or run
-    :vertical resize <columns> from the sidebar to resize it. Legacy min_width
-    and max_width are ignored. active_expand is all (default), current, or
-    none. In current mode, default expansion follows the attached session.
-    Refresh preserves manual expansion choices.
-    cursor_follow defaults to "tab" when omitted or set to nil. With "tab",
-    it selects the current tab on first open and on tab or session switches,
-    using the session header when the tab row is hidden.
-    With "session", it selects the attached session header on first open and
-    on session switches. With "none", it keeps the sidebar selection when
-    possible. Automatic selection stays within the visible lines.
-    show_all_tabs (default true) lists tabs in order under each expanded
-    session. The current tab is highlighted. Other active sessions show the
-    layout captured when you switched away. Tab labels use a custom name or
-    the editing window's buffer label (see |sess-tabline|). A tab displaying an
-    agent includes its status and uses the agent's name as its default label. Set
-    show_all_tabs to false to list only agents under expanded sessions.
-    Use rr on a tab in the current session to set its name. Custom names
-    follow the layout on session switches and are saved for tabs included in
-    the editor snapshot. Tabs containing only Sess-managed terminal or history
-    views keep their names during in-process session switches. Sess's built-in
-    native tabline also uses custom names.
-    toggle_key is false or an unclaimed normal-mode key, and refresh_interval
-    is a positive integer in milliseconds.
+    The view opens in a new tab by default. Use :vert Sess term for a
+    vertical split, :hor Sess term for a horizontal split, or :tab Sess term
+    for a tab. Placement modifiers such as :aboveleft and numbered positions
+    such as :0tab work too. See |sess-terminals|.
 
-    You can switch sessions while the sidebar refreshes in the background.
+:Sess terms [all]                                            *:Sess-terms*
+    List running terminals, grouped as Persistent (tmux) and Built-in
+    (Neovim jobs). Sess uses Telescope when available and |vim.ui.select()|
+    otherwise. Select a built-in terminal to open it. For a persistent
+    terminal in the current session, choose Open, Open history, Stop or
+    Remove.
 
-    Set sidebar.keymaps to override buffer-local normal-mode shortcuts.
-    Set an entry to false to disable that shortcut. Omitted entries keep
-    their defaults. Each enabled entry takes a distinct Neovim key sequence.
-    For example, restore the previous copy shortcut with >lua
-      sidebar = { keymaps = { copy_path = "<C-y>" } }
-<
-    Default key     sidebar.keymaps entry and action ~
-      <CR>          accept
-                      Open the selected tab, switching sessions if needed.
-                      On a session or agent row, load the session and focus
-                      the selected or remembered agent if present.
-      <Tab>         toggle_expansion
-                      Toggle session expansion from a header or child row.
-      <S-Tab>       toggle_all
-                      Collapse all if any expanded, else expand all.
-      <C-j>/<C-k>   next_session / prev_session
-                      Next/previous session header, wrapping.
-      r / <C-r>     refresh / refresh_alt
-                      Refresh (r waits briefly because it also prefixes rr).
-      rr            rename
-                      Rename selected session or tab in the current session.
-                      Blank input clears a tab name or cancels a session rename.
-      uu            unload
-                      Safely unload selected session/parent using shared
-                      Save/Discard/Cancel and Stop/Cancel confirmations.
-      dd            delete
-                      Confirm deletion of selected session/parent; default No.
-                      Removes stored session, not live buffers/jobs.
-      <C-b>         set_mark
-                      Assign mark (a-z, 0-9); confirm replacing an owner.
-      um            clear_mark
-                      Clear parent's assigned mark; no-op when none.
-      p             toggle_pin
-                      Toggle parent's pin (shown only on sidebar headers).
-      yp            copy_path
-                      Copy full parent cwd to + register; report clipboard errors.
-      <C-o>         focus_agent
-                      Focus the selected agent in the current session. On a
-                      tab row, focus the window in that tab.
-      ?             help
-                      Open scrollable help with the configured shortcuts.
-                      Available actions come first; unavailable actions are
-                      dimmed and grouped under a ▸ heading for each shared
-                      reason, including disabled mouse actions.
-      q / <Esc>     close / close_alt
-                      Close the sidebar.
-      <2-LeftMouse> accept_mouse
-                      Accept the clicked row when sidebar.mouse is true.
-                      Takes a mouse button press such as <LeftMouse>, or false.
+    Without all, a current session is required. With all, include running
+    persistent terminals from other saved sessions and built-in jobs from
+    this Neovim's session views. Each row names its session. Selecting it
+    loads that session if necessary and opens its terminal. Sess refreshes
+    the list on open; exited jobs and killed panes no longer appear. If tmux
+    discovery fails, Sess reports it and still lists available built-in jobs.
 
-    In the help window, q and <Esc> dismiss help and restore focus.
-    When mouse is true, a native click selects a row. The global 'mouse' option
-    is not changed. Pending prompts block conflicting actions
-    and refresh. Late callbacks after close/reopen or a vanished target cannot
-    mutate the old selection. Errors are reported separately from successful
-    diagnostics; cancellation preserves live state and sidebar visibility.
+:Sess terms recover                                   *:Sess-terms-recover*
+    Inspect the current session's recovery records and resume an eligible
+    lost agent conversation. See |sess-agent-resume|.
 
-    See |:Sess-next|, |:Sess-prev| and |:Sess-move| for commands you can bind
-    to your own keys.
+Completion ~
 
-    Expansion and scroll position are remembered when reopening the sidebar.
-    Refreshes and session or tab switches keep the viewport in place as long
-    as those lines still exist. Explicit row navigation can scroll the sidebar.
-    Pins and the previous-session marker use the shared symbols. The sidebar
-    does not require Telescope or provide search/filter, create,
-    restore-deleted or density controls.
-
-    CTRL-W o and CTRL-W CTRL-O close other splits while keeping the sidebar
-    open. From the sidebar, they keep and focus the most recent editing window.
-    A count uses the original window numbers. Selecting the sidebar by number
-    keeps the most recent editing window. Neovim's usual unsaved-file checks
-    apply. Scratch buffers, terminal jobs, and buffers with a destructive
-    'bufhidden' value stay loaded when their splits close.
-
-    Sidebar and help buffers/windows are transient UI. The editor adapter excludes
-    them from captured and persisted session state, layout/current-window
-    restore, and resource cleanup. The logical sidebar follows the current
-    tab without leaving a background-tab window. Closing the last editing window
-    closes a sidebar-only tab, including when display-only floating windows can
-    be hidden with their buffers intact. In the final tab, Sess opens a blank
-    editing window. Session transitions retain the sidebar across committed or
-    rolled-back editor changes; refresh failures do not discard live buffers
-    or jobs.
-
-NATIVE TABLINE                                               *sess-tabline*
-
-    setup() defaults to tabline = { enabled = true, show_agent_status = true }.
-    It decorates an existing custom native tabline, or supplies Sess's clickable
-    tab list when 'tabline' is empty. To disable both the UI and decoration: >lua
-        require("sess").setup({ tabline = { enabled = false } })
-<
-    Set tabline.show_agent_status=false to hide statuses in the built-in tabline
-    while keeping agent names visible there.
-    enabled and show_agent_status must be booleans. Unknown nested keys
-    (including ui) are rejected before editor options, storage or mappings change.
-    setup() is one-shot.
-    enabled=false leaves both 'tabline' and 'showtabline' untouched.
-    'showtabline' is always preserved:
-        0   Tabline hidden; sidebar keeps its in-buffer heading.
-        1   Tabline visible only with multiple tabs; one tab keeps that heading.
-        2   Tabline always visible.
-    Sess's own UI shows each tab's number and escaped label. Custom tab names
-    take precedence. It refreshes terminal agent names and statuses while
-    visible, including before a session is attached. Checks are spread across
-    terminals, so background labels can take longer to update with many open
-    terminals. When the sidebar shows an agent for a tab, the tabline uses the
-    same name and status, including for a tab browsing live terminal scrollback.
-    Custom tab names retain the agent status. The label() helper returns only
-    the escaped name.
-    File buffers use the basename. A regular terminal uses a descriptive title
-    from its shell or program when available. The sidebar and built-in tabline
-    use Nerd Fonts icons for default terminal labels. Set terminal_icons = false
-    to use these text labels instead:
-        Term · <starting folder>
-        Tmux · <current folder>
-        Hist · <short ID> · <starting folder>
-    terminal_icons is a boolean and defaults to true. Terminal labels show ./
-    when their folder is the session root. Live tmux tabs show subfolders as
-    ./some/path and outside folders as full paths, using ~ for home. If tmux
-    cannot report the current folder, the label keeps the last known folder or
-    falls back to the starting folder and then to the session folder. The history
-    ID matches |:Sess-terms|. Older terminals use the session folder if the
-    starting folder was unavailable.
-    It uses native tab-number click targets and highlights the selected tab.
-    This UI replaces Neovim's internal default, not an existing custom provider.
-    Closing the sidebar leaves the supplied tab list in place.
-
-    An existing nonempty native format or top-level %! expression is wrapped
-    without flattening its output. Original click/callback targets, highlights,
-    groups, alignment and truncation remain native format directives. A %! provider
-    is evaluated once per render in the original current-window context; its
-    FORMAT result is decorated, then Neovim evaluates any %{} items natively.
-    Closing the sidebar returns that format unchanged. A provider installed later
-    owns the option; it is never automatically adopted or rewrapped.
-
-    Executable configuration keeps Neovim's sandbox restrictions. Sandboxed
-    options fall back to their original format; restoration of the original
-    option is deferred outside textlock and emits one warning. A first render
-    delayed until after setup is reconciled at the next SafeState (idle) event.
-    Raw script-local s: or <SID> references in expressions are left untouched
-    with a warning, since their ambient script context cannot be retained reliably.
-    Use explicit <SNR> references instead. Quoted text is not rewritten. A failing
-    provider retains Neovim's native error/reset behavior and restores the sidebar
-    heading; initial rendering failures are also reported as a warning without
-    aborting setup. Sess never evaluates captured executable strings through
-    trusted Lua.
-
-    Replacing 'tabline' suspends heading integration; restoring the installed
-    expression permits it again. Hidden, unsupported or external UI tablines
-    (ext_tabline) keep the in-buffer sidebar heading. No tabline plugin is required.
-    Third-party provider configuration is not changed.
-
-    Low-level helpers in require("sess.ui.tabline") remain available:
-
-    setup(expression_or_false) -> true | false, error
-        Registers the exact non-empty native 'tabline' expression whose renderer
-        calls render(). false disables the offset. Invalid arguments return
-        false and an error without changing the registration. Does NOT change
-        'tabline', 'showtabline', or any provider. Replacing 'tabline'
-        suspends the offset; restoring the registered expression allows it
-        again. External UI tablines (ext_tabline) are not integrated.
-
-    label(tabpage?) -> string
-        Accepts a Neovim tabpage handle, NOT a tab number; defaults to current.
-        Returns its custom name, agent name when available, or the buffer label
-        from its focused non-floating, non-transient editing window. While
-        transient UI is focused, uses the last-focused editing window/buffer pair if still valid
-        in that tab; otherwise another valid editing window, then [No Name].
-        Invalid tab handles and unnamed non-terminal buffers also yield
-        [No Name]. Closed tabs are forgotten. Percent signs are doubled for safe
-        insertion into native tabline format text; control bytes become spaces.
-        Do not escape again.
-
-    render(content) -> string
-        content is trusted native tabline format text (not a label), including
-        your own click targets and highlights. Returns it unchanged when
-        disabled, hidden, replaced, externally drawn, or without an attached
-        edge sidebar in the current tab. Otherwise reserves the sidebar's
-        actual displayed left/right width and position for ACTIVE SESSIONS.
-        The heading is truncated or padded to its display-cell width. A bounded
-        native format group clips overflowing labels while preserving tab click
-        and highlight directives. The heading has no tab click target.
-        Content should describe tabs, not contain a second tabline expression.
-
-    After render() first supplies the integrated heading for a registration,
-    heading ownership remains with the visible integrated tabline across tab
-    switches and resizing, without briefly restoring the in-buffer title.
-    Buffer changes are deferred out of tabline evaluation; row selection,
-    cursor mapping, and highlights follow the shifted rows.
-    Hiding/disabling/replacing the tabline restores the in-buffer heading.
-    With 'showtabline'=1 a single tab retains that heading; multiple tabs permit
-    the offset. Closing/reopening, tab changes and resizing recompute geometry.
-    Session capture and lifecycle behavior are unchanged. These helpers do not
-    configure third-party tabline plugins.
-
-Tab completion supports subcommands, marks, session names, deleted-session names/ids/keys,
-create paths, and load directory paths. `load` accepts existing `@mark` targets;
-`mark` completes valid marks and session targets independently. For load, path arguments beginning with
-`~/`, `/`, `./`, or `../` complete immediate child directories; later arguments
-are not completed. Command-line escaping is preserved. Corrupt trash records
-are reported and skipped.
-
-Agents are detected from live terminal jobs or registered through api.agent and
-belong to active sessions only. Discovery looks at the terminal job command and
-process tree where available. A verified foreground agent takes precedence over
-other agents in the tree. For persistent terminal views discovery uses the verified
-live tmux pane. For a manually attached tmux client it uses the
-active pane when the client can be matched on its server. The server comes from
-the client's explicit -L or -S argument when available, the inherited socket,
-or the default server. Relative -S sockets can be resolved on Linux using the
-client's working directory. Completed terminal history is excluded. Discovery
-is best-effort and never starts or stops terminal workloads.
-Known terminal agents report idle, working, blocked, done, or unknown.
-Discovery reads recent output from the local terminal buffer or captures the
-verified live tmux pane, including its alternate screen.
-The terminal probe skips trailing blank lines and looks for the current
-prompt in the preceding 25 lines. It trims retained scrollback to leave room
-for current status evidence in long transcripts.
-Idle detection recognizes prompt
-markers on the final non-empty line, including prompts with suggestions or
-drafts, and common prompt layouts for Codex, Claude, OpenCode, and Gemini CLI.
-The Codex startup prompt can include a shortcuts or Plan Mode footer. When a
-new screen shows a recognized input prompt after observed work, discovery reports
-done if its terminal is in the background or Neovim lacks focus. Further
-recognized prompt updates preserve done until you focus the live terminal in
-Neovim or successfully call `api.agent.focus()`. The status then becomes idle
-even if the terminal output has not changed. Completions in the focused
-terminal show as idle. This screen-derived behavior depends on observing the
-working state during the same agent run. Explicit registered statuses and
-lifecycle reports retain their reported values, subject to source arbitration.
-Matched approval and working signals take precedence over idle matches.
-Codex detection uses title spinners and approval titles as display hints
-when the screen is inconclusive. These hints do not drive completion or
-notification transitions. Screen detection recognizes elapsed timers with
-activity details, composer warnings, or a hidden interrupt shortcut. Approval
-footers with custom shortcut labels and the open-thread hint still show as
-blocked. Screen detection ignores activity superseded by newer output and
-keeps the last observed status while the transcript viewer is open. The
-sidebar polls for status changes while it is open.
-On Linux, verified foreground runs of Codex, Claude Code, and Pi can supply
-OSC 7501 status in a direct terminal ("terminal-osc"). A capable tmux server
-can also provide it ("tmux-program-status"). Tmux reports become authoritative
-after a change is observed within the verified process run. A Codex startup
-dialog can override its direct terminal's root report until the dialog clears.
-Native idle is literal, including after cancellation. Native error is exposed
-as unknown with a diagnostic. Report text and raw payloads are discarded.
-When native status is unavailable, discovery uses screen detection. Manual
-statuses and fresh lifecycle integration reports take precedence. A current
-high-confidence visible blocker can override a non-blocking native or
-lifecycle integration report.
-The API returns (ok, err, result, diagnostics); list is sorted by agent id and all
-results are defensive copies. register, update, unregister, list, focus, and
-focused do not write storage. `api.agent.explain(target, agent_id)` is a
-read-only query returning (ok, err, explanation, diagnostics). The explanation
-identifies the effective status source, bounded sanitized evidence, identity,
-manifest and matched rule, screen summary, cache state, and diagnostics. The
-identity source is "tmux-pane-process-tree" for ordinary tmux detection, or
-"tmux-pane-foreground" when foreground verification supplies the agent identity.
-A direct terminal can likewise report "job-foreground". A tmux agent's identity
-PID is the pane leader, and its target is the local terminal buffer.
-The error return is reserved for target/agent operation errors; probe and observation
-failures remain non-fatal diagnostics in the fourth return value and in
-explanation.diagnostics. Explanation results are defensive copies and do not
-expose raw terminal output. `api.agent.report(target, agent_id, report)` and
-`api.agent.release(target, agent_id, release)` are runtime-only integration APIs.
-Reports require a bounded non-empty source, a non-negative integer sequence, and
-idle/working/blocked/done/unknown status; optional info is bounded and ttl must be
-positive and less than 24 hours (default 30 seconds). Reports apply only to live
-targets and sequence ordering is independent per source. The most recently accepted
-fresh source wins, with source name breaking an acceptance-time tie. Duplicate or
-older reports/releases return an error without mutation. A fresh sequenced lifecycle
-report is authoritative except that a high-confidence live screen blocker may
-override a non-blocking (`idle`, `working`, or `done`) report. Failed, stale,
-or skipped screen observations leave the integration report in effect.
-A release marks that source released,
-lets terminal detection resume, and retains its record for diagnostics and sequence
-ordering. `explanation.integration` identifies the selected fresh record, or the
-newest stale record when none is selected; it includes source, sequence,
-acceptance/expiry, freshness, and release state. Expired or released reports are
-diagnostic only. Reports never enter session snapshots or storage. Changing an
-agent's buffer target clears its runtime reports and sequence state; other updates
-preserve them. `unregister()` removes the agent and its runtime reports immediately.
-`focus` operates only on the current session; a missing or hidden target is a
-successful operation with an unavailable-target diagnostic. Agents are never restored
-from disk.
-
-The session Telescope picker normally shows available sessions. Search covers
-names, working directories, marks, pinned/last labels, current/active state,
-and agent name, status, and info. Each entry keeps the complete searchable
-record in its ordinal for custom sorters. Name matches rank above path-only
-matches; exact name and mark matches rank highest. Optional prefixes are `@a`,
-`path:frontend`, `status:working`, and `agent:pi`; prefixes preserve spaces and
-shell-like characters, and invalid syntax is treated as ordinary text. Configure
-`search.fields`, `search.filters`, and `search.sort` (`default`, `recent`,
-`pinned`, `activity`, or `name`) in the Telescope extension. The default order
-is unchanged. A custom `sorter` receives the enriched ordinal. Set
-`cycle_sort` to `true` (using `<C-s>`),
-a key string, or `{ i = "<key>", n = "<key>" }` to add an opt-in mapping in
-insert and normal mode for the session picker. Existing mappings in the
-relevant mapping table take precedence and `false` disables a mode. Cycling
-follows `default`, `recent`, `pinned`, `activity`, `name` and restores the
-selected session or directory by stable identity.
-
-<C-b> prompts
-for and assigns a mark to the selected session. A prompt
-beginning with `~/`, `/`, `./`, or `../` switches to immediate directory
-completion and includes a `./` entry for the typed directory. Telescope path
-mode also accepts fuzzy child-directory matches; command-line completion remains
-prefix-based. In path mode, <Tab> inserts the selected directory with a trailing
-slash and keeps the picker open. <Enter> loads or creates its session. Creating a session opens the default file
-explorer in the project root. Returning to a non-path prompt restores the
-normal picker.
+Tab completes subcommands, marks, session names, create paths, and deleted
+session names, IDs and trash keys. load completes existing @mark targets.
+mark completes valid mark keys and session targets separately. For load,
+a path starting with ~/, /, ./ or ../ completes immediate child directories,
+not later arguments. Sess preserves command-line escaping and reports and
+skips corrupt trash records.
 
 ==============================================================================
-BUFFER AND CWD POLICY                                         *sess-buffers*
+Buffers, windows and working directories                      *sess-buffers*
 
-Switching saves the outgoing session, then hides its buffers. Named, unnamed,
-modified, hidden and non-file buffers remain loaded. Terminal jobs keep running.
-Switching never writes buffer contents, discards edits or deletes buffers.
-This includes buffers with bufhidden=wipe/delete/unload: those options are
-protected during transitions, then restored.
+Switching sessions ~
 
-Returning to a still-active session restores its live buffer IDs,
-layout, cursor positions, listing and cwd scopes rather than sourcing Vimscript
-and restarting its terminals. Clean unnamed transition buffers are reused
-rather than accumulated. This is not full workspace isolation: buffers are
-shared; the same file in two sessions generally uses the same buffer. Window
-IDs may change; not all window-local/plugin settings can be reconstructed.
-User autocommands or trusted sourced code can still explicitly destroy state.
+Sess saves the outgoing layout and hides its buffers. Named and unnamed
+buffers, unsaved text, non-file buffers and running jobs stay loaded. Sess
+neither writes nor discards their text. It temporarily protects buffers with
+'bufhidden' set to wipe, delete or unload, then restores the option.
 
-Live views, unsaved text, and ordinary Neovim jobs are process-local. After
-restarting Neovim, Sess uses the saved Vimscript and discovers persistent
-terminals in tmux. Buffers displaced by startup restoration are
-hidden/unlisted but remain manually accessible with :ls! and :buffer N; they
-are not persisted in a separate startup session.
+When you return to an active session, Sess reuses its live buffers and
+restores its layout, cursors, buffer listing and working directories. It
+does not source the snapshot or restart those terminal jobs. Sess reuses
+clean, unnamed buffers from transitions instead of accumulating them.
+Sessions can share a buffer for the same file. Window IDs can change, and
+Sess cannot restore every window-local or plugin setting. Autocommands and
+trusted sourced code can still explicitly destroy state.
 
-Active records track visited sessions except those explicitly unloaded/deleted.
-Unloading wipes buffers owned only by the target session, stops their terminal
-jobs and forgets the live view. Buffers shared with another session (or the
-current editor) are retained. Ownership follows live views, not file paths.
-Reloading an unloaded session sources its snapshot; terminal commands may start
-again according to 'sessionoptions'. Deleting forgets the live view and retains
-ordinary buffers and jobs. Its SessUnloaded event reports editor detachment.
+Live views, unsaved text and ordinary Neovim jobs belong to this process.
+After a restart, Sess loads saved Vimscript and reconnects to persistent
+terminals in tmux. Buffers displaced by startup restoration are still
+available through :ls! and :buffer N while that process lives. They are
+not saved as a separate session. See |sess-startup|.
 
-Commands and Telescope offer Save/Discard/Cancel for modified exclusive buffers,
-then Stop/Cancel for running terminal jobs, including idle shells. Cancel is the
-default. Save asks for filenames for unnamed buffers; non-writable/plugin buffers
-may refuse writes, aborting unload. Every required confirmation precedes writes
-and teardown. Unrelated background/plugin jobs are not tracked or
-stopped: their session ownership cannot be reliably inferred.
+Saving and unloading ~
 
-Current unload snapshots the layout before closing it. Hidden-session unload
-keeps the last snapshot without switching the current editor. Saving a newly
-named hidden buffer writes its file, but does not add it to that old snapshot.
+A session stays active after you visit it until you unload or delete it.
+Unloading wipes buffers owned only by that session, stops their jobs and
+forgets its live view. Sess keeps buffers shared with another live session
+or the current editor. Ownership comes from those live views, not file paths.
+Loading an unloaded session sources its snapshot; Neovim may run terminal
+commands in it again, depending on 'sessionoptions'. Deleting a session
+forgets the live view but keeps ordinary buffers and jobs. If it was current,
+SessUnloaded reports the editor detachment.
 
-Saves use actual editor cwd scopes. Project lookup resolves existing directories
-with fs_realpath, so symlinks share one identity. Live views preserve global,
-tab-local and window-local cwd.
-Disk snapshots follow Neovim's 'sessionoptions'.
+Commands and Telescope first offer Save/Discard/Cancel for modified
+exclusive buffers. Next they ask Stop/Cancel for running jobs, including
+idle shells, then for any persistent workload that needs to stop. Cancel
+is the default. Sess gets all required consent before writing files or
+closing resources. Save asks for a filename for unnamed buffers. If a
+non-writable or plugin buffer refuses the write, unload stops. Sess does
+not track or stop unrelated background jobs; it cannot reliably assign
+them to a session.
 
-==============================================================================
-PERSISTENT TERMINALS                                            *sess-terminals*
+Sess saves the current layout before unloading it. Unloading a hidden
+session keeps its last snapshot and does not switch the editor. If you save
+a newly named buffer while unloading a hidden session, the file is written
+but the old snapshot does not gain a reference to it.
 
-A current Sess session and tmux are required for |:Sess-term| and |:Sess-terms|.
-The integrations.tmux.server option selects a socket name as in `tmux -L name`.
-It accepts letters, digits, dots, underscores, and hyphens. The names "." and
-".." are invalid. Omitted or nil selects tmux's main server ("default"), even
-when Neovim runs inside a different tmux server. Editors must use the same
-server and store to share terminals. Terminals created on the store's earlier
-private server remain available there until removed. Sess sets options on its
-own tmux sessions and windows. It starts the selected server on terminal
-creation if needed. Keep tmux's global exit-unattached option off so workloads
-survive the last client detaching. The smallest live view determines the
-shared workload's terminal size.
-
-The integrations.tmux.history_limit option accepts an integer from 0 to
-100,000 and defaults to 2,000. It sets retention for new managed panes and
-caps the retained rows included in Sess history captures. Existing panes
-keep their original tmux retention. Zero captures only the visible pane and
-disables history retention in new panes.
-
-The integrations.tmux.aliases option maps shell identifiers to Bash function
-bodies. It defaults to an empty table. Sess installs the functions after
-~/.bashrc and replaces Bash aliases with the same names. This applies only to
-new interactive |:Sess-term| panes using Bash without extra shell arguments.
-Reattaching does not reinstall functions, and explicit commands are unaffected.
-
-In those Bash shells, `sess_editor` prints the local Neovim socket path for
-the last Sess attachment, or returns nonzero if no socket was recorded.
-It does not check whether that editor is still reachable. The name
-`sess_editor` is reserved. See the README for an example that opens files in
-Neovim from the terminal.
-
-Neovim's local terminal job is a tmux client. Hiding or deleting its buffer,
-switching sessions, closing Neovim, and editor crashes leave the tmux workload
-and its output intact. Loading a session, including startup resume or a load of
-the current session, discovers terminals in tmux by the Sess session ID.
-It opens missing views of running workloads and keeps existing live views.
-When :Sess term starts a shell without a command, the live view closes when
-the shell exits. A command's final output stays visible. Press Enter in
-Terminal mode to close the view, or use CTRL-\ CTRL-N to inspect the output in
-Normal mode. In Neovim's last window, closing the view deletes the terminal
-buffer without closing the editor. In either case, the exit result and
-history remain available in |:Sess-terms|.
-Discovery and attachment failures are diagnostics. Loading continues
-with the available editor state.
-After an attachment error, use |:Sess-terms| to open the running workload or
-view its retained output.
-
-While a workload is running, CTRL-\ CTRL-N or wheel-up in the focused
-terminal window opens retained output in Normal mode in the same window.
-Wheel-up requires 'mouse'. In Terminal mode, it is passed through to tmux
-when the pane is in a full-screen application, reports mouse input, or is in
-copy mode.
-The history supports Normal and Visual mode motions, search, and yank.
-Use i, I, a, A, or |:startinsert| to resume live input. Scrolling to the
-bottom keeps the view in Normal mode. Each visit captures the visible pane
-and up to the configured number of history rows, including output from
-before reconnecting.
-Widening the window reflows the fixed snapshot of wrapped shell output.
-The pager skips |TermOpen| and |TermClose|. If the live client detaches while
-you browse, resuming reconnects to the same running workload. If reconnecting
-fails or the workload has completed, the pager keeps the snapshot visible.
-Use `remap = true` when mapping a custom Terminal-mode shortcut to
-CTRL-\ CTRL-N with |vim.keymap.set()| so the shortcut invokes the buffer-local
-scrollback mapping.
-
-Open history captures the visible pane and up to the configured number of
-history rows. It preserves colors, text attributes, and native search and
-yank.
-It has no input connection to tmux and leaves the shared terminal size alone.
-Open it again to refresh the capture. Tmux retains exit status and history
-until pane removal, but completed terminals are not listed in |:Sess-terms|.
-Sess snapshots omit managed terminal and history views and collapse their
-windows and tabs. Saving preserves ordinary
-window handles and reuses the live terminal windows. Tabs containing only
-managed windows are recreated locally after writing. Live captures used for
-switching and editor rollback keep those buffers. Tmux alone owns terminal
-identity, status, and retained output for existing panes. The workload and
-history are lost when its server stops or the machine reboots. Recovering a
-provider conversation is a separate operation. See |sess-agent-resume|.
-
-Stop and Remove ask for confirmation. Stop retains terminal identity, the
-completion result, and history. Removing a running terminal stops its workload
-before removing the pane. Stop relies on Linux pidfds and aborts with an error
-when they are unavailable. It ends the processes in the pane's OS process
-session with SIGKILL. A process that creates a separate OS process session is
-outside this boundary. Stop reports an error if it detects surviving processes
-whose ownership it cannot verify. Disconnection of another editor's client is
-independent of workload consent.
-
-An active session's unload discovers workloads with or without a local client.
-It asks Stop/Cancel for running workloads and keeps their retained output.
-Deletion also discovers inactive sessions' terminals and asks for confirmation
-before removing running or completed terminals and their history. Restoring the
-Sess session later recovers its stored editor snapshot. Server errors during
-destructive discovery abort the operation. Changed targets require new consent.
-Unload saves required files and the current snapshot before stopping workloads.
-Session deletion removes confirmed terminals before moving the session to trash.
-If a later action fails, the error reports successful earlier effects. A retry
-discovers the remaining terminals and requests consent for those affected.
-
-AGENT CONVERSATION RECOVERY                                *sess-agent-resume*
-
-integrations.tmux.agent_resume is a boolean and defaults to false. On Linux,
-enable it to capture agent conversation references in new shells created by
-|:Sess-term| without a command. Install the provider hooks or extension
-explicitly using the README's Recovering an agent conversation instructions.
-Use `codex --no-daemon` so the Codex hook runs under the foreground Codex
-process in this pane. Codex 0.177.1 emits SessionStart at the first turn in a
-conversation. Keep the provider's native controls for switching conversations
-and follow its hook or extension trust prompts.
-
-A headless Neovim helper accepts a reference only from a verified foreground
-provider in the exact managed pane. Capture and process exit observation
-continue with all editors closed. The record is separate from the editor
-snapshot and holds the last reported reference and working directory.
-A switch the provider never reports can leave an older reference eligible.
-Pi supplies its exact session file and ID. A new file may appear only after a
-message, and an ephemeral session clears the earlier candidate.
-
-By default, loading a Sess session only reattaches to running tmux terminals.
-After Sess verifies the loss of both the tmux server and the old workload,
-choose Resume in |:Sess-terms-recover| to reopen an eligible conversation.
-The picker shows the provider, directory, and last reported reference. Sess
-passes literal arguments to the provider's CLI in the saved directory.
-Recovery must run on the same host. For Pi, the session file must be readable
-and its header must match the saved ID.
-
-integrations.tmux.agent_resume_on_reboot is a boolean. It defaults to false
-and requires agent_resume. After a verified reboot on the same host, Sess can
-automatically resume eligible conversations when it successfully loads their
-session, including at Neovim startup. Sess opens the terminal views without
-moving focus out of the editor. Nothing launches at system boot or after a
-same-boot tmux crash. Sess skips conversations claimed by multiple terminals.
-Automatic recovery failures appear in the load diagnostics and do not undo
-the load.
-
-A missing pane on the original server, surviving process, uncertain
-ownership, observed completion, or recorded stop blocks replacement. Sess
-records a reservation before launch. A failed or ambiguous launch stays
-visible and blocks retries. A live replacement pane can be opened while
-waiting for a matching provider report. That report makes the conversation
-eligible for later recovery. To discard a reservation for a missing terminal,
-check for surviving workloads outside tmux, then select Remove for the
-recovery record. Stop, Remove, and session deletion persist intent before
-touching tmux. Recovery errors leave the loaded editor session available.
+Project lookup uses fs_realpath when available, so symlinks to an existing
+directory share an identity. Live views save the actual global, tab-local
+and window-local working directories. Disk snapshots follow 'sessionoptions'.
 
 ==============================================================================
-LUA API                                                          *sess-api*
+Marks                                              *sess-marks* *sess-keymap*
 
-The API is prompt-free and does not notify. UI adapters own prompts/logging. >
-    local api = require("sess.api")
-    local ok, err, item, diagnostics = api.session.load("project")
-<
-Mutation results: (ok, err, session, diagnostics). On success err is nil and
-diagnostics is a list of strings. Restoration, metadata and observer failures are
-diagnostics. A post-operation failure does not undo success.
-Initialization and validation failures return false and an error, not exceptions.
-Targets may be an id, name, path, or a record with id and metadata. Caller
-metadata is never trusted as authoritative; records are reloaded from storage.
+With the default keys, <C-q><C-q>a assigns a to the current session, <C-q>a
+jumps to it, and <C-q><C-e> opens the mark manager. Set marks.enabled to false
+to skip the global mappings. The commands, API, sidebar and picker actions
+still work.
 
-api.session.create(cwd?, opts?)                  *sess-api.session.create*
-    Save outgoing session, hide buffers, enter a fresh session for cwd.
-    opts: { name?, id?, hooks? }. Duplicate paths/names in readable records
-    and occupied IDs fail before editor changes. Commands additionally load
-    an existing session for the same path.
-    Returns the created session and diagnostics; a lock-cleanup warning is
-    reported once without turning an otherwise committed create into failure.
-
-api.session.load(target?, opts?)                *sess-api.session.load*
-    Default: lookup current cwd. opts: { hooks? }. Validate target, run pre-hook,
-    revalidate, save outgoing session, restore destination, publish state.
-    Same-session load succeeds without save/hooks/events; result four is {}.
-
-api.session.last(opts?)                         *sess-api.session.last*
-    Load the in-memory previous session. If none exists, load the most recently
-    used persisted session other than the current session. opts: { hooks? }.
-    When current-session unload or delete has cleared the previous selection,
-    return false, "no previous session" until a switch sets it again.
-    The operation otherwise follows load(), including validation, hooks, saves,
-    events and diagnostics.
-
-api.session.save()                              *sess-api.session.save*
-    Snapshot only the current session. Arguments, including nil, are rejected.
-
-api.session.unload(target?, opts?)               *sess-api.session.unload*
-    Default: current. opts: { hooks?, confirm? }. Close exclusive buffers/jobs
-    and forget the live view. For current, snapshot before teardown, then
-    load the previous session and clear the previous selection. For
-    non-current, keep the last snapshot and leave current/previous/layout/cwd
-    unchanged.
-    Already inactive targets succeed without hooks/events. Missing targets fail;
-    no current session is an error only when target is omitted.
-    The older unload({ hooks = ... }) form still targets current.
-
-    Without confirm, unsaved buffers, live terminal jobs, or running persistent
-    terminals cause an error before teardown. confirm(request) is called inside
-    the mutation guard, with copies:
-      request = { kind = "buffers"|"jobs", session, buffers }
-      buffers contain { buf, name, modified, changedtick, terminal, job? }.
-    For kind="buffers", return "save" or "discard". "save" may return a second
-    value, { [bufnr] = filename }, required for modified unnamed buffers.
-    For kind="jobs", return "stop". Any other result cancels the entire unload.
-    Only exclusive resources needing consent appear in these requests. The
-    buffers request precedes the jobs request, followed by any persistent
-    terminal request. All precede required file writes. See |sess-term-confirm|.
-    Commands and Telescope inject this callback; the core never prompts itself.
-    Cancelling returns false, "unload cancelled". Write failures abort teardown.
-
-api.session.delete(target?, opts?)               *sess-api.session.delete*
-    Default: current. opts: { hooks?, confirm? }. Move persisted files to trash
-    after removing any persistent terminals owned by the session. Current
-    deletion hides ordinary buffers, loads the previous session, and clears
-    the previous selection. Non-current deletion emits delete. Without confirm,
-    deletion of a session with persistent terminals fails before teardown.
-    See |sess-term-confirm|.
-
-    After current-session unload or delete commits, the automatic load uses
-    the same hooks and returns its diagnostics with the removal result.
-    Without a previous session, the editor stays detached. If the previous
-    session fails to load, the editor stays detached and removal succeeds
-    with a diagnostic.
-
-                                                             *sess-term-confirm*
-    For either operation, confirm(request) receives a deep copy of:
-      { kind = "persistent_terminals", operation = "unload"|"delete",
-        session, terminals }
-    Terminal records include id, owner, running, and, for completed workloads,
-    status (exit code) or signal. Their other fields identify the tmux target.
-    Return "stop" to approve the listed work. Any other result cancels the
-    entire operation and returns false, "unload cancelled" or "delete cancelled".
-    Unload asks about running terminals only and retains history. Delete asks
-    about every terminal and removes its history. The caller supplies any UI.
-
-api.session.list_deleted()                       *sess-api.session.list_deleted*
-    Read-only query returning deleted records and diagnostics. Invalid or
-    unsupported trash records are skipped.
-
-api.session.restore(target, opts?)               *sess-api.session.restore*
-    Restore by deleted name, original id, or unique trash key. Refuses
-    ambiguous targets and conflicts with an existing id, name, or project path.
-    The move is prompt-free and does not load the session or alter runtime
-    state. Valid old records remain recoverable. A successful restore returns
-    the restored session and diagnostics for unrelated skipped trash records.
-
-api.session.rename(target?, name)               *sess-api.session.rename*
-    Rename; default target is current. name is required.
-
-api.session.toggle_pin(target?)                 *sess-api.session.toggle_pin*
-    Toggle pin; default target is current.
-
-api.session.get_by_mark(mark)                    *sess-api.session.get_by_mark*
-    Resolve a mark without changing editor state. Returns
-    (ok, err, session, diagnostics). Missing and stale marks fail without
-    deleting the registry entry.
-
-api.session.list_marks()                         *sess-api.session.list_marks*
-    Return (ok, err, entries, diagnostics). Each entry contains mark, id,
-    session, stale, and optional error fields. Stale entries are preserved.
-
-api.session.set_mark(target, mark, opts?)         *sess-api.session.set_mark*
-    Assign a mark to a catalog-resolved session. opts.replace must be true to
-    replace an owner. The operation is atomic, prompt-free, and returns
-    (ok, err, session, diagnostics).
-
-api.session.clear_mark(mark)                     *sess-api.session.clear_mark*
-    Atomically remove a mark and return (ok, err, session, diagnostics).
-
-api.session.move_mark(from, to, opts?)            *sess-api.session.move_mark*
-    Atomically move an assignment between valid mark keys. opts.replace must
-    be true to replace an existing destination; the operation never prompts.
-    A stale owner remains attached to the moved assignment. The operation
-    returns (ok, err, session, diagnostics).
-
-require("sess").set_mark(mark?)                  *sess.set_mark*
-    Assign a mark to the current session. With no argument, read one
-    following key using getcharstr; <Esc>, interrupted input, invalid input,
-    and multi-character input are harmless. Existing marks require
-    confirmation before replacement. setup() installs the configured global
-    mark mappings, but this function remains available for custom mappings.
-<
-
-require("sess").next_session()                    *sess.next_session*
-require("sess").prev_session()                    *sess.prev_session*
-    UI helpers for |:Sess-next| and |:Sess-prev|. Return (ok, err) and
-    report diagnostics from session loads. If there is no other target,
-    return true without changing the current session.
-
-require("sess").move_session(direction)            *sess.move_session*
-    UI helper for |:Sess-move|. Pass "up" or "down". Return (ok, err).
-    Requires a session, tab, or agent row when the sidebar is focused.
-    Outside the sidebar, requires a current session.
-    Moving past the end returns true without changing the order.
-
-require("sess").goto_mark(mark?)                 *sess.goto_mark*
-    With an explicit mark, load it directly. A missing mark is assigned to the
-    current session and reported to the user, preserving the direct-navigation
-    behavior. With no argument, show the popup without changing focus, then
-    read one key: a mark loads directly, marks.keymaps.edit_marks focuses the
-    popup, and <Esc> cancels. The popup is a focusable read-only float.
-    <Up>/<Down> move
-    the selection, <Enter> loads it, and the load_prefix followed by a mark
-    loads that mark directly. The configurable delete, undo, change_mark and
-    rename keys manage assignments and sessions. <Esc> and <C-c> cancel.
-    Stale assignments remain visible but cannot be loaded. Leaving the popup or
-    changing tabs cancels it. Selection closes the popup and restores the
-    originating window before loading through the normal lifecycle. Popup
-    selection errors and diagnostics are logged by this UI function.
-    setup() installs the global mark mappings when marks.enabled is true.
-    The default mappings are <C-q>{mark} to load,
-    <C-q><C-q>{mark} to assign, and <C-q><C-e> to open the mark manager.
-
-Mark configuration                                *sess-marks* *sess-keymap*
-    Set marks.enabled to false to skip installing global mark mappings.
-    Mark commands, the Lua API, and mark actions in the sidebar and pickers
-    remain available.
-
-    marks.keymaps.prefix starts mark navigation. Append marks.keymaps.set_mark
-    to assign a mark or marks.keymaps.edit_marks to open the mark manager.
-    All three values must be non-empty key specifications, and set_mark and
-    edit_marks must be distinct. Defaults: >
+marks.keymaps.prefix starts navigation. Add marks.keymaps.set_mark to assign
+a mark, or marks.keymaps.edit_marks to open the manager. All three are
+non-empty Neovim key specifications. set_mark and edit_marks must differ.
+Defaults: >
         marks = {
             enabled = true,
             keymaps = {
@@ -1118,211 +464,320 @@ Mark configuration                                *sess-marks* *sess-keymap*
             },
         }
 <
-    setup() accepts the legacy top-level keymap table as a fallback for
-    omitted marks.keymaps entries. If neither supplies edit_marks, setup()
-    uses mark_window.keymap.open. api.opts.get() returns the resolved settings
-    under marks.
+For omitted marks.keymaps entries, setup() falls back to the legacy top-level
+keymap table. If neither supplies edit_marks, it uses mark_window.keymap.open.
+api.opts.get() returns the resolved settings under marks.
 
-Mark popup configuration                                      *sess-mark-window*
-    mark_window is validated before storage or managed autocommands are
-    initialized. It accepts position values left_top, center_top, right_top,
-    left_center, center, right_center, left_bottom, center_bottom, and
-    right_bottom. width and height are positive finite integers describing
-    content cells/rows; margin is a nonnegative integer. The named borders
-    none, single, double, rounded, solid, and shadow are supported. title must
-    be single-line text and title_pos is left, center, or right. A title is
-    omitted for border=none.
+Mark popup                                                 *sess-mark-window*
 
-    win_options accepts only cursorline (boolean), winblend (integer 0..100),
-    and winhighlight (string). keymap accepts open, load_prefix, delete, undo,
-    change_mark and rename key specifications. They must be non-empty and must
-    not conflict with one another or the load prefix. Defaults are merged
-    defensively, and invalid values or unknown nested fields fail setup without
-    initializing storage. The popup is a private read-only scratch buffer with
-    a minimal floating window; opening it does not write session or mark storage.
+The manager is a read-only scratch float. <Up>/<Down> move the selection;
+<Enter> loads it. The configured load_prefix followed by a mark loads that
+mark directly. The delete, undo, change_mark and rename keys manage marks
+or sessions. <Esc>, <C-c>, leaving the popup, or switching tabs cancels it.
+Stale assignments are visible but cannot be loaded. On selection, Sess
+closes the popup, restores focus to the originating window and loads through
+the usual lifecycle. Opening the popup does not write storage.
 
-api.session.resolve(target?)                    *sess-api.session.resolve*
-    Read-only identity lookup; nil means current. Returns
-    (ok, err, session, reason, diagnostics). Failure reasons may distinguish
-    invalid-target, not-found, ambiguous and storage errors. No current session
-    returns an error.
+mark_window accepts these settings:
 
-Queries:                                         *sess-api.session.queries*
-    api.session.get_by_id(id)
-    api.session.get_by_name(name)
-    api.session.get_by_path(cwd)
-    Return (ok, err, session), with a fourth diagnostics result for name/path
-    lookups. A healthy lookup with no match returns true,nil,nil. Unrelated
-    corrupt records do not hide a unique healthy match, but duplicate names or
-    project paths return an ambiguity error. Lookup diagnostics are preserved.
+  position      left_top, center_top, right_top, left_center, center,
+                right_center, left_bottom, center_bottom, or right_bottom.
+  width/height  Positive finite integers, in content cells and rows.
+  margin        Nonnegative integer.
+  border        none, single, double, rounded, solid, or shadow.
+  title         Single-line text. No title is shown with border = "none".
+  title_pos     left, center, or right.
+  win_options   cursorline (boolean), winblend (integer 0..100), and
+                winhighlight (string). No other keys are accepted.
+  keymap        open, load_prefix, delete, undo, change_mark, and rename.
+                Use non-empty key specifications. Keys must not conflict
+                with each other or the load prefix.
 
-    api.session.list() returns (ok, err, sessions, diagnostics). Store-wide
-    failure returns false. Corrupt/version-incompatible records are skipped
-    with diagnostic strings. Explicit create and restore report skipped
-    records and check name and directory uniqueness among readable records.
-    Rename and unmatched automatic startup still require a usable catalog.
-    A saved project path remains valid if it becomes a symlink. Directory
-    matching uses the current real path when available.
-
-State getters:                                            *sess-api.state*
-    api.state.current(), api.state.prev(), api.state.active()
-    api.state.active_generation()
-    Read-only defensive copies. vim.g.sess_current_session is the current name
-    or nil. active_generation() returns a monotonically increasing integer;
-    active snapshots captured before a lifecycle mutation are stale. No public
-    state setters exist.
-
-Active query:                                             *sess-api.active*
-    api.active.snapshot() returns one read-only application view containing
-    sessions, agents_by_id, focused_by_id, marks_by_id, current_id, and
-    diagnostics. Telescope and other UIs should format this snapshot rather
-    than repeatedly querying session, mark, and agent APIs. Pass a prior view
-    as { previous_snapshot = snapshot } to retain its marks or agent list
-    when the corresponding probe fails; the failure remains in diagnostics.
-    api.active.snapshot_async(callback, options) builds the same view
-    incrementally, yielding between active sessions. It returns a cancellation
-    function; the callback receives the completed snapshot unless the operation
-    is cancelled. Pass { marks = false } to skip mark discovery for status-only
-    refreshes; callers can reuse loaded marks. Pass the prior view as
-    { previous_snapshot = snapshot } to preserve the agent list when discovery
-    fails.
-    Pass { cache = false } to keep a completed asynchronous refresh from
-    replacing the cached results used by initial_snapshot().
-    An optional { on_error = function(err) end } receives errors raised while
-    building the snapshot and errors raised by the completion callback. Probe
-    failures are reported in diagnostics and stale_by_id. If discovery
-    succeeds, the snapshot uses the current agent list even when individual
-    status probes fail. agent_membership_uncertain_by_id flags sessions whose
-    list may omit agents due to discovery failures. Completion still runs when
-    probes fail.
-    api.active.initial_snapshot() returns the inexpensive session-header view
-    used while a UI hydrates data.
-
-api.session.preview(target) returns read-only metadata and
-{ session, snapshot_status, snapshot_available, snapshot_error }. It never
-sources the snapshot or runs a lifecycle operation; missing/unreadable snapshots
-have status unavailable, corrupt/incompatible snapshots have status invalid, and
-snapshot_error explains the status while the query itself remains successful.
-
-Picker items:                                             *sess-api.items*
-    api.items.get_items() returns (items, err, diagnostics). Items include
-    healthy sessions and configured directories. UI adapters report diagnostics.
-
-Configuration:                                             *sess-api.opts*
-    api.opts.setup(opts) configures without logging; returns (ok, err).
-    require("sess").setup(opts) also logs failures for interactive use.
-    api.opts.get() returns a defensive copy. api.opts.is_setup() returns boolean.
+Sess merges the defaults and validates the popup settings before initializing
+storage or registering managed autocommands. Invalid values and unknown
+nested fields fail setup.
 
 ==============================================================================
-HOOKS AND EVENTS                                               *sess-hooks*
+Sidebar                                                      *:Sess-sidebar*
 
-Supported hooks: >
-    require("sess").setup({
-        hooks = {
-            before_transition = function(context) end,
-            after_operation = function(context) end,
-        },
-    })
+:Sess sidebar toggles the native sidebar. Choose a session to switch to it,
+or expand it to see its tabs and agents. The sidebar needs no Telescope
+installation. It does not provide search, filtering, creation, trash restore
+or density controls; see |sess-telescope| for the picker.
+
+Appearance and behavior ~
+
+● marks the current session, ◆ the previous one, and ★ a pin. Each session
+shows its name and working directory. With RGB colors, both header lines
+share a tint based on the Normal background, or black or white according to
+'background'. Override SessSidebarStripe to set the tint and
+SessSidebarCursorLine to change the cursor highlight. The cursor is
+underlined by default so it remains visible on shaded rows.
+
+With a Git summary, the directory moves onto the first line. The second
+shows the branch and counts, for example main ↑2 +1 ~3 ?4. ↑ counts commits
+ahead of the configured upstream if available. + counts staged files, ~
+counts unstaged files, and ? counts untracked files. A file can count as both
+staged and unstaged. Unmerged files count as unstaged. Submodule worktree
+changes do not count, and zero file counts are omitted.
+
+Sess checks Git asynchronously from the session's directory after creating
+or switching to a session. Opening the sidebar refreshes the current
+session. While open, a save in its worktree, focus returning to Neovim, or
+leaving Terminal mode also requests a debounced refresh. Sess keeps the last
+successful summary after you switch away or a check fails. Git status can
+run repository-configured filters. Set integrations.git.enabled = false to
+turn off the checks and summaries.
+
+The sidebar polls only while open. It picks up agents that start or stop
+inside shells or tmux panes, including updates from pane titles. Opening a
+managed terminal or changes to its output, title or workload can trigger a
+refresh. On job exit or buffer unload, a refresh removes detected agents
+whose targets are gone. Unclear status appears as unknown. A diagnostic from
+a completed refresh is reported once while it persists. You can switch
+sessions while a refresh runs. See |sess-agents| for detection details.
+
+Expansion and scroll position survive closing and reopening the sidebar.
+Refreshes preserve manual expansion, cursor position (even on the title or
+a separator) and the viewport where possible. Tab and session switches keep
+the viewport when those lines still exist. Moving to a row yourself can
+scroll it. Inactive layouts are not listed; other active sessions show the
+tabs captured when you switched away from them.
+
+Settings ~
+
+  enabled          Enable the command and restore saved visibility. A
+                   disabled sidebar leaves sidebar.json untouched.
+  start_open       false restores saved visibility and starts closed if no
+                   preference exists. true opens at startup. Both skip
+                   automatic opening for exclude_filetypes (gitcommit by
+                   default) without changing the saved preference. You can
+                   still open it by hand.
+  position         "left" or "right".
+  width            Initial width in columns, subject to Neovim's layout.
+                   Resize by dragging the separator or running
+                   :vertical resize <columns> from the sidebar. Legacy
+                   min_width and max_width are ignored.
+  active_expand    "all" (default), "current", or "none". With "current",
+                   default expansion follows the current session. A refresh
+                   keeps manual choices.
+  cursor_follow    "tab" (default) selects the current tab on first open
+                   and on tab or session switches, or its session header
+                   if the tab row is hidden. "session" selects the current
+                   session header on first open and on session switches.
+                   "none" keeps the selection where possible. Automatic
+                   selection stays inside the visible lines.
+  show_all_tabs    true lists tabs in order under expanded sessions and
+                   highlights the current tab. false lists only agents.
+  toggle_key       false or an unclaimed Normal-mode key.
+  refresh_interval  Positive integer in milliseconds.
+  mouse            Allow native clicks to select rows without changing the
+                   global 'mouse' option.
+
+A clean exit saves changed width and visibility in sidebar.json under
+store_path, independently of auto_save and smart_auto_load. Sess reports and
+skips invalid settings records.
+
+Tab labels use a custom name, the agent name and status if present, or the
+editing window's buffer label. Use rr to name a tab in the current session.
+The name follows the layout on switches and persists for tabs included in
+snapshots. Tabs containing only managed terminal or history views keep their
+names during in-process switches. See also |sess-tabline|.
+
+Shortcuts ~
+
+Session actions work on either header line and on child rows, which target
+the parent session. Prompts name the target. View-wide actions work anywhere.
+Set sidebar.keymaps entries to distinct Neovim key sequences, or false to
+disable them. Omitted entries keep their defaults. For example, to restore
+the former copy shortcut: >lua
+      sidebar = { keymaps = { copy_path = "<C-y>" } }
 <
-create/load/unload/delete accept per-call { hooks = {...} } overrides.
-before_transition runs for create, load, unload, restore and current-session deletion.
-Throw to abort. Its context contains { operation, session, current }, where
-current is the outgoing session or nil. Preconditions are rechecked afterward.
-Hooks may themselves change the editor; those changes are not transactional.
+    Default key     sidebar.keymaps entry and action ~
+      <CR>          accept
+                      Open the selected tab, switching sessions if needed.
+                      On session and agent rows, load the session and focus
+                      the selected or remembered agent if present.
+      <Tab>         toggle_expansion
+                      Expand or collapse the session at the cursor.
+      <S-Tab>       toggle_all
+                      Collapse all if any are expanded; otherwise expand all.
+      <C-j>/<C-k>   next_session / prev_session
+                      Move to the next or previous header, wrapping.
+      r / <C-r>     refresh / refresh_alt
+                      Refresh. r waits briefly because it also prefixes rr.
+      rr            rename
+                      Rename the selected session or a tab in the current
+                      session. Blank input clears a tab name or cancels a
+                      session rename.
+      uu            unload
+                      Unload with the same confirmations as |:Sess-unload|.
+      dd            delete
+                      Delete with confirmation (default No). Ordinary
+                      buffers and jobs remain open. See |:Sess-delete|.
+      <C-b>         set_mark
+                      Assign a mark (a-z, 0-9); confirm replacement.
+      um            clear_mark
+                      Remove the parent's mark if it has one.
+      p             toggle_pin
+                      Toggle the parent's pin. It appears on the header.
+      yp            copy_path
+                      Copy the parent's full directory to the + register.
+                      Clipboard errors are reported.
+      <C-o>         focus_agent
+                      Focus the selected agent in the current session or
+                      the editing window of the selected tab.
+      ?             help
+                      Open scrollable help. Available actions come first;
+                      unavailable ones (including disabled mouse actions)
+                      are dimmed and grouped by reason under ▸ headings.
+      q / <Esc>     close / close_alt
+                      Close the sidebar.
+      <2-LeftMouse> accept_mouse
+                      Accept the clicked row if sidebar.mouse is true. Set
+                      to a mouse press such as <LeftMouse>, or to false.
 
-after_operation runs after successful create/load/save/unload/delete/restore/rename/pin/mark/unmark,
-with committed state. Throwing only adds a diagnostic. Context records are
-copies. The transition guard remains held through observers; recursive lifecycle and
-agent mutations (including focus) return an in-progress error. Read-only
-queries remain available.
+In help, q and <Esc> close the help window and return focus. Pending prompts
+block conflicting actions and refreshes. If the sidebar closes and reopens,
+or the target disappears, a late reply cannot act on the old selection.
+Cancelling keeps the live state and sidebar open. Errors are reported
+separately from diagnostics on successful actions.
 
-User events:                                                   *sess-events*
-    SessCreated SessLoaded SessSaved SessUnloaded SessDeleted SessRestored SessRenamed
-    SessPinned SessMarked SessUnmarked
+For commands you can bind outside the sidebar, see |:Sess-next|,
+|:Sess-prev| and |:Sess-move|.
 
-Payload event.data = { operation, session, current }. operation is lowercase
-create/load/save/unload/delete/restore/rename/pin/mark/unmark. Mark events also
-include mark and session_id; replacement includes previous_id. current may be nil,
-and unmarking a stale mark may have a nil session. Each payload is
-independent of owned runtime state.
+Window behavior ~
 
-Ordering: publish state, call after_operation, emit User event. Outgoing saves
-emit SessSaved before destination operations. Create emits SessCreated, not
-SessLoaded. Switching does not unload the outgoing session. Explicit unload
-emits SessUnloaded. Current deletion emits SessUnloaded then SessDeleted;
-non-current deletion emits only SessDeleted. When current-session removal
-loads the previous session, SessLoaded comes before SessUnloaded, and both
-events report the restored session as current. Same-session load emits nothing.
-During VimLeavePre autosave, persistence still runs but hooks and User events
-are skipped because the editor is already shutting down.
+CTRL-W o and CTRL-W CTRL-O close other splits without closing the sidebar.
+From the sidebar they keep and focus the most recent editing window. Counts
+use the original window numbers; a count selecting the sidebar keeps the
+most recent editing window instead. Neovim's unsaved-file checks still
+apply. Scratch buffers, terminal jobs and buffers with a destructive
+'bufhidden' value stay loaded when their splits close.
 
-Post-hook and subscriber errors never turn completed operations into failures.
-Neovim may display subscriber errors itself; errors exposed through its API or
-v:errmsg become diagnostics. Subscriber execution/continuation follows Neovim's
-autocmd rules. Core code does not call vim.notify.
+Sidebar and help windows are temporary. Sess excludes them from saved
+sessions, live layouts, focus restoration and resource cleanup. The sidebar
+follows the current tab without leaving a window in a background tab.
+Closing the last editing window closes a sidebar-only tab, including when
+any display-only floats can be hidden without losing their buffers. In the
+final tab, Sess opens a blank editing window. The sidebar survives session
+switches and failed transitions; a refresh failure does not close buffers
+or jobs.
 
-Example statusline/integration observation: >
-    vim.api.nvim_create_autocmd("User", {
-        pattern = { "SessLoaded", "SessCreated", "SessUnloaded", "SessRenamed" },
-        callback = function(event)
-            local current = event.data.current
-            -- Or read vim.g.sess_current_session.
-        end,
-    })
+==============================================================================
+Native tabline                                                 *sess-tabline*
+
+Sess supplies a clickable tab list when 'tabline' is empty. If you already
+have a native tabline, Sess decorates it instead. Both can place ACTIVE
+SESSIONS above the sidebar. To disable the tab list and the decoration: >lua
+        require("sess").setup({ tabline = { enabled = false } })
 <
+Both tabline.enabled and tabline.show_agent_status default to true and must
+be booleans. Unknown keys (including ui) fail setup before it changes
+editor options, storage or mappings. enabled = false leaves 'tabline' and
+'showtabline' alone. Sess never changes 'showtabline':
+
+  0   No tabline. The sidebar keeps its own heading.
+  1   Show the tabline only with multiple tabs. A lone tab keeps the
+      heading inside the sidebar.
+  2   Always show the tabline.
+
+Built-in labels ~
+
+Each tab shows its number and escaped name, with a native click target and
+a highlight on the selected tab. A custom name wins over the buffer or
+agent name but keeps the agent status. Set tabline.show_agent_status = false
+to hide that status without hiding the names. The tabline and sidebar use
+the same agent name and status for a tab, including when you're browsing a
+live terminal's scrollback. Sess updates visible tabline labels even before
+a session attaches. It spreads terminal checks across refreshes, so background
+labels can take longer to update with many terminals open.
+
+For files, the label is the basename. A regular terminal uses a descriptive
+shell or program title when available. By default, the sidebar and built-in
+tabline use Nerd Fonts icons for terminal labels. Set terminal_icons = false
+for text labels instead:
+
+        Term · <starting folder>
+        Tmux · <current folder>
+        Hist · <short ID> · <starting folder>
+
+terminal_icons is a boolean. Labels show ./ for the session root. Live tmux
+tabs show subfolders as ./some/path and outside paths in full, abbreviating
+home to ~. If tmux does not report a directory, Sess uses the last known
+one, then the starting directory, then the session directory. History IDs
+match |:Sess-terms|. Older terminals fall back to the session directory
+if their starting directory was not recorded.
+
+Custom providers ~
+
+Sess wraps an existing nonempty native format or top-level %! expression
+without flattening it. Neovim still handles click targets, callbacks,
+highlights, groups, alignment and truncation. Sess evaluates a %! provider
+once per render in its original current-window context, decorates the format
+it returns, and lets Neovim evaluate %{} items. Closing the sidebar returns
+the provider's original format, or leaves the built-in tab list visible if
+there is no provider. A provider installed later owns 'tabline'; Sess does
+not adopt it automatically or change its configuration.
+
+Neovim's sandbox restrictions still apply. For sandboxed options, Sess falls
+back to the original format, defers restoring the option until outside
+textlock, and warns once. If the first render occurs after setup, Sess
+reconciles it at the next |SafeState|. Sess leaves raw script-local s: and
+<SID> references alone and warns because it cannot reliably keep their
+script context. Use explicit <SNR> references instead. Sess does not rewrite
+quoted text or evaluate captured executable strings through trusted Lua.
+If a provider errors, Neovim handles the error and option reset as usual,
+and the sidebar gets its heading back. An initial render failure also
+warns without aborting setup.
+
+Replacing 'tabline' suspends the integrated heading. Restoring the installed
+expression allows it again. Hidden, unsupported or external tablines
+(ext_tabline) leave the heading in the sidebar. No tabline plugin is required.
+
+Tabline helpers ~
+
+These helpers live in require("sess.ui.tabline"):
+
+setup(expression_or_false) -> true | false, error
+    Register the exact non-empty native 'tabline' expression whose renderer
+    calls render(), or pass false to turn off the offset. Invalid arguments
+    return false and an error without changing the registration. This does
+    not set 'tabline' or 'showtabline', or configure a provider. The offset
+    only applies while the registered expression owns 'tabline' and the
+    tabline is not drawn by an external UI.
+
+label(tabpage?) -> string
+    Pass a tabpage handle, not a tab number. Default: current tab. The
+    result is the custom name, agent name, or buffer label from the focused
+    non-floating, non-transient editing window. While transient UI has focus,
+    Sess tries the last-focused editing window and buffer in that tab, then
+    another editing window, then [No Name]. An invalid handle or unnamed
+    non-terminal buffer also yields [No Name]. Closed tabs are forgotten.
+    Percent signs are already doubled for a native format and control bytes
+    are replaced with spaces. Do not escape the result again. It contains
+    the name only, not the status.
+
+render(content) -> string
+    Pass trusted native tabline format text with your own click targets and
+    highlights, not an escaped label or a second tabline expression. Sess
+    returns it unchanged when integration is disabled, hidden, replaced,
+    drawn externally, or the current tab has no sidebar attached at an edge.
+    Otherwise it reserves the sidebar's actual width at the left or right
+    for ACTIVE SESSIONS. It pads or truncates the heading in screen cells.
+    A bounded native group clips the labels while keeping their click and
+    highlight directives. The heading itself has no tab click target.
+
+After render() first draws the heading, the integrated tabline keeps it
+through tab switches and resizes, without flashing the in-buffer heading.
+Buffer updates wait until after tabline evaluation, and row selection,
+cursor mapping and highlights follow the shifted rows. Hiding, disabling or
+replacing the tabline restores the in-buffer heading. Closing, reopening,
+switching tabs and resizing recompute the offset. The helpers do not change
+session capture or configure third-party tabline plugins.
+
 ==============================================================================
-PERSISTENCE, TRUST AND FAILURES                            *sess-persistence*
-
-Session files execute trusted Vimscript. Never load a store writable by
-untrusted users. Session directories have private 0700 permissions. IDs are
-validated before path construction; editor file commands disable filename
-expansion and command-bar parsing. Core operations do not construct shell calls.
-
-Snapshots use unique sibling temporary files and atomic rename after mksession
-succeeds. Generation/rename failure preserves the old snapshot and cleans up
-temporary files. v:this_session uses the final path. Metadata is also replaced
-atomically. Concurrent writers are last-write-wins without cross-process locks;
-metadata lost updates remain possible. Snapshot and metadata are not one
-filesystem transaction. Each temporary file is fsynced before replacement, but
-the containing directory is not fsynced, so crash durability of the rename is
-not promised. On Linux, Darwin and FreeBSD when /proc/self/fd or /dev/fd is available,
-reads and writes walk opened storage-directory descriptors with
-O_DIRECTORY|O_NOFOLLOW; regular-file reads add O_NOFOLLOW. Snapshot generation
-writes through the securely-created descriptor itself, and loading executes
-bytes read through that descriptor-relative boundary rather than reopening a
-snapshot pathname. Other platforms, and restricted POSIX runtimes without
-these primitives, remain compatible through a private-store pathname fallback.
-It checks every existing storage component and rejects symlinked components, but
-cannot prevent a concurrent pathname replacement between those checks. The
-fallback makes no descriptor-level containment claim: keep the store private,
-and operation-specific filesystem failures are returned by the affected
-operation (as errors, or as diagnostics when the operation can complete) rather
-than making setup unusable.
-
-Before changing editor state, transitions validate metadata, target directories
-and snapshots, then recheck after pre-hooks. State is published only after editor
-success. Failed transitions attempt to restore windows, cwd scopes and buffer
-listing; an outgoing save may already have completed. Cleanup errors are returned.
-Arbitrary Vimscript/autocommands cannot be rolled back: sourcing failures may
-leave partial editor changes. Post-save/load metadata failures are diagnostics
-if the snapshot/editor change has already completed.
-
-Unload rechecks buffer identity, modified text and live job IDs after consent
-and before each deletion. Queued editor callbacks are drained before final
-teardown checks. New resources or edits abort and require a retry. Terminal
-output alone does not invalidate consent. File writes, wiped buffers and
-stopped processes cannot be rolled back. A failed write can leave earlier files
-saved; a teardown failure can leave some buffers/jobs already closed.
-Remaining editor state is restored where possible; failure does not emit
-SessUnloaded or remove the session from active records.
-
-:checkhealth sess                                             *sess-health*
-    Inspect setup, storage access, corruption, unsupported metadata versions
-    and missing snapshots. Read-only: never sources, writes probes, repairs
-    or deletes.
-
-==============================================================================
-TELESCOPE                                                   *sess-telescope*
+Telescope                                                    *sess-telescope*
 
 Install telescope.nvim and plenary.nvim, then: >
     require("telescope").setup({
@@ -1370,84 +825,761 @@ Install telescope.nvim and plenary.nvim, then: >
     })
     require("telescope").load_extension("sess")
 <
-The optional display table accepts mode "compact", "detailed", or "auto".
-Auto mode uses the Telescope result-window width and changes to compact
-below compact_width (a positive integer, default 100). `icons` and `ascii_fallback` are booleans; disabling
-icons or enabling the fallback uses ASCII symbols. `toggle_key` is a
-non-empty mapping key, false to disable the density mapping, or nil. A
-configured regular-picker mapping at that key wins; mapping it to false also
-disables the generated mapping. Invalid display types or values are rejected
-during Telescope setup. The search table also accepts boolean `show_count` and
-`show_sort`, plus `cycle_sort` as false, true, a key, or per-mode mapping.
-By default, the prompt shows only the `? - help` hint. The picker still
-accepts `show_count` and `show_sort` for compatibility, but does not render
-counts, interpreted filters, or sort mode in the prompt.
-The display table also accepts a show_metadata boolean and path_style values
-"full", "relative", and "short". The default "short" abbreviates the home
-directory to ~. Choose "full" to display the complete path.
-show_metadata controls last-used and age labels in regular detailed rows.
-`highlights` overrides semantic Telescope highlight group names by field;
-accepted fields include current, active, inactive, new, mark, name, cwd,
-and metadata.
-Rows measure the active Telescope result window in screen cells, retain complete
-searchable ordinals, and recompute after terminal resize. Long paths shorten from
-the middle. At narrow widths secondary labels collapse to symbols or disappear.
-The preview hides when the result area is narrower than `min_width`
-(default 80).
-Regular session identity columns remain Unicode-safe with aligned
-mark and name columns. Default regular-picker
-insert/normal mappings include `<C-y>` to copy the selected complete session
-path to the `+` register. Set a mapping to false to disable it. Telescope
-uses the configured semantic highlights when its entry display module is
-available and falls back to plain text otherwise.
-Session and restore pickers have separate action sets. Row-specific
-actions are marked unavailable, and unknown custom mappings show their key with
-a generic action label in the `?` popup. If hydration fails, refresh preserves
-the prompt, selection, and last usable rows. The picker distinguishes failed
-operations from successful operations with diagnostics.
-The optional `action_help` table enables a compact, selection-aware action list.
-Its `key` defaults to `?`, `footer` controls the hint, and `descriptions` may
-map a key or action function to a custom label. Set `key = false` or
-`enabled = false` to disable help. Configured actions retain precedence over the
-help key; Sess never overwrites them. Help opens in both insert and normal mode
-without changing the prompt, selection, or filter.
-The optional preview pane is controlled by `preview.enabled` and uses
-`preview.width` as a fraction of the picker width. `preview.min_width` (default
-80) hides it when the result area is too narrow. It is hidden on narrow
-terminals, and `show_snapshot_summary` and `show_agents` control its
-sections. `show_editor_summary` and `show_action_hint` independently control
-its in-memory editor statistics and Enter hint; `max_agents` (a positive
-integer, default 8) bounds the agent section. Preview rendering uses a private
-scratch buffer that is cleaned up with the picker; it only consumes read-only
-metadata and snapshots, never sources a session file or invokes lifecycle
-operations. Missing/unreadable snapshots are shown as unavailable;
-corrupt/incompatible snapshots are shown as invalid,
-deleted records show their deletion time
-and restore key. Agent probe failures appear as diagnostics in the preview.
+Use |:Sess-list| for available sessions and |:Sess-restore| without a target
+for deleted sessions. The two pickers have different actions.
 
-Enter loads/creates. Ctrl-d (insert)/dd (normal) deletes with confirmation.
-Ctrl-r (insert)/rr (normal) renames. Ctrl-u (insert)/uu (normal) unloads the
-selected session, using the same Save/Discard/Cancel then Stop/Cancel prompts
-as :Sess unload. Unloading current closes the picker before prompting/saving
-(so cancelling leaves the session open, but closes the picker). Unloading another
-session refreshes the picker only after a committed operation; failed or
-cancelled operations leave the selected row and picker usable. Delete confirms
-with the selected name, path, current/inactive state, and the fact that buffers
-and jobs are not removed. Picker refreshes preserve the prompt and selection
-when possible, relocate selection if a row disappears, and report lifecycle
-errors separately from non-fatal diagnostics. Pending prompts/actions are
-ignored when triggered again. All adapters share the Lua lifecycle policy.
+Find a session or directory ~
+
+The regular picker searches names, working directories, marks, pinned and
+last labels, current and active state, and agent names, statuses and info.
+Name hits rank above path-only hits. Exact name and mark hits rank highest.
+Filter prefixes include `@a`, `path:frontend`, `status:working`, and
+`agent:pi`. Prefixes preserve spaces and shell-like characters. Invalid
+filter syntax is searched as ordinary text. The ordinal keeps the complete
+search record, even when the displayed row is shortened, so custom sorters
+can use it too.
+
+Configure search.fields, search.filters and search.sort in the extension.
+Sort modes are default, recent, pinned, activity and name. To cycle through
+them in that order, set search.cycle_sort to true for <C-s>, a key string,
+or { i = "<key>", n = "<key>" }. Existing mappings in each mode take
+precedence; false disables that mode. Switching the sort keeps the selected
+session or directory by identity. The prompt shows only the `? - help` hint
+by default. search.show_count and search.show_sort accept booleans for
+compatibility, but no longer show counts, filters or sort mode there.
+
+Start the prompt with ~/, /, ./ or ../ to browse immediate subdirectories.
+The picker includes a ./ row for the directory itself and accepts fuzzy
+child-directory matches. Command-line completion instead matches a prefix.
+<Tab> inserts the selected directory with a trailing slash and leaves the
+picker open. <Enter> loads or creates its session. Creating a session opens
+the default file explorer at the project root. Remove the path prefix to
+return to the regular picker.
+
+Display and preview ~
+
+Set display.mode to "compact", "detailed" or "auto". Auto uses the actual
+result-window width and switches to compact below compact_width (positive
+integer, default 100). Rows measure screen cells and recompute on resize.
+Marks and names stay aligned for Unicode text. Long paths shorten from the
+middle; secondary labels turn into symbols or disappear when space is tight.
+
+Set display.icons to false or display.ascii_fallback to true for ASCII
+symbols. display.toggle_key is a non-empty key, false to disable the mapping,
+or nil. An existing regular-picker mapping wins; mapping the key to false
+also disables Sess's mapping. Invalid display settings fail Telescope setup.
+display.show_metadata controls detailed rows' last-used and age labels.
+display.path_style accepts "full", "relative" or "short". "short" (default)
+abbreviates home to ~; "full" shows the complete path.
+
+display.highlights can override Telescope group names for fields including
+current, active, inactive, new, mark, name, cwd and metadata. Sess uses
+plain text if Telescope's entry display module is unavailable.
+
+preview.enabled controls the pane, preview.width is a fraction of the picker
+width, and preview.min_width (default 80) hides it below that result width.
+The options show_snapshot_summary, show_agents, show_editor_summary and
+show_action_hint control the snapshot summary, agent list, in-memory editor
+statistics and Enter hint separately. max_agents is a positive integer
+(default 8). The preview uses a scratch buffer cleaned up with the picker.
+It reads metadata without sourcing snapshots or running lifecycle actions.
+An unreadable or missing snapshot is unavailable; a corrupt or unsupported
+one is invalid. Deleted rows show the deletion time and restore key. Agent
+probe failures appear as diagnostics.
+
+Actions ~
+
+    <Enter>              Load or create the session (restore in trash view).
+    <C-b>                Assign a mark to the selected session.
+    <C-y>                Copy the full session path to the + register.
+    <C-d> / dd           Delete with confirmation (insert / normal mode).
+    <C-r> / rr           Rename (insert / normal mode).
+    <C-u> / uu           Unload (insert / normal mode).
+    ?                    Show available actions for the selection.
+
+Regular-picker mappings can be set to false to disable them. The optional
+action_help table controls the selection-aware help. key defaults to ? in
+both modes. footer controls the prompt hint. descriptions can map a key or
+action function to a label. Set key = false or enabled = false to disable
+help. Custom actions take precedence. Help does not move the selection or
+change the prompt or filter. It marks row-specific actions as unavailable
+and gives unknown custom mappings a generic label with their key.
+
+Unload uses the same prompts as |:Sess-unload|. Unloading current closes
+the picker before prompting or saving, so cancelling leaves the session
+open but the picker closed. Unloading another session refreshes only after
+commit; cancellation or failure keeps that row available. Deletion names
+the target, directory and state, and explains that ordinary buffers and jobs
+stay open. See |:Sess-delete| for persistent terminal removal.
+
+A refresh keeps the prompt and selection when possible, moves the selection
+if the row disappears, and keeps the last usable rows if reading fresh data
+fails. The picker ignores repeated actions while a prompt or action is
+pending and reports errors separately from success diagnostics.
 
 ==============================================================================
-DEVELOPMENT                                                *sess-development*
+Persistent terminals                                          *sess-terminals*
 
-Run `sh tests/run.sh`. Set NVIM_BIN=/path/to/nvim to select a binary. Each case
-uses a fresh process, temporary HOME/XDG/storage/fixtures and no user config,
-plugins, ShaDa or swap. Temporary data is removed on exit. Telescope is not
-required. CI runs latest stable only.
+A persistent terminal runs in tmux. Neovim's terminal buffer is a client of
+that pane. Hiding or deleting the buffer, switching sessions, or closing or
+crashing Neovim does not stop the workload or lose its output. The tmux
+server must stay up. A server shutdown or machine reboot loses the workload
+and its history. See |sess-agent-resume| to reopen an agent conversation.
 
-Format changed Lua files with `stylua path/to/file.lua`; .stylua.toml defines
-our style. Add --check to validate formatting without modifying files.
+Setup ~
+
+To start a persistent terminal with |:Sess-term|, you need a current session
+and support for the options used by tmux 3.8. Leave tmux's global
+exit-unattached option off so workloads survive when the last client leaves.
+The smallest attached view determines the shared terminal size.
+
+integrations.tmux.server selects the socket name, as in `tmux -L name`.
+Names may contain letters, digits, dots, underscores and hyphens; . and ..
+are invalid. Omit it or use nil for the main server ("default"), even when
+Neovim itself runs inside another server. Editors must use the same server
+and store to share terminals. Terminals on an earlier private server remain
+there until removed. Sess sets options on its own tmux sessions and windows
+and starts the selected server on terminal creation if needed.
+
+integrations.tmux.history_limit is an integer from 0 to 100,000 (default
+2,000). It sets the retention of new panes and caps the history rows Sess
+captures. Existing panes keep their original tmux retention. Zero captures
+only the visible pane and disables history retention for new panes.
+
+integrations.tmux.aliases maps shell identifiers to Bash function bodies.
+The default is an empty table. Sess installs functions after ~/.bashrc,
+replacing aliases of the same name. This applies only to new interactive
+:Sess term panes using Bash without extra shell arguments. Reattaching and
+explicit commands do not install these functions.
+
+In those Bash shells, `sess_editor` prints the local Neovim socket path for
+the last Sess attachment, or returns nonzero if no socket was recorded. It
+does not test whether the editor is reachable. The name is reserved. The
+README includes an example of opening a file in that editor.
+
+Open, reconnect and inspect output ~
+
+Loading a session, including startup resume or a load of the current
+session, looks for running panes by Sess session ID. Sess opens missing
+views and keeps existing live ones. Discovery and attachment failures do
+not undo a load; they appear in its diagnostics. Use |:Sess-terms| to open a
+running terminal or its retained output.
+
+When an interactive shell exits, its live view closes. A command view
+keeps the final output. Press Enter in Terminal mode to close it, or use
+CTRL-\ CTRL-N to inspect it in Normal mode. In the last window, closing
+the view deletes the terminal buffer but leaves Neovim open. Tmux retains
+the result and history until the pane is removed. Completed terminals do
+not appear in the running-terminal picker.
+
+While the workload runs, CTRL-\ CTRL-N or wheel-up in the focused terminal
+opens its retained output in Normal mode in the same window. Wheel-up
+requires 'mouse'. Sess passes it to tmux instead if the pane is in a
+full-screen application, reports mouse input, or is in copy mode.
+
+Scrollback supports Normal and Visual motions, search and yank. Use i, I,
+a, A, or |:startinsert| to return to live input. Scrolling to the bottom
+alone stays in Normal mode. Each visit captures the visible pane plus up to
+history_limit retained rows, including output from before reconnecting.
+Widening the window reflows wrapped shell lines in the fixed capture. The
+scrollback buffer does not fire |TermOpen| or |TermClose|. If the client
+has detached, returning to input reconnects to the workload. If reconnecting
+fails or the workload has exited, the capture stays visible. To map your
+own terminal shortcut to CTRL-\ CTRL-N with |vim.keymap.set()|, use
+`remap = true` so the buffer-local scrollback mapping runs.
+
+Open history takes a fresh capture of the visible pane and configured history
+rows. It preserves colors and text attributes and supports search and yank.
+It has no input connection to tmux, and does not change the workload's
+terminal size. Open it again for a fresh capture.
+
+Snapshots omit managed terminal and history views, including windows and
+tabs that only show them. While saving, Sess preserves ordinary window
+handles and reuses the live terminal windows; tabs containing only managed
+windows are recreated locally afterward. Live views used for switching and
+rollback keep those buffers. For existing panes, tmux owns their identity,
+status and output.
+
+Stop or remove a workload ~
+
+Stop and Remove ask for confirmation. Stop keeps the terminal's identity,
+exit result and history. Remove stops a running workload before removing
+its pane and history. Stop requires Linux pidfds; if unavailable, it fails
+rather than proceeding. It uses SIGKILL on processes in the pane's OS
+process session. A process in a separate OS process session is outside that
+boundary. Sess reports an error if it sees surviving processes whose
+ownership it cannot verify. Detaching another editor's client does not
+depend on consent to stop the workload.
+
+Unload finds running workloads even without a local client. It asks whether
+to stop them and keeps their retained history. Delete also checks inactive
+sessions and asks before removing any running or completed terminals and
+their history. Restoring the session later recovers its editor snapshot,
+not its terminal history. Server errors during destructive discovery abort
+the operation. Changed targets require new consent.
+
+Unload saves required files and the current snapshot before stopping
+workloads. Delete removes confirmed terminals before moving the session to
+trash. If a later step fails, the error explains what already succeeded.
+Retrying rediscovers the remaining terminals and asks consent for those
+still affected. See |sess-term-confirm| for the confirmation callback.
+
+==============================================================================
+Agents                                                           *sess-agents*
+
+Sess finds agents in live terminal jobs or accepts registrations through
+api.agent. Both belong to active sessions only. Completed terminal history
+is excluded. Discovery is best-effort; it never starts or stops workloads.
+
+How Sess finds an agent ~
+
+Sess checks the terminal job and process tree when available and prefers a
+verified foreground agent to others in the tree. For a managed tmux view,
+Sess checks the verified live pane. For a manually attached client, it
+uses the active pane if it can match the client on the server. It takes the
+server from explicit -L or -S arguments, the inherited socket, or the
+default server in that order. On Linux it can resolve a relative -S socket
+using the client's working directory.
+
+How Sess reads status ~
+
+The statuses are idle, working, blocked, done and unknown. When native
+status is unavailable, Sess reads the local terminal buffer or captures the
+verified tmux pane, including its alternate screen. It skips trailing blank
+lines and checks the previous 25 lines for the current prompt, trimming
+older scrollback in long captures to retain recent evidence.
+
+Sess recognizes prompt markers on the last nonempty line, including drafts
+and suggestions, and common prompt layouts for Codex, Claude, OpenCode and
+Gemini CLI. A Codex startup prompt can include a shortcuts or Plan Mode
+footer. Approval and work signals take precedence over a prompt match.
+For Codex, Sess recognizes activity timers, composer warnings and hidden
+interrupt shortcuts, and approval footers with custom shortcut labels or
+the open-thread hint. It ignores work superseded by newer output and keeps
+the last observed status while the transcript viewer is open. If the screen
+is inconclusive, title spinners and approval titles can help display status;
+these hints do not drive completion or notifications.
+
+If Sess observes work followed by a recognized prompt in the same agent run,
+it shows done when the terminal is in the background or Neovim is unfocused.
+Later prompt updates keep done until you focus the live terminal or
+successfully call `api.agent.focus()`. It then becomes idle even if the
+screen has not changed. A completion in the focused terminal shows as idle.
+This rule applies to screen detection, not explicit registered statuses or
+integration reports.
+
+On Linux, verified foreground runs of Codex, Claude Code and Pi can report
+OSC 7501 in direct terminals ("terminal-osc") or on capable tmux servers
+("tmux-program-status"). A tmux report becomes authoritative after Sess
+observes a change in the verified process run. A Codex startup dialog can
+override the direct terminal's root report while visible. Native idle stays
+idle, including after cancellation. A native error becomes unknown with a
+diagnostic. Sess discards report text and raw payloads.
+
+Manual statuses and fresh integration reports take precedence over terminal
+detection. A high-confidence blocker on the current screen can override a
+non-blocking native or integration report. See |sess-api.agent| to inspect
+which source won.
+
+Agent notifications                                      *sess-notifications*
+
+notifications.enabled turns on polling. notifications.done controls INFO
+notices on completion; notifications.blocked controls WARN notices when an
+agent needs input. All three default to true. notifications.refresh_interval
+is a positive integer below 2^53 in milliseconds (default 1000). Sess uses
+vim.notify with the title "sess.nvim".
+
+The monitor checks detected and registered agents across all active sessions
+while a Neovim UI is attached, even with the sidebar closed. It records an
+agent's first reliable status without notifying you. After that it groups
+changes into one notice per enabled status each poll, with the agents and
+their sessions. Input requests appear before completions. A screen-derived
+completion can notify you until you focus the live terminal. Unknown or
+stale statuses and probe failures do not replace the last reliable status.
+A change that comes and goes between polls may not be reported.
+
+==============================================================================
+Recovering an agent conversation                           *sess-agent-resume*
+
+On Linux, enable integrations.tmux.agent_resume and install the provider's
+hooks or extension as described in the README's Recovering an agent
+conversation section. Both this setting and agent_resume_on_reboot are
+booleans and default to false. Start the agent in a new shell opened with
+|:Sess-term| without a command. Run `codex --no-daemon` so the hook runs
+under the foreground Codex process in that pane. Codex 0.177.1 emits
+SessionStart at the first turn. Follow the provider's trust prompts and
+keep using its own controls to switch conversations.
+
+A headless Neovim helper accepts a reference only from a verified foreground
+provider in that exact managed pane. Capture and process exit observation
+continue when all editors close. The helper records the last reported
+reference and working directory separately from the editor snapshot. If
+the provider never reports a conversation switch, the older reference can
+remain eligible. Pi reports the exact session file and ID. A new file may
+appear only after a message; an ephemeral session clears the old reference.
+
+Resume by hand ~
+
+Loading a session normally reconnects only to live tmux terminals. After
+Sess verifies that both the tmux server and old workload are gone, run
+|:Sess-terms-recover| and choose Resume for an eligible conversation. The
+picker shows its provider, directory and last reported reference. Sess
+passes literal arguments to the provider CLI in that directory. Recovery
+must run on the same host. For Pi, the saved file must be readable and its
+header must match the recorded ID.
+
+Resume after reboot ~
+
+Set integrations.tmux.agent_resume_on_reboot = true as well as agent_resume
+to resume eligible conversations after a verified reboot on the same host.
+This happens when Sess successfully loads their session, including at
+Neovim startup. Terminal views open without taking focus from the editor.
+There is no launch at system boot or after a same-boot tmux crash. Sess
+skips a conversation claimed by multiple terminals. Recovery failures are
+load diagnostics; the editor session stays loaded.
+
+When recovery stops ~
+
+A missing pane on the original server, a surviving process, uncertain
+ownership, observed completion or a recorded stop prevents replacement.
+Sess records a reservation before it launches. A failed or ambiguous launch
+leaves that reservation visible and blocks retry. If the replacement pane
+is live, you can open it while Sess waits for a matching provider report.
+That report makes the conversation eligible for a later recovery.
+
+To clear a reservation for a missing terminal, check for workloads that
+might be running outside tmux, then select Remove for the recovery record.
+Stop, Remove and session deletion record intent before touching tmux.
+
+==============================================================================
+Lua API                                                          *sess-api*
+
+The API does not prompt or notify. Interactive adapters supply prompts and
+report errors and diagnostics. For example: >
+    local api = require("sess.api")
+    local ok, err, item, diagnostics = api.session.load("project")
+<
+Most session mutations return (ok, err, session, diagnostics). On success,
+err is nil and diagnostics is a list of strings. Metadata, observer and
+post-load restoration warnings can accompany success. Failed initialization
+or validation returns false and an error rather than throwing. Targets can
+be an ID, name, path or record with id and metadata. Sess reloads record
+metadata from storage rather than trusting the caller's copy.
+
+Create, load and save ~
+
+api.session.create(cwd?, opts?)                  *sess-api.session.create*
+    Save the outgoing session, hide its buffers and enter a fresh layout
+    for cwd. opts accepts name, id and hooks. Occupied IDs and duplicate
+    names or paths in readable records fail before the editor changes. The
+    create command can load a session for an existing path; this API call
+    creates only. A lock cleanup warning appears once as a diagnostic after
+    a committed create.
+
+api.session.load(target?, opts?)                *sess-api.session.load*
+    With no target, look up the current working directory. The API does not
+    create on a miss. opts accepts hooks. Sess validates the target, runs
+    the before hook, revalidates, saves the outgoing session, restores the
+    destination and commits. Loading the current session does not save,
+    run hooks or emit events. It can still reconcile persistent terminals
+    and return diagnostics.
+
+api.session.last(opts?)                         *sess-api.session.last*
+    Load the previous session or, if none is recorded, the most recently
+    used saved session other than current. opts accepts hooks. After current
+    deletion or unload clears the selection, return false,
+    "no previous session" until a switch sets it again. Otherwise this
+    follows load(), including validation, saves, observers and diagnostics.
+
+api.session.save()                              *sess-api.session.save*
+    Snapshot only the current session. Any argument, including nil, fails.
+
+Unload, delete and restore ~
+
+api.session.unload(target?, opts?)               *sess-api.session.unload*
+    Default target: current. opts accepts hooks and confirm. Close exclusive
+    buffers and jobs and forget the live view. For the current session,
+    snapshot before teardown, then try to load the previous session and
+    clear the previous selection. For another session, leave its snapshot
+    and the current and previous selections, layout and cwd unchanged.
+    An inactive target succeeds without hooks or events. A missing target
+    fails; no current session is an error only if you omit the target.
+    The older unload({ hooks = ... }) form still targets current.
+
+    Without confirm, unsaved exclusive buffers or running exclusive jobs or
+    persistent terminals cause an error before teardown. With confirm, Sess
+    calls it inside the mutation guard with copied requests:
+      request = { kind = "buffers"|"jobs", session, buffers }
+      buffers contain { buf, name, modified, changedtick, terminal, job? }.
+    Only exclusive resources that need consent are included. For buffers,
+    return "save" or "discard". If saving modified unnamed buffers, return a
+    second value { [bufnr] = filename } for them. For jobs, return "stop".
+    Any other answer cancels and returns false, "unload cancelled". The
+    buffer request comes first, then jobs, then persistent terminals, all
+    before writes. Write failures abort teardown. See |sess-term-confirm|.
+
+api.session.delete(target?, opts?)               *sess-api.session.delete*
+    Default target: current. opts accepts hooks and confirm. Move the saved
+    files to trash after removing any persistent terminals. Without confirm,
+    a session with persistent terminals cannot be deleted. Deleting current
+    hides ordinary buffers, tries to load the previous session and clears
+    that selection. Deleting another session emits the delete event only.
+
+    After current unload or delete commits, the automatic load uses the
+    same hooks and adds its diagnostics to the removal result. If no previous
+    session exists or the load fails, the editor stays detached. A load
+    failure is a diagnostic on the successful removal.
+
+Persistent terminal confirmation                           *sess-term-confirm*
+
+    For either operation, confirm(request) receives a deep copy of:
+      { kind = "persistent_terminals", operation = "unload"|"delete",
+        session, terminals }
+    Each terminal record has id, owner and running. For completed workloads
+    it also has status (exit code) or signal. The other fields identify the
+    tmux target. Return "stop" to approve the listed work. Any other answer
+    cancels the entire operation and returns false, "unload cancelled" or
+    "delete cancelled". Unload asks only about running workloads and keeps
+    history. Delete asks about all terminals and removes their history.
+    The caller provides any UI.
+
+api.session.list_deleted()                     *sess-api.session.list_deleted*
+    Return (ok, err, records, diagnostics), skipping invalid and unsupported
+    trash records. This does not change storage or editor state.
+
+api.session.restore(target, opts?)               *sess-api.session.restore*
+    Restore by deleted name, original ID or unique trash key. opts accepts
+    hooks. Ambiguous targets and conflicts with existing IDs, names or project
+    paths fail. Valid older records remain recoverable. This does not load
+    the session or change runtime state. A successful result contains the
+    restored session and diagnostics for unrelated skipped records.
+
+Rename, pin and marks ~
+
+api.session.rename(target?, name)               *sess-api.session.rename*
+    Rename the target, defaulting to current. name is required.
+
+api.session.toggle_pin(target?)                 *sess-api.session.toggle_pin*
+    Toggle the target's pin, defaulting to current.
+
+api.session.get_by_mark(mark)                   *sess-api.session.get_by_mark*
+    Return (ok, err, session, diagnostics) without changing the editor.
+    Missing and stale marks fail without removing the assignment.
+
+api.session.list_marks()                         *sess-api.session.list_marks*
+    Return (ok, err, entries, diagnostics). Each entry has mark, id, session,
+    stale and optional error. The list includes stale assignments.
+
+api.session.set_mark(target, mark, opts?)         *sess-api.session.set_mark*
+    Assign a mark to a session resolved through the catalog. To replace an
+    owner, pass opts.replace = true. Returns (ok, err, session, diagnostics).
+    The registry update is atomic and never prompts.
+
+api.session.clear_mark(mark)                     *sess-api.session.clear_mark*
+    Atomically remove a mark. Returns (ok, err, session, diagnostics).
+
+api.session.move_mark(from, to, opts?)            *sess-api.session.move_mark*
+    Atomically move an assignment between valid marks, even if its owner
+    is stale. Pass opts.replace = true to replace an occupied destination.
+    Returns (ok, err, session, diagnostics) and never prompts.
+
+Interactive helpers ~
+
+require("sess").set_mark(mark?)                  *sess.set_mark*
+    Assign a mark to the current session. With no argument, read one key
+    with getcharstr. <Esc>, interrupted input, invalid keys and multiple
+    characters do nothing. Sess asks before replacing an assignment.
+    Available for custom mappings even with marks.enabled = false.
+
+require("sess").goto_mark(mark?)                 *sess.goto_mark*
+    With an explicit mark, load it directly. If it has no assignment,
+    assign it to the current session and report the assignment. With no
+    argument, show the popup without taking focus and wait for a key. A
+    mark loads it, marks.keymaps.edit_marks focuses the popup, and <Esc>
+    cancels. See |sess-mark-window| for keys once focused. This UI helper
+    logs errors and diagnostics from popup selection.
+
+require("sess").next_session()                    *sess.next_session*
+require("sess").prev_session()                    *sess.prev_session*
+    See |:Sess-next| and |:Sess-prev|. Return (ok, err) and report load
+    diagnostics. If there is no other target, return true without switching.
+
+require("sess").move_session(direction)            *sess.move_session*
+    Pass "up" or "down". Requires a session, tab or agent row when the
+    sidebar has focus, or a current session otherwise. Returns (ok, err).
+    Trying to move past an end returns true without changing the order.
+
+Session queries                                  *sess-api.session.queries*
+
+api.session.resolve(target?)                    *sess-api.session.resolve*
+    Resolve a target without changing the editor; nil means current. Return
+    (ok, err, session, reason, diagnostics). Reasons can distinguish
+    invalid-target, not-found, ambiguous and storage errors. No current
+    session is an error.
+
+api.session.get(target)
+    Resolve a target through the catalog. Return (ok, err, session,
+    diagnostics). Unlike resolve(), nil does not select the current session.
+
+api.session.get_by_id(id)
+api.session.get_by_name(name)
+api.session.get_by_path(cwd)
+    Return (ok, err, session). Name and path lookups return diagnostics
+    fourth. A healthy lookup with no match returns true, nil, nil.
+    Unrelated corrupt records do not hide a unique healthy match. Duplicate
+    names or project paths return an ambiguity error. Existing symlinks do
+    not invalidate saved paths; matching uses the current real path when
+    available.
+
+api.session.list()
+    Return (ok, err, sessions, diagnostics). A store-wide failure returns
+    false. Sess skips corrupt or incompatible records and reports each in
+    diagnostics. Explicit create and restore report skipped records and
+    check uniqueness against readable ones. Rename and unmatched automatic
+    creation still require a usable catalog.
+
+api.session.preview(target)
+    Return (ok, err, result, diagnostics), where result contains session,
+    snapshot_status, snapshot_available and snapshot_error. This never
+    sources the snapshot or runs a lifecycle operation. A missing or
+    unreadable snapshot is unavailable; a corrupt or incompatible snapshot
+    is invalid. snapshot_error explains why without turning the preview
+    query into a failure.
+
+State and active views                           *sess-api.state* *sess-api.active*
+
+api.state.current(), api.state.prev(), api.state.active()
+    Return defensive copies. vim.g.sess_current_session is the current name
+    or nil. There are no public state setters.
+
+api.state.active_generation()
+    Return a monotonically increasing integer. A captured active snapshot
+    can become stale after a lifecycle mutation.
+
+api.active.snapshot(options?)
+    Return a read-only view with sessions, agents_by_id, focused_by_id,
+    marks_by_id, current_id and diagnostics. A UI can format this view
+    instead of querying sessions, marks and agents separately. Pass
+    { previous_snapshot = snapshot } to keep its marks or agents when the
+    corresponding probe fails. The failure still appears in diagnostics.
+
+api.active.snapshot_async(callback, options)
+    Build the same view, yielding between active sessions. Return a cancel
+    function. Unless cancelled, callback receives the completed view, even
+    when probes fail. Pass { marks = false } for a status-only refresh that
+    can reuse marks already loaded by the UI. Pass { cache = false } to
+    prevent a completed refresh from replacing the cache used by
+    initial_snapshot(). previous_snapshot can preserve the previous agent
+    list when discovery fails.
+
+    Probe failures appear in diagnostics and stale_by_id. If discovery
+    succeeds, the result uses the current agent list even if individual
+    status checks fail. agent_membership_uncertain_by_id flags sessions
+    whose lists may omit agents after discovery failures. An optional
+    { on_error = function(err) end } receives exceptions while building the
+    snapshot or calling the completion callback.
+
+api.active.initial_snapshot()
+    Return an inexpensive session-header view while the UI reads full data.
+
+Picker items                                                  *sess-api.items*
+    api.items.get_items() returns (items, err, diagnostics), including
+    healthy sessions and configured directories. The UI reports diagnostics.
+
+Configuration API                                              *sess-api.opts*
+    api.opts.setup(opts) configures without logging and returns (ok, err).
+    require("sess").setup(opts) logs setup failures for interactive use.
+    api.opts.get() returns a defensive copy; api.opts.is_setup() returns a
+    boolean.
+
+Agent API                                                     *sess-api.agent*
+
+Agents belong to active sessions and are never restored from disk. These
+calls return (ok, err, result, diagnostics) and do not write storage. Returned
+tables are copies. Errors describe target or agent operation failures;
+probe failures are diagnostics. For status detection, see |sess-agents|.
+
+api.agent.register(target, spec)
+    Register an agent for an active session. spec has id and name, optional
+    info and status, and a bufnr target with optional winid. If supplied,
+    winid must contain the buffer.
+
+api.agent.update(target, agent_id, patch)
+    Update the registered agent's fields without changing its ID. Omitted
+    fields keep their values. Changing the buffer clears runtime reports
+    and their sequence state; other changes preserve them.
+
+api.agent.unregister(target, agent_id)
+    Remove the registration and its runtime reports immediately.
+
+api.agent.list(target)
+    List detected and registered agents by agent ID.
+
+api.agent.focus(target, agent_id)
+api.agent.focused(target)
+    Focus an agent in the current session, or query the remembered focused
+    agent for a session. A missing or hidden focus target is a successful
+    operation with an unavailable-target diagnostic.
+
+api.agent.explain(target, agent_id)
+    Return a read-only explanation of the effective status, including its
+    source, bounded sanitized evidence, identity, manifest and matched rule,
+    screen summary, cache state and diagnostics. It never includes raw
+    terminal output. Observation failures appear in both diagnostics and
+    explanation.diagnostics. Ordinary tmux discovery reports identity source
+    "tmux-pane-process-tree"; foreground verification reports
+    "tmux-pane-foreground". A direct terminal can report "job-foreground".
+    A tmux identity PID is the pane leader, and its target is the local
+    terminal buffer.
+
+api.agent.report(target, agent_id, report)
+api.agent.release(target, agent_id, release)
+    Report runtime status for a registered agent with a live target, or
+    release a source so terminal detection can take over. Use
+    { source, seq, status, info?, ttl? } to report and { source, seq } to
+    release. source is bounded, non-empty text without surrounding whitespace
+    or control characters. seq is a non-negative integer. status is idle,
+    working, blocked, done or unknown. Optional info is bounded, and ttl
+    is in seconds, greater than zero and less than 24 hours (default 30).
+
+    Sequences are independent per source. Duplicate or older reports and
+    releases fail without replacing the accepted record. The newest fresh
+    report wins; source name breaks a tie in acceptance time. A current
+    high-confidence screen blocker can override a fresh idle, working or
+    done report. Failed, stale or skipped observations do not override it.
+
+    Released and expired records stay for sequence checks and diagnostics,
+    not for status. explanation.integration describes the selected fresh
+    record, or the newest stale record if none is selected. It includes
+    source, sequence, acceptance and expiry, freshness and release state.
+    Reports never go into session snapshots or storage.
+
+==============================================================================
+Hooks and events                                               *sess-hooks*
+
+Supported hooks: >
+    require("sess").setup({
+        hooks = {
+            before_transition = function(context) end,
+            after_operation = function(context) end,
+        },
+    })
+<
+The create, load, unload and delete calls accept per-call { hooks = {...} }
+overrides. before_transition runs for create, load, unload, restore and
+current-session deletion. Throw an error to abort. The context contains
+{ operation, session, current }, where current is the outgoing session or
+nil. Sess rechecks preconditions after the hook. Editor changes made by a
+hook are not transactional.
+
+after_operation runs after a successful create, load, save, unload, delete,
+restore, rename, pin, mark or unmark. It sees committed state and gets copies
+of the context records. An error adds a diagnostic without undoing the
+operation. The transition guard remains held through hooks and events, so
+recursive lifecycle and agent mutations (including focus) return an
+in-progress error. Read-only queries are still allowed.
+
+User events                                                    *sess-events*
+
+    SessCreated SessLoaded SessSaved SessUnloaded SessDeleted SessRestored
+    SessRenamed SessPinned SessMarked SessUnmarked
+
+Read event.data for { operation, session, current }. operation is lowercase:
+create/load/save/unload/delete/restore/rename/pin/mark/unmark. Mark events
+also contain mark and session_id; replacement adds previous_id. current may
+be nil, and unmarking a stale mark may have a nil session. Changing a payload
+does not change Sess's owned state.
+
+Sess commits state, runs after_operation, then emits the User event. An
+outgoing save emits SessSaved before the destination operation. Create emits
+SessCreated, not SessLoaded. Switching does not unload the outgoing session.
+Explicit unload emits SessUnloaded. Current deletion emits SessUnloaded
+then SessDeleted; other deletions emit only SessDeleted. If removing the
+current session loads the previous one, SessLoaded comes before SessUnloaded
+and both events report the restored session as current. A same-session load
+emits nothing. Persistence during VimLeavePre still runs, but hooks and
+events are skipped during actual exit saves.
+
+Subscriber errors do not turn completed operations into failures. Neovim may
+display them itself. Errors exposed through its API or v:errmsg become
+diagnostics; continuation follows Neovim's autocmd rules. Core code does not
+call vim.notify.
+
+Example statusline/integration observation: >
+    vim.api.nvim_create_autocmd("User", {
+        pattern = { "SessLoaded", "SessCreated", "SessUnloaded", "SessRenamed" },
+        callback = function(event)
+            local current = event.data.current
+            -- Or read vim.g.sess_current_session.
+        end,
+    })
+<
+==============================================================================
+Persistence and failures                                  *sess-persistence*
+
+Session snapshots are executable Vimscript. Never use a store writable by
+untrusted users. Session directories have mode 0700. Sess validates IDs
+before building paths and disables filename expansion and command-bar
+parsing in editor file commands. Core persistence does not build shell calls.
+
+How writes work ~
+
+Sess writes snapshots to unique sibling temporary files and atomically
+renames them after mksession succeeds. A generation or rename failure
+keeps the old snapshot and cleans up the temporary file. v:this_session
+uses the final path. Metadata is also replaced atomically, but not in the
+same transaction. Concurrent writers can lose updates: the last write wins
+and there are no cross-process locks for snapshot and metadata updates.
+Sess fsyncs temporary files, not their containing directory, so an atomic
+rename is not a guarantee of durability after a crash.
+
+On Linux, Darwin and FreeBSD with /proc/self/fd or /dev/fd, Sess walks
+opened storage-directory descriptors using O_DIRECTORY|O_NOFOLLOW and
+adds O_NOFOLLOW for regular-file reads. It writes mksession output through
+the securely created descriptor and executes loaded bytes from the
+same descriptor-relative boundary rather than reopening the snapshot path.
+On other platforms and restricted POSIX environments without those
+primitives, Sess checks existing path components and rejects symlinks. That
+fallback cannot prevent a concurrent replacement between path checks.
+Keep the store private. Filesystem failures are returned by the affected
+operation, as errors or diagnostics as appropriate, rather than making
+setup unusable.
+
+What a failed transition can leave behind ~
+
+Sess validates metadata, directories and snapshots before changing the
+editor and rechecks them after before hooks. It publishes the new state
+only after the editor transition succeeds. On failure it tries to restore
+windows, working-directory scopes and buffer listing. A save of the outgoing
+session might already have succeeded. Cleanup errors are reported. Sess
+cannot undo arbitrary effects of sourced Vimscript or autocommands. A
+metadata error after a successful snapshot write or load is a diagnostic,
+not a rollback of the saved snapshot or editor change.
+
+Before unload teardown, Sess drains queued editor callbacks and rechecks
+buffer identities, modified text and live job IDs after consent and before
+each deletion. New resources or edits require another attempt and new
+consent. Terminal output alone does not invalidate it. If a write fails,
+earlier files may already be saved. If teardown fails, some buffers may
+already be wiped or processes stopped. Sess restores the remaining live
+editor where it can. It does not emit SessUnloaded or remove the active
+record on failure.
+
+:checkhealth sess                                             *sess-health*
+    Inspect setup, storage access, corrupt records, unsupported metadata
+    versions and missing snapshots. This check is read-only. It does not
+    source snapshots, write probes, repair or delete anything.
+
+==============================================================================
+Development                                                *sess-development*
+
+Run `sh tests/run.sh`. Set NVIM_BIN=/path/to/nvim to choose the binary. Each
+case runs in a fresh process with temporary HOME, XDG directories, storage
+and fixtures, without user config, plugins, ShaDa or swap. The runner removes
+temporary data on exit. Telescope is not required. CI runs latest stable only.
+
+Use `stylua path/to/file.lua` to format changed Lua files, or add --check to
+check them without writing. The repository style is in .stylua.toml.
 
 ==============================================================================
 vim:tw=78:ts=8:ft=help:norl:
