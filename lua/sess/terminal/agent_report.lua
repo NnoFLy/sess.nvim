@@ -17,10 +17,6 @@ local function with_lock(callback)
     return result, err or warning
 end
 
-local function identity(process)
-    return { pid = process.pid, start = process.start }
-end
-
 local function no_daemon(process)
     local fd = uv.fs_open("/proc/" .. process.pid .. "/cmdline", "r", 0)
     if not fd then
@@ -140,9 +136,9 @@ local function workload(pane, provider)
         return nil, "Codex reports require an interactive codex --no-daemon process"
     end
     return {
-        server = identity(server),
-        leader = identity(leader),
-        agent = identity(agent),
+        server = { pid = server.pid, start = server.start },
+        leader = { pid = leader.pid, start = leader.start },
+        agent = { pid = agent.pid, start = agent.start },
         pane = pane.pane,
         session = pane.session,
         window = pane.window,
