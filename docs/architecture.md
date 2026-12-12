@@ -36,7 +36,7 @@ before adapters format them for Telescope or other pickers.
 
 ### Public entry points
 
-The setup function, Lua API, user commands, User events, and optional Telescope integration are entry points for consumers. They should delegate behavior rather than implement separate versions of session operations.
+Consumers use the setup function, Lua API, user commands, User events, and optional Telescope integration. These entry points should delegate session operations rather than reimplement them.
 
 ### Session catalog
 

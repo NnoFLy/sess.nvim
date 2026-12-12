@@ -103,6 +103,31 @@ assert(rows[2].display:find("reviewing", 1, true))
 assert(rows[2].display_parts[2].highlight == "SessTestAgent")
 assert(rows[1].ordinal:find(session.metadata.cwd, 1, true))
 
+-- Summaries retain status order with and without a display separator.
+for _, separator in ipairs({ false, "", "|" }) do
+    local symbols = require("sess.ui.icons").for_display({})
+    symbols.separator = separator
+    local summary_rows = require("sess.ui.rows").build_active({
+        sessions = { session },
+        agents_by_id = {
+            wide = {
+                { status = "done" },
+                { status = "working" },
+                { status = "blocked" },
+                { status = "idle" },
+                { status = "invalid" },
+                { status = "working" },
+            },
+        },
+    }, { available_width = 300, symbols = symbols })
+    local expected = "agents: "
+        .. table.concat(
+            { "2 working", "1 idle", "1 blocked", "1 done", "1 unknown" },
+            separator and (" " .. separator .. " ") or " "
+        )
+    assert(summary_rows[1].display:find(expected, 1, true))
+end
+
 local api = require("sess.api")
 local marked_path = fixture.directory("marked")
 local marked_ok, marked_err, marked_session = api.session.create(marked_path, { name = "marked" })

@@ -163,21 +163,13 @@ local function agent_summary(agents, loaded, stale, separator)
     if not next(counts) then
         return "agents: 0"
     end
-    local parts = { "agents:" }
+    local statuses = {}
     for _, state in ipairs({ "working", "idle", "blocked", "done", "unknown" }) do
         if counts[state] then
-            parts[#parts + 1] = tostring(counts[state])
-            parts[#parts + 1] = state
+            statuses[#statuses + 1] = tostring(counts[state]) .. " " .. state
         end
     end
-    if not separator then
-        return table.concat(parts, " ")
-    end
-    local statuses = {}
-    for index = 2, #parts, 2 do
-        statuses[#statuses + 1] = parts[index] .. " " .. parts[index + 1]
-    end
-    return "agents: " .. table.concat(statuses, " " .. separator .. " ")
+    return "agents: " .. table.concat(statuses, separator and (" " .. separator .. " ") or " ")
 end
 
 local function session_path_part(session, options)
