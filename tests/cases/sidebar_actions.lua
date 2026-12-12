@@ -65,6 +65,10 @@ api.agent.focus = function(id, agent)
     calls[#calls + 1] = { "focus", id, agent }
     return true
 end
+api.agent._reveal = function(session_id, agent_id)
+    calls[#calls + 1] = { "reveal", session_id, agent_id }
+    return true
+end
 local notifications = {}
 vim.notify = function(message, level)
     notifications[#notifications + 1] = { message, level }
@@ -113,10 +117,10 @@ end
 local before_focus = #calls
 key("<C-o>")
 fixture.equal(before_focus + 1, #calls) -- focus only, never load first
-fixture.equal({ "focus", "one", "agent" }, calls[#calls])
+fixture.equal({ "reveal", "one", "agent" }, calls[#calls])
 key("<CR>")
 fixture.equal({ "load", "one" }, calls[#calls - 1])
-fixture.equal({ "focus", "one", "agent" }, calls[#calls])
+fixture.equal({ "reveal", "one", "agent" }, calls[#calls])
 -- The working-directory line accepts the session just like the header.
 cursor(4)
 key("<CR>")

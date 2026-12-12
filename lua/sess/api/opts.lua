@@ -17,7 +17,8 @@ local defaults = {
         git = { enabled = true },
         tmux = {
             history_limit = 2000,
-            aliases = {},
+            interactive_commands = false,
+            custom_shell = {},
             agent_resume = false,
             agent_resume_on_reboot = false,
         },
@@ -232,11 +233,31 @@ local function validate_integrations(integrations)
         if
             name ~= "server"
             and name ~= "history_limit"
-            and name ~= "aliases"
+            and name ~= "interactive_commands"
+            and name ~= "custom_shell"
             and name ~= "agent_resume"
             and name ~= "agent_resume_on_reboot"
         then
             return false, "unknown tmux integration option: " .. tostring(name)
+        end
+    end
+    if type(tmux.interactive_commands) ~= "boolean" then
+        return false, "integrations.tmux.interactive_commands must be a boolean"
+    end
+    local custom_shell = tmux.custom_shell
+    if type(custom_shell) ~= "table" then
+        return false, "integrations.tmux.custom_shell must be a table"
+    end
+    for name, value in pairs(custom_shell) do
+        if name ~= "shell" and name ~= "script_file" and name ~= "script" then
+            return false, "unknown custom_shell option: " .. tostring(name)
+        end
+        if
+            type(value) ~= "string"
+            or value:find("\0", 1, true)
+            or (value == "" and name ~= "script")
+        then
+            return false, "integrations.tmux.custom_shell." .. name .. " must be a valid string"
         end
     end
     if type(tmux.agent_resume) ~= "boolean" then
@@ -265,21 +286,6 @@ local function validate_integrations(integrations)
     local limit = tmux.history_limit
     if type(limit) ~= "number" or limit < 0 or limit > 100000 or limit % 1 ~= 0 then
         return false, "integrations.tmux.history_limit must be an integer from 0 to 100000"
-    end
-    local aliases = tmux.aliases
-    if type(aliases) ~= "table" then
-        return false, "integrations.tmux.aliases must be a table"
-    end
-    for name, body in pairs(aliases) do
-        if type(name) ~= "string" or not name:match("^[a-zA-Z_][a-zA-Z0-9_]*$") then
-            return false, "integrations.tmux.aliases keys must be shell identifiers"
-        end
-        if name == "sess_editor" then
-            return false, "integrations.tmux.aliases cannot redefine sess_editor"
-        end
-        if type(body) ~= "string" or body:find("\0", 1, true) then
-            return false, "integrations.tmux.aliases values must be shell function bodies"
-        end
     end
     return true
 end

@@ -1258,7 +1258,8 @@ local function accept()
             return false, err, nil, diagnostics
         end
         if agent_id then
-            local focused, focus_err, _, focus_values = api.agent.focus(session.id, agent_id)
+            local show_agent = row.kind == "agent" and api.agent._reveal or api.agent.focus
+            local focused, focus_err, _, focus_values = show_agent(session.id, agent_id)
             vim.list_extend(diagnostics, focus_values or {})
             -- Loading may already have committed; a focus failure is feedback,
             -- not a failed/rolled-back session switch.
@@ -1285,7 +1286,7 @@ local function focus_agent()
             end
             return api.agent._focus_in_window(session.id, row.agent_id, win)
         end
-        return api.agent.focus(session.id, row.agent_id)
+        return api.agent._reveal(session.id, row.agent_id)
     end)
 end
 
@@ -2293,6 +2294,7 @@ local tab_events = {
     "WinEnter",
     "WinClosed",
     "BufEnter",
+    "BufWinEnter",
     "BufFilePost",
     "TermOpen",
     "TermRequest",

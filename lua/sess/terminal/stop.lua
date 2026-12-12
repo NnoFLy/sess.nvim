@@ -107,6 +107,14 @@ function M.run(expected)
             return false, identity_err or "terminal workload process changed before Stop"
         end
 
+        if verified.interactive and not verified.agent_terminal and not verified.legacy then
+            -- Explicit Stop and unload keep the result even for a disposable shell.
+            local retained, retain_err = tmux.retain_on_exit(verified)
+            if not retained then
+                return false, retain_err
+            end
+        end
+
         -- Pin jobs while the pane leader establishes session ownership. Signal
         -- the leader first so a supervising shell cannot replace killed jobs.
         local stopped, stop_err, leader_signalled = signal(api, fd, signals.SIGKILL)

@@ -814,7 +814,7 @@ function M.list(target)
     return ok, err, result, diagnostics
 end
 
-local function focus(target, agent_id, preferred_win)
+local function focus(target, agent_id, preferred_win, reveal)
     if scope.is_busy() then return false, "session transition already in progress" end
     local item, err, _, diagnostics = resolve(target)
     if not item then return false, err, nil, diagnostics end
@@ -845,9 +845,15 @@ local function focus(target, agent_id, preferred_win)
     then
         return false, "agent window is no longer available", nil, diagnostics
     end
+    if reveal and not target_available(agent) then
+        return false, "agent target is unavailable", nil, diagnostics
+    end
     local focused, win_or_err =
-        editor.focus_buffer(agent.target.bufnr, preferred_win or agent.target.winid)
+        editor.focus_buffer(agent.target.bufnr, preferred_win or agent.target.winid, reveal)
     if not focused then
+        if reveal then
+            return false, win_or_err or "agent target is unavailable", nil, diagnostics
+        end
         return true, nil, agent, vim.list_extend(diagnostics or {}, { win_or_err or "agent target is unavailable" })
     end
 
@@ -872,6 +878,10 @@ end
 
 function M._focus_in_window(target, agent_id, win)
     return focus(target, agent_id, win)
+end
+
+function M._reveal(target, agent_id)
+    return focus(target, agent_id, nil, true)
 end
 
 local function bounded_text(value, limit)

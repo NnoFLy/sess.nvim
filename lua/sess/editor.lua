@@ -1238,8 +1238,8 @@ function M.write_snapshot(snapshot_path, legacy_item, fd)
     end)
 end
 
--- Focus an existing visible buffer without creating windows or loading files.
-function M.focus_buffer(bufnr, preferred_winid)
+-- Reuse an existing window. Open a tab only if requested and no window shows the buffer.
+function M.focus_buffer(bufnr, preferred_winid, open_tab)
     local valid, is_valid = pcall(vim.api.nvim_buf_is_valid, bufnr)
     if not valid or not is_valid then
         return false, "buffer is unavailable"
@@ -1287,6 +1287,16 @@ function M.focus_buffer(bufnr, preferred_winid)
         end
     end
 
+    if open_tab then
+        local ok, err = pcall(vim.cmd, "tab sbuffer " .. bufnr)
+        if not ok then
+            return false, tostring(err)
+        end
+        local win = vim.api.nvim_get_current_win()
+        if contains(win) then
+            return true, win
+        end
+    end
     return false, "agent target is unavailable"
 end
 

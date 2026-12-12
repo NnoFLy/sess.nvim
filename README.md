@@ -72,6 +72,11 @@ session and `◆` marks the previous one. Session headers show Git status when
 available. Set `integrations.git.enabled = false` to skip Git checks, which may
 run repository-configured filters.
 
+An expanded session lists agents below its tabs if they aren't shown on a tab
+row. Press `<CR>` or double-click an agent row to focus its window, even in
+another tab. If the buffer is hidden, Sess opens it in a new tab without
+restarting the agent.
+
 From an editing window, `:Sess next` and `:Sess prev` switch sessions in sidebar
 order, even with the sidebar closed. With the sidebar focused, they move the
 selection instead. Use `:Sess move up` and `:Sess move down` to change the order.
@@ -145,6 +150,8 @@ require("sess").setup({
         tmux = {
             server = nil,
             history_limit = 2000,
+            interactive_commands = false,
+            custom_shell = {},
             agent_resume = false,
             agent_resume_on_reboot = false,
         },
@@ -231,6 +238,37 @@ Use `:Sess term` inside a session to start a shell backed by tmux, or pass a
 command to run. The terminal starts in your window's working directory and
 opens in a tab. Use `:vert Sess term` or `:hor Sess term` for a split instead.
 
+By default, `:Sess term <command>` uses Neovim's `shell` and `shellcmdflag`.
+Set `integrations.tmux.interactive_commands = true` to run commands in an
+interactive Bash, Zsh, or Fish shell. The shell reads its usual startup files
+unless you configure `custom_shell`. Startup scripts can print output or ask
+for input before the command runs.
+
+### Custom shell startup
+
+Set `integrations.tmux.custom_shell.shell` to `bash`, `zsh`, `fish`, or the
+path to one of those executables. Sess skips the normal user startup files.
+It sources `script_file` first, then runs `script` in the same shell, so
+functions and environment changes remain available. Both fields are optional.
+
+```lua
+integrations = {
+    tmux = {
+        interactive_commands = true, -- also use this setup for :Sess term <command>
+        custom_shell = {
+            shell = "bash",
+            script_file = vim.fn.expand("~/.bashrc"), -- opt in to .bashrc
+            script = [[
+                gs() { git status "$@"; }
+            ]],
+        },
+    },
+}
+```
+
+If `shell` is unset, Sess ignores both scripts. These settings apply only to
+new panes.
+
 | Task | How |
 | --- | --- |
 | Reconnect to a running terminal | `:Sess terms` for this session or `:Sess terms all` across sessions. |
@@ -238,10 +276,15 @@ opens in a tab. Use `:vert Sess term` or `:hor Sess term` for a split instead.
 | End a workload but keep its output | **Stop** in `:Sess terms`. **Remove** discards the pane and its history. |
 
 Closing a terminal view, switching sessions, or quitting Neovim leaves the
-workload running. It still depends on the tmux server, so a reboot loses the
-workload and its scrollback. Unloading asks before stopping workloads;
-deleting asks before removing their history. Restoring a deleted session can't
-recover that history.
+workload running. When a newly created interactive shell exits or is killed,
+tmux removes its session and scrollback, even if no editor is attached.
+Commands and shells configured for agent recovery retain completed history.
+Already-retained panes are not removed automatically; use **Remove** in
+`:Sess terms`.
+
+A reboot loses the workload and its scrollback. Unloading asks before stopping
+workloads; deleting asks before removing their history. Restoring a deleted
+session can't recover that history.
 
 Persistent terminals require the options used by tmux 3.8. Keep tmux's global
 `exit-unattached` option off. Safe Stop requires Linux with pidfd support.
@@ -295,48 +338,6 @@ same host, also set `integrations.tmux.agent_resume_on_reboot = true`. Recovery
 runs when Sess loads the session, not at system boot. After a same-boot tmux
 crash, use **Resume** manually. See `:help sess-agent-resume` for eligibility
 rules and failed launches.
-
-<details>
-<summary>Configure a Bash alias to open files in the attached Neovim</summary>
-
-#### Shell aliases
-
-`integrations.tmux.aliases` maps command names to Bash function bodies in new
-interactive Bash panes. The example uses `sess_editor` to open files in the
-Neovim instance that last attached to the pane. It falls back to launching
-`nvim` normally if the editor is unreachable, no arguments are supplied, or
-an argument is an option.
-
-```lua
-require("sess").setup({
-    integrations = {
-        tmux = {
-            aliases = {
-                nvim = [[
-local editor path
-local -a files=()
-for path in "$@"; do
-    case "$path" in
-        ''|-*|+*) command nvim "$@"; return ;;
-        /*) files+=("$path") ;;
-        *) files+=("$PWD/$path") ;;
-    esac
-done
-
-if (( $# > 0 )) && editor=$(sess_editor) &&
-    command nvim --server "$editor" --remote-expr 1 >/dev/null 2>&1; then
-    command nvim --clean --cmd cquit --server "$editor" --remote-tab "${files[@]}"
-else
-    command nvim "$@"
-fi
-]],
-            },
-        },
-    },
-})
-```
-
-</details>
 
 ## Telescope picker
 

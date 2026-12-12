@@ -46,7 +46,8 @@ use the defaults below. Unknown options are rejected.
             tmux = {
                 server = nil,
                 history_limit = 2000,
-                aliases = {},
+                interactive_commands = false,
+                custom_shell = {},
                 agent_resume = false,
                 agent_resume_on_reboot = false,
             },
@@ -354,9 +355,9 @@ Commands                                                     *sess-commands*
 
 :Sess term [command]                                         *:Sess-term*
     Start a persistent terminal from the originating window's working
-    directory. With no command, start 'shell'. To run a command, Sess passes
-    the text to 'shell' with 'shellcmdflag', so shell quoting, expansion,
-    pipes and redirection work.
+    directory. By default, use 'shell' and pass any command with 'shellcmdflag'
+    so quoting, expansion, pipes and redirection work. To override this, see
+    |sess-tmux-custom-shell|.
 
     The view opens in a new tab by default. Use :vert Sess term for a
     vertical split, :hor Sess term for a horizontal split, or :tab Sess term
@@ -584,6 +585,11 @@ The name follows the layout on switches and persists for tabs included in
 snapshots. Tabs containing only managed terminal or history views keep their
 names during in-process switches. See also |sess-tabline|.
 
+An expanded session lists agents below its tabs if they are not shown on a
+tab row, including agents in hidden buffers or unfocused splits. Opening an
+agent row focuses its window, even in another tab. If no window shows the
+buffer, Sess opens it in a new tab.
+
 Shortcuts ~
 
 Session actions work on either header line and on child rows, which target
@@ -596,8 +602,9 @@ the former copy shortcut: >lua
     Default key     sidebar.keymaps entry and action ~
       <CR>          accept
                       Open the selected tab, switching sessions if needed.
-                      On session and agent rows, load the session and focus
-                      the selected or remembered agent if present.
+                      On an agent row, load its session if needed and reveal
+                      the agent. On a session header, load the session and
+                      focus its remembered agent if present.
       <Tab>         toggle_expansion
                       Expand or collapse the session at the cursor.
       <S-Tab>       toggle_all
@@ -625,8 +632,8 @@ the former copy shortcut: >lua
                       Copy the parent's full directory to the + register.
                       Clipboard errors are reported.
       <C-o>         focus_agent
-                      Focus the selected agent in the current session or
-                      the editing window of the selected tab.
+                      Reveal the selected agent in the current session. On
+                      a tab row, focus the agent in that tab's editing window.
       ?             help
                       Open scrollable help. Available actions come first;
                       unavailable ones (including disabled mouse actions)
@@ -946,16 +953,31 @@ integrations.tmux.history_limit is an integer from 0 to 100,000 (default
 captures. Existing panes keep their original tmux retention. Zero captures
 only the visible pane and disables history retention for new panes.
 
-integrations.tmux.aliases maps shell identifiers to Bash function bodies.
-The default is an empty table. Sess installs functions after ~/.bashrc,
-replacing aliases of the same name. This applies only to new interactive
-:Sess term panes using Bash without extra shell arguments. Reattaching and
-explicit commands do not install these functions.
+integrations.tmux.interactive_commands is a boolean (default false). When
+true and no custom shell is set, :Sess term {command} adds -i before
+'shellcmdflag' for Bash, Zsh, and Fish so their interactive startup files
+run. Sess does not add login mode. Other shells and :Sess term without a
+command are unchanged.
 
-In those Bash shells, `sess_editor` prints the local Neovim socket path for
-the last Sess attachment, or returns nonzero if no socket was recorded. It
-does not test whether the editor is reachable. The name is reserved. The
-README includes an example of opening a file in that editor.
+Custom shell startup                                  *sess-tmux-custom-shell*
+
+integrations.tmux.custom_shell is a table with three optional fields:
+
+  shell        Executable name or path for Bash, Zsh, or Fish.
+  script_file  Shell file to source. Relative paths start at the pane's
+               initial working directory. Expand ~/ yourself.
+  script       Inline shell code, run after script_file in the same shell.
+
+If shell is unset, Sess ignores both script fields. Otherwise, :Sess term
+uses the custom shell. :Sess term {command} uses it only when
+interactive_commands is true, passing -c instead of 'shellcmdflag'. Neither
+setting changes existing panes or agent recovery.
+
+Custom shells do not read their usual user startup files. To load one, set
+script_file explicitly. Zsh still reads its mandatory global zshenv. An
+unavailable executable or unreadable script_file prevents pane creation.
+Startup code can print output, prompt for input, or change the working
+directory before the command runs.
 
 Open, reconnect and inspect output ~
 
@@ -965,12 +987,18 @@ views and keeps existing live ones. Discovery and attachment failures do
 not undo a load; they appear in its diagnostics. Use |:Sess-terms| to open a
 running terminal or its retained output.
 
-When an interactive shell exits, its live view closes. A command view
-keeps the final output. Press Enter in Terminal mode to close it, or use
-CTRL-\ CTRL-N to inspect it in Normal mode. In the last window, closing
-the view deletes the terminal buffer but leaves Neovim open. Tmux retains
-the result and history until the pane is removed. Completed terminals do
-not appear in the running-terminal picker.
+When an interactive shell exits, its live view closes. For new shells without
+agent recovery, tmux also removes the session and scrollback when the shell
+exits or is killed, even if no editor is attached. Closing only the view
+leaves the shell running. Stop and confirmed unload still retain history.
+Previously retained panes stay available until explicitly removed.
+
+A command view keeps the final output. Press Enter in Terminal mode to close
+it, or use CTRL-\ CTRL-N to inspect it in Normal mode. In the last window,
+closing the view deletes the terminal buffer but leaves Neovim open. Tmux
+keeps the result and history of commands and agent-recovery panes until the
+pane is removed. Completed terminals do not appear in the running-terminal
+picker.
 
 While the workload runs, CTRL-\ CTRL-N or wheel-up in the focused terminal
 opens its retained output in Normal mode in the same window. Wheel-up

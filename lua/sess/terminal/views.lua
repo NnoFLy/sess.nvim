@@ -274,7 +274,10 @@ local function watch_pane(buf, association)
             watch_pane(buf, association)
             return
         end
-        if not active(association) then
+        local client_active = active(association)
+        -- An ordinary shell's pane can disappear before its client exits.
+        -- Check once more after detachment, without treating detachment itself as completion.
+        if not client_active and not association.record.interactive then
             return
         end
 
@@ -307,7 +310,7 @@ local function watch_pane(buf, association)
                 else
                     mark_completed(association)
                 end
-            else
+            elseif client_active then
                 watch_pane(buf, association)
             end
             if record and record.cwd and record.cwd ~= association.cwd then

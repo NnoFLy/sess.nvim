@@ -25,6 +25,13 @@ local function session_buffers(session_id)
     end
 
     if state.is_current_session(session_id) then
+        -- Include hidden, listed terminals. Session switches unlist parked buffers.
+        for _, bufnr in ipairs(vim.api.nvim_list_bufs()) do
+            local options = vim.bo[bufnr]
+            if options.buftype == "terminal" and options.buflisted then
+                add(bufnr)
+            end
+        end
         for _, win in ipairs(vim.api.nvim_list_wins()) do
             local ok, bufnr = pcall(vim.api.nvim_win_get_buf, win)
             if ok then add(bufnr) end

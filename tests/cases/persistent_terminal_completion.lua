@@ -65,21 +65,36 @@ local ok, err = xpcall(function()
     assert(vim.bo[file].modified)
     fixture.equal(1, #vim.api.nvim_list_tabpages())
 
-    local completed = assert(operations.list())[1]
-    fixture.equal(record.id, completed.id)
-    fixture.equal(0, completed.status)
-    local scrollback, scrollback_err = tmux.capture_scrollback(record)
-    assert(not scrollback and scrollback_err:find("has completed", 1, true))
-    assert(assert(tmux.capture(completed)):find("FINAL OUTPUT", 1, true))
+    local function session_exists(terminal)
+        return vim.system({ "tmux", "-L", "default", "has-session", "-t", "=" .. terminal.name })
+            :wait(1000).code == 0
+    end
+    assert(not session_exists(record), "the finished shell left a tmux session behind")
+    fixture.equal({}, assert(operations.list()))
     vim.bo[file].modified = false
     assert(api.session.load("owner"))
     fixture.equal(1, #vim.api.nvim_list_tabpages())
-    assert(operations.act("history", completed))
-    local history = vim.api.nvim_get_current_buf()
-    assert(vim.wait(500, function()
-        local lines = vim.api.nvim_buf_get_lines(history, 0, -1, false)
-        return table.concat(lines, "\n"):find("FINAL OUTPUT", 1, true)
-    end))
+
+    local opened, open_err, detached = operations.create("")
+    assert(opened, open_err)
+    vim.api.nvim_buf_delete(vim.api.nvim_get_current_buf(), { force = true })
+    local other = assert(tmux.create("owner", cwd, vim.o.shell, ""))
+    assert(session_exists(detached) and session_exists(other))
+    assert(vim.uv.kill(detached.pid, "sigkill"))
+    assert(
+        vim.wait(3000, function()
+            return not session_exists(detached)
+        end),
+        "killing a detached shell left a tmux session behind"
+    )
+    assert(session_exists(other), "shell exit removed an unrelated tmux session")
+    if vim.uv.os_uname().sysname == "Linux" then
+        assert(operations.act("stop", other, function()
+            return true
+        end))
+        local retained = assert(tmux.resolve(other))
+        assert(not retained.running and retained.signal == 9, vim.inspect(retained))
+    end
 
     local running, run_err = operations.create("read done; printf 'COMMAND OUTPUT\\n'; exit 8")
     assert(running, run_err)

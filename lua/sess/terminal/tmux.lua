@@ -191,6 +191,12 @@ function M.same(a, b)
         )
 end
 
+local function no_sessions(err)
+    return err == "tmux: no sessions"
+        or err:match("^tmux: no server running on ")
+        or err:match("^tmux: error connecting to .* %(No such file or directory%)$")
+end
+
 local function discover(owner, prefix, socket, found, diagnostics)
     local output, err = run({
         "-N",
@@ -202,11 +208,7 @@ local function discover(owner, prefix, socket, found, diagnostics)
         "#{m:" .. prefix .. "*,#{session_name}}",
     }, socket)
     if not output then
-        if
-            err == "tmux: no sessions"
-            or err:match("^tmux: no server running on ")
-            or err:match("^tmux: error connecting to .* %(No such file or directory%)$")
-        then
+        if no_sessions(err) then
             return true
         end
         return nil, err
@@ -363,9 +365,10 @@ function M.check_completion(expected, callback)
     end
     local on_exit = vim.schedule_wrap(function(result)
         if result.code ~= 0 or not result.stdout then
+            local err = vim.trim(result.stderr or "")
             local missing = result.code == 1
-                and vim.trim(result.stderr or "") == "can't find pane: " .. expected.pane
-            callback(false, nil, missing)
+                and (err == "can't find pane: " .. expected.pane or no_sessions("tmux: " .. err))
+            callback(expected.interactive and not not missing, nil, missing)
             return
         end
         local value = resolve_output(expected, result.stdout, prefix, socket)
@@ -563,10 +566,11 @@ end
 local launch = [=[
 cwd=${1%x}
 rc=${2%x}
-root=${3%x}
-report=${4%x}
-nvim=${5%x}
-shift 5
+startup=${3%x}
+root=${4%x}
+report=${5%x}
+nvim=${6%x}
+shift 6
 unset NVIM NVIM_LISTEN_ADDRESS
 unset SESS_AGENT_ROOT SESS_AGENT_REPORT SESS_AGENT_NVIM
 if [ -n "$root" ]; then
@@ -580,16 +584,28 @@ while [ "$count" -gt 0 ]; do
     set -- "$@" "$arg"
     count=$((count - 1))
 done
-if [ -n "$rc" ]; then
+case "$startup" in
+bash)
     exec "$@" 3<<SESS_BASHRC
 $rc
 SESS_BASHRC
-fi
+    ;;
+zsh)
+    dir=$(mktemp -d "${TMPDIR:-/tmp}/sess-zsh.XXXXXXXXXX") || exit 126
+    if ! (umask 077; printf '%s\n' "$rc" > "$dir/.zshrc"); then
+        rm -f -- "$dir/.zshrc"
+        rmdir -- "$dir"
+        exit 126
+    fi
+    export SESS_SAVED_ZDOTDIR="${ZDOTDIR-}" SESS_HAD_ZDOTDIR="${ZDOTDIR+x}"
+    export ZDOTDIR="$dir"
+    ;;
+esac
 exec "$@"
 ]=]
 
 local env_with_chdir
-local function launch_args(cwd, bash_rc, recovery)
+local function launch_args(cwd, startup, recovery)
     if env_with_chdir == nil then
         local ok, supported = pcall(function()
             local process = vim.system({ "/usr/bin/env", "-C", "/", "/bin/sh", "-c", ":" })
@@ -604,7 +620,8 @@ local function launch_args(cwd, bash_rc, recovery)
         launch,
         "sess-terminal",
         cwd .. "x",
-        (bash_rc or "") .. "x",
+        (startup and startup.script or "") .. "x",
+        (startup and startup.mode or "") .. "x",
         (recovery and recovery.root or "") .. "x",
         (recovery and recovery.report or "") .. "x",
         (recovery and vim.v.progpath or "") .. "x",
@@ -651,41 +668,6 @@ local function hex(value)
     end))
 end
 
-local editor_option = "@sess-editor"
-
-local function bash_alias_rc(aliases)
-    local lines = {
-        -- Bash has opened its own copy of this descriptor to read the rc file.
-        [=[
-exec 3<&-
-if [[ -r ~/.bashrc ]]; then
-    builtin source ~/.bashrc
-fi
-builtin unalias sess_editor 2>/dev/null || true
-function sess_editor {
-    local socket=${TMUX-} encoded address= byte
-    [[ -n "$socket" && -n "${TMUX_PANE-}" ]] || return 1
-    socket=${socket%,*}
-    encoded=$(command tmux -S "${socket%,*}" -N show-options -pqv -t "$TMUX_PANE" @sess-editor) || return 1
-    [[ "$encoded" =~ ^([0-9a-f]{2})+$ ]] || return 1
-    while [[ -n "$encoded" ]]; do
-        printf -v byte '%b' "\\x${encoded:0:2}"
-        address+=$byte
-        encoded=${encoded:2}
-    done
-    printf '%s\n' "$address"
-}
-]=],
-    }
-    local names = vim.tbl_keys(aliases)
-    table.sort(names)
-    for _, name in ipairs(names) do
-        lines[#lines + 1] = "builtin unalias " .. name .. " 2>/dev/null || true"
-        lines[#lines + 1] = "function " .. name .. " {\n:\n" .. aliases[name] .. "\n}"
-    end
-    return table.concat(lines, "\n")
-end
-
 function M.allocate_id()
     local random, err = uv.random(16)
     if not random then
@@ -694,7 +676,7 @@ function M.allocate_id()
     return hex(random)
 end
 
-local function create(owner, cwd, command, shell_args, bash_rc, recovery)
+local function create(owner, cwd, command, shell_args, startup, recovery)
     if not (uv.getuid and uv.getuid()) then
         return nil, "persistent terminals require a local Unix session store"
     end
@@ -765,16 +747,13 @@ local function create(owner, cwd, command, shell_args, bash_rc, recovery)
         "-t",
         target .. "{start}",
     })
-    vim.list_extend(args, launch_args(cwd, bash_rc, recovery))
+    vim.list_extend(args, launch_args(cwd, startup, recovery))
     vim.list_extend(
         args,
         vim.tbl_map(function(arg)
             return arg .. "x"
         end, shell_args)
     )
-    if bash_rc then
-        vim.list_extend(args, { ";", "set-option", "-p", "-t", target, editor_option, "enabled" })
-    end
     vim.list_extend(args, {
         ";",
         "set-option",
@@ -782,7 +761,7 @@ local function create(owner, cwd, command, shell_args, bash_rc, recovery)
         "-t",
         target,
         "remain-on-exit",
-        "on",
+        (command ~= "" or recovery) and "on" or "off",
         ";",
         "set-option",
         "-w",
@@ -817,23 +796,103 @@ local function create(owner, cwd, command, shell_args, bash_rc, recovery)
             .. "; check :Sess terms before retrying"
 end
 
+local function supports_interactive_startup(name)
+    return name == "bash" or name == "zsh" or name == "fish"
+end
+
+local function custom_shell_startup(custom, cwd, name, args)
+    if not supports_interactive_startup(name) then
+        return nil, "custom_shell.shell must be a bash, zsh, or fish executable"
+    end
+
+    local source = ""
+    if custom.script_file then
+        local path = custom.script_file
+        if path:sub(1, 1) ~= "/" then
+            if type(cwd) ~= "string" or cwd:sub(1, 1) ~= "/" then
+                return nil, "custom_shell.script_file requires a valid terminal cwd"
+            end
+            path = cwd .. "/" .. path
+        end
+        local stat = uv.fs_stat(path)
+        if not stat or stat.type ~= "file" or vim.fn.filereadable(path) ~= 1 then
+            return nil, "cannot read custom_shell.script_file: " .. path
+        end
+        if name == "fish" then
+            local quoted = "'" .. path:gsub("\\", "\\\\"):gsub("'", "\\'") .. "'"
+            source = ("builtin test -r %s; or exit 126\nbuiltin source %s\n"):format(quoted, quoted)
+        else
+            local quoted = "'" .. path:gsub("'", "'\\''") .. "'"
+            source = ("[[ -r %s ]] || exit 126\nbuiltin source %s\n"):format(quoted, quoted)
+        end
+    end
+
+    local script = source .. (custom.script or "")
+    if name == "bash" then
+        vim.list_extend(args, { "--noprofile", "--rcfile", "/dev/fd/3", "-i" })
+        return { mode = "bash", script = "exec 3<&-\n" .. script }
+    end
+    if name == "fish" then
+        vim.list_extend(args, { "--no-config", "-i" })
+        if script ~= "" then
+            vim.list_extend(args, { "-C", script })
+        end
+        return {}
+    end
+
+    -- Zsh has no rcfile flag. Its private .zshrc is already open when it
+    -- restores ZDOTDIR and removes the temporary directory.
+    vim.list_extend(args, { "-d", "-i" })
+    return {
+        mode = "zsh",
+        script = [=[
+if ! command rm -f -- "$ZDOTDIR/.zshrc" || ! command rmdir -- "$ZDOTDIR"; then
+    exit 126
+fi
+if [[ -n "$SESS_HAD_ZDOTDIR" ]]; then
+    export ZDOTDIR="$SESS_SAVED_ZDOTDIR"
+else
+    unset ZDOTDIR
+fi
+unset SESS_HAD_ZDOTDIR SESS_SAVED_ZDOTDIR
+]=] .. script,
+    }
+end
+
 function M.create(owner, cwd, shell, command, command_flags, recovery)
-    local shell_args = shell_words(shell)
-    local executable = shell_args[1] and vim.fn.exepath(shell_args[1]) or ""
-    if executable == "" or type(command) ~= "string" then
+    if type(command) ~= "string" then
         return nil, "persistent terminal requires a valid shell executable and command"
     end
+    local config = opts.get().integrations.tmux
+    local custom = config.custom_shell
+    local use_custom = custom.shell and (command == "" or config.interactive_commands)
+    local shell_args = use_custom and { custom.shell } or shell_words(shell)
+    local executable = shell_args[1] and vim.fn.exepath(shell_args[1]) or ""
+    if executable == "" then
+        return nil,
+            use_custom and "cannot find custom_shell.shell: " .. custom.shell
+                or "persistent terminal requires a valid shell executable and command"
+    end
     shell_args[1] = vim.fn.fnamemodify(executable, ":p")
-    local bash_rc
-    local aliases = opts.get().integrations.tmux.aliases
-    if command ~= "" then
+    local startup
+    local name = vim.fs.basename(shell_args[1])
+    if use_custom then
+        local err
+        startup, err = custom_shell_startup(custom, cwd, name, shell_args)
+        if not startup then
+            return nil, err
+        end
+        if command ~= "" then
+            vim.list_extend(shell_args, { "-c", command })
+        end
+    elseif command ~= "" then
+        if config.interactive_commands and supports_interactive_startup(name) then
+            shell_args[#shell_args + 1] = "-i"
+        end
         vim.list_extend(shell_args, shell_words(command_flags or "-c"))
         shell_args[#shell_args + 1] = command
-    elseif next(aliases) and #shell_args == 1 and vim.fs.basename(shell_args[1]) == "bash" then
-        bash_rc = bash_alias_rc(aliases)
-        vim.list_extend(shell_args, { "--rcfile", "/dev/fd/3", "-i" })
     end
-    return create(owner, cwd, command, shell_args, bash_rc, recovery)
+    return create(owner, cwd, command, shell_args, startup, recovery)
 end
 
 function M.resume(owner, cwd, args, recovery)
@@ -903,16 +962,7 @@ function M.attach(expected)
         .. target
         .. " key-table root; set-option -t "
         .. target
-        .. " mouse on; "
-    -- Keep the target in the pane, not in the persistent shell's environment.
-    -- Hex lets even socket paths with spaces cross tmux's command parser intact.
-    local address = vim.v.servername
-    local value = address:sub(1, 1) == "/" and not address:find("%c") and hex(address) or "enabled"
-    local pane = expected.pane
-    local set_editor = ("set-option -p -t %s %s %s"):format(pane, editor_option, value)
-    action = action
-        .. ("if-shell -F -t %s '#{!=:#{%s},}' '%s'; "):format(pane, editor_option, set_editor)
-        .. "attach-session -E -t ="
+        .. " mouse on; attach-session -E -t ="
         .. expected.name
     local args, err = guarded(expected, action, "running")
     return args, err
@@ -945,6 +995,14 @@ local function execute(expected, action, required_state)
         return nil, "persistent terminal changed: " .. expected.id
     end
     return output
+end
+
+function M.retain_on_exit(expected)
+    return execute(
+        expected,
+        "set-option -w -t " .. expected.pane .. " remain-on-exit on",
+        "running"
+    )
 end
 
 function M.observer_status(actual, socket, failed)
