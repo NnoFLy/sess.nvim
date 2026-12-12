@@ -1,0 +1,9 @@
+#!/bin/sh
+
+# Unmanaged panes may also invoke a provider's user-level hook.
+[ -n "${SESS_AGENT_ROOT-}" ] || exit 0
+case "$0" in
+    /*) helper=$0 ;;
+    *) helper=$PWD/$0 ;;
+esac
+exec "${SESS_AGENT_NVIM:-nvim}" --headless -u NONE -i NONE --noplugin -n -l "$helper.lua" "$@"

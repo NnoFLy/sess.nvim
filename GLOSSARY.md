@@ -27,6 +27,12 @@ A terminal owned by one session whose live process can continue running after th
 **Terminal view**:
 An editor buffer through which a persistent terminal is displayed and controlled. One persistent terminal may have views in multiple editor instances.
 
+**Agent conversation reference**:
+An identifier reported by a provider and used by its CLI to reopen the conversation. Pi's reference includes the session file path and the ID in its header.
+
+**Agent conversation recovery**:
+An explicit Resume action in `:Sess terms recover` that reopens the last reported conversation in a replacement pane after verified tmux and workload loss.
+
 **Resume state**:
 The remembered active-session set, its order, and the current-session selection from a previous editor instance. It describes which contexts to resume, rather than containing their editor state.
 _Avoid_: All saved sessions, whole-editor snapshot

@@ -13,7 +13,10 @@ local defaults = {
     exclude_filetypes = { "gitcommit" },
     store_path = vim.fn.stdpath("data") .. "/sess.nvim",
     hooks = {},
-    integrations = { git = { enabled = true }, tmux = { history_limit = 2000, aliases = {} } },
+    integrations = {
+        git = { enabled = true },
+        tmux = { history_limit = 2000, aliases = {}, agent_resume = false },
+    },
     marks = {
         enabled = true,
         keymaps = {
@@ -221,9 +224,17 @@ local function validate_integrations(integrations)
         return false, "integrations.tmux must be a table"
     end
     for name in pairs(tmux) do
-        if name ~= "server" and name ~= "history_limit" and name ~= "aliases" then
+        if
+            name ~= "server"
+            and name ~= "history_limit"
+            and name ~= "aliases"
+            and name ~= "agent_resume"
+        then
             return false, "unknown tmux integration option: " .. tostring(name)
         end
+    end
+    if type(tmux.agent_resume) ~= "boolean" then
+        return false, "integrations.tmux.agent_resume must be a boolean"
     end
     local server = tmux.server
     if

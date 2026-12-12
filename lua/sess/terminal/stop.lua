@@ -1,3 +1,4 @@
+local linux = require("sess.terminal.linux")
 local tmux = require("sess.terminal.tmux")
 
 local M = {}
@@ -23,30 +24,6 @@ local function pidfds()
     return api
 end
 
-local function process(pid)
-    local file, err, code = uv.fs_open("/proc/" .. pid .. "/stat", "r", 0)
-    if not file then
-        return nil, code ~= "ENOENT" and code ~= "ESRCH" and err or nil
-    end
-    local raw, read_err, read_code = uv.fs_read(file, 8192, 0)
-    uv.fs_close(file)
-    if not raw then
-        return nil, read_code ~= "ESRCH" and read_err or nil
-    end
-    local fields = raw:match("^%d+ %(.+%) (.+)$")
-    fields = fields and vim.split(fields, " ", { plain = true, trimempty = true })
-    if not fields or not fields[20] then
-        return nil, "cannot read the identity of process " .. pid
-    end
-    return {
-        pid = pid,
-        state = fields[1],
-        parent = tonumber(fields[2]),
-        session = tonumber(fields[4]),
-        start = fields[20],
-    }
-end
-
 local function open(api, entry)
     local fd = api.open(entry.pid, 0)
     if fd < 0 then
@@ -57,7 +34,7 @@ local function open(api, entry)
         return nil,
             err ~= ESRCH and ("cannot open a process descriptor (errno " .. err .. ")") or nil
     end
-    local actual, err = process(entry.pid)
+    local actual, err = linux.process(entry.pid)
     if not actual or actual.start ~= entry.start or actual.session ~= entry.session then
         uv.fs_close(fd)
         return nil, err
@@ -77,7 +54,7 @@ local function signal(api, fd, number)
 end
 
 local function same_leader(expected)
-    local actual, err = process(expected.pid)
+    local actual, err = linux.process(expected.pid)
     if not actual or actual.start ~= expected.start then
         return false, err
     end
@@ -85,37 +62,6 @@ local function same_leader(expected)
         return false, "the pane leader no longer belongs to the managed tmux server"
     end
     return true
-end
-
-local function scan_jobs(leader, visit)
-    local scan, scan_err = uv.fs_scandir("/proc")
-    if not scan then
-        return false, scan_err
-    end
-    while true do
-        local name = uv.fs_scandir_next(scan)
-        if not name then
-            return true
-        end
-        local pid = tonumber(name)
-        if pid and pid ~= leader.pid then
-            local entry, err = process(pid)
-            if err then
-                return false, err
-            end
-            if
-                entry
-                and entry.session == leader.pid
-                and entry.state ~= "Z"
-                and entry.state ~= "X"
-            then
-                local ok, visit_err = visit(entry)
-                if not ok then
-                    return false, visit_err
-                end
-            end
-        end
-    end
 end
 
 function M.run(expected)
@@ -131,7 +77,7 @@ function M.run(expected)
     if not api then
         return false, api_err
     end
-    local leader, leader_err = process(actual.pid)
+    local leader, leader_err = linux.process(actual.pid)
     if not leader or leader.session ~= leader.pid or leader.parent ~= actual.server then
         return false, leader_err or "cannot establish the tmux workload process identity"
     end
@@ -142,7 +88,7 @@ function M.run(expected)
 
     local jobs, sent = {}, false
     local called, ok, reason = pcall(function()
-        local collected, collect_err = scan_jobs(leader, function(entry)
+        local collected, collect_err = linux.scan_jobs(leader, function(entry)
             local job, job_err = open(api, entry)
             if job then
                 jobs[#jobs + 1] = { fd = job, entry = entry }
@@ -170,7 +116,7 @@ function M.run(expected)
         sent = leader_signalled
         local job_error
         for _, job in ipairs(jobs) do
-            local entry, read_err = process(job.entry.pid)
+            local entry, read_err = linux.process(job.entry.pid)
             job_error = job_error or read_err
             if entry and entry.start == job.entry.start and entry.session == leader.pid then
                 local killed, kill_err, job_signalled = signal(api, job.fd, signals.SIGKILL)
@@ -202,7 +148,7 @@ function M.run(expected)
             -- A process could have forked during Stop. Report it rather than
             -- guessing ownership after the original session leader is gone.
             local drained
-            drained, status_err = scan_jobs(leader, function()
+            drained, status_err = linux.scan_jobs(leader, function()
                 return false, "processes remain in the workload's numeric session"
             end)
             return drained

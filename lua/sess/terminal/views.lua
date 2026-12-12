@@ -757,6 +757,8 @@ function M.open(expected, options)
         return show_capture(record, "completed", options.placement)
     elseif options.completed == "history" then
         return M.history(record)
+    elseif options.completed == "error" then
+        return false, "the persistent terminal has exited"
     end
     return true
 end

@@ -26,6 +26,8 @@ local fields = table.concat({
     "==:#{window_name}," .. bootstrap_window,
     "s/[^a-f0-9]/?/g:@sess-start-cwd",
     "==:#{@sess-interactive},1",
+    "s/[^a-f0-9]/?/g:@sess-agent-resume",
+    "==:#{@sess-agent-observer-failed},1",
 }, "}|#{")
 local format = "#{" .. fields .. "}"
 
@@ -63,10 +65,15 @@ local function server_name()
     return opts.get().integrations.tmux.server or "default"
 end
 
-local function server_missing(name, uid)
+function M.server_socket()
     local tmpdir = vim.env.TMUX_TMPDIR
-    local root = tmpdir and uv.fs_realpath(tmpdir) or "/tmp"
-    local _, _, code = uv.fs_lstat(root .. "/tmux-" .. uid .. "/" .. name)
+    local location = tmpdir and tmpdir ~= "" and tmpdir or "/tmp"
+    local root = uv.fs_realpath(location) or location
+    return root .. "/tmux-" .. uv.getuid() .. "/" .. server_name()
+end
+
+local function server_missing()
+    local _, _, code = uv.fs_lstat(M.server_socket())
     return code == "ENOENT"
 end
 
@@ -119,10 +126,13 @@ end
 
 local function record(line, prefix)
     local values = vim.split(line, "|", { plain = true })
+    if #values ~= 19 then
+        return nil
+    end
     local name, session, windows, window, panes, linked, pane, pid, dead, status, signal, finished, server, command, bootstrap =
         unpack(values, 1, 15)
     local token, owner = ownership(name, prefix)
-    if #values ~= 17 or not token then
+    if not token then
         return nil, owner
     end
     if
@@ -159,6 +169,8 @@ local function record(line, prefix)
         command = command ~= "" and command:sub(1, 48) or nil,
         start_cwd = decode_path(values[16]),
         interactive = values[17] == "1" or nil,
+        agent_terminal = #values[18] == 32 and values[18]:match("^[a-f0-9]+$") or nil,
+        agent_observer_failed = values[19] == "1" or nil,
     }
 end
 
@@ -202,10 +214,10 @@ local function discover(owner, prefix, socket, found, diagnostics)
 
     for line in output:gmatch("[^\n]+") do
         local value, claimed_owner = record(line, prefix)
-        if not value and (not claimed_owner or claimed_owner == owner) then
+        if not value and (not owner or not claimed_owner or claimed_owner == owner) then
             diagnostics[#diagnostics + 1] =
                 "skipped a malformed or unowned terminal in the managed tmux server"
-        elseif value and value.owner == owner then
+        elseif value and (not owner or value.owner == owner) then
             found[#found + 1] = value
         end
     end
@@ -225,7 +237,7 @@ function M.discover(owner, explicit)
         return nil, namespace_err
     end
     local found, diagnostics = {}, {}
-    if explicit or not server_missing(server_name(), uid) then
+    if explicit or not server_missing() then
         local ok, err = discover(owner, "sess-v2-" .. namespace .. "-", nil, found, diagnostics)
         if not ok then
             return nil, err
@@ -316,6 +328,31 @@ end
 function M.resolve(expected)
     local record, err = resolve(expected)
     return record, err
+end
+
+function M.report_pane(socket, pane)
+    local stat = uv.fs_lstat(socket)
+    if not stat or stat.type ~= "socket" or stat.uid ~= uv.getuid() then
+        return nil, "the reported tmux socket is unavailable or untrusted"
+    end
+    if not pane:match("^%%%d+$") then
+        return nil, "invalid reported tmux pane"
+    end
+    local namespace, err = store_namespace()
+    if not namespace then
+        return nil, err
+    end
+    local output, query_err = run({ "-N", "display-message", "-p", "-t", pane, format }, socket)
+    local actual = output and record(output:gsub("\n$", ""), "sess-v2-" .. namespace .. "-")
+    if not actual or actual.pane ~= pane or not actual.agent_terminal then
+        return nil, query_err or "the reported pane does not belong to an enabled Sess terminal"
+    end
+    return actual
+end
+
+function M.report_server(socket)
+    local output = run({ "-N", "display-message", "-p", "#{pid}" }, socket)
+    return output and tonumber(output)
 end
 
 function M.check_completion(expected, callback)
@@ -526,8 +563,15 @@ end
 local launch = [=[
 cwd=${1%x}
 rc=${2%x}
-shift 2
+root=${3%x}
+report=${4%x}
+nvim=${5%x}
+shift 5
 unset NVIM NVIM_LISTEN_ADDRESS
+unset SESS_AGENT_ROOT SESS_AGENT_REPORT SESS_AGENT_NVIM
+if [ -n "$root" ]; then
+    export SESS_AGENT_ROOT="$root" SESS_AGENT_REPORT="$report" SESS_AGENT_NVIM="$nvim"
+fi
 cd "$cwd" || exit 126
 count=$#
 while [ "$count" -gt 0 ]; do
@@ -545,7 +589,7 @@ exec "$@"
 ]=]
 
 local env_with_chdir
-local function launch_args(cwd, bash_rc)
+local function launch_args(cwd, bash_rc, recovery)
     if env_with_chdir == nil then
         local ok, supported = pcall(function()
             local process = vim.system({ "/usr/bin/env", "-C", "/", "/bin/sh", "-c", ":" })
@@ -554,7 +598,17 @@ local function launch_args(cwd, bash_rc)
         env_with_chdir = ok and supported
     end
 
-    local args = { "/bin/sh", "-c", launch, "sess-terminal", cwd .. "x", (bash_rc or "") .. "x" }
+    local args = {
+        "/bin/sh",
+        "-c",
+        launch,
+        "sess-terminal",
+        cwd .. "x",
+        (bash_rc or "") .. "x",
+        (recovery and recovery.root or "") .. "x",
+        (recovery and recovery.report or "") .. "x",
+        (recovery and vim.v.progpath or "") .. "x",
+    }
     if env_with_chdir then
         -- tmux 3.8 can fork from a deleted server cwd. Enter the project before
         -- starting a shell. The "/." keeps a trailing semicolon out of tmux's parser.
@@ -632,15 +686,21 @@ function sess_editor {
     return table.concat(lines, "\n")
 end
 
-function M.create(owner, cwd, shell, command, command_flags)
+function M.allocate_id()
+    local random, err = uv.random(16)
+    if not random then
+        return nil, "cannot generate terminal identity: " .. tostring(err)
+    end
+    return hex(random)
+end
+
+local function create(owner, cwd, command, shell_args, bash_rc, recovery)
     if not (uv.getuid and uv.getuid()) then
         return nil, "persistent terminals require a local Unix session store"
     end
     if vim.fn.executable("tmux") ~= 1 then
         return nil, "tmux is required for persistent terminals"
     end
-    local shell_args = shell_words(shell)
-    local executable = shell_args[1] and vim.fn.exepath(shell_args[1]) or ""
     if
         not storage.validate_id(owner)
         or type(cwd) ~= "string"
@@ -648,31 +708,23 @@ function M.create(owner, cwd, shell, command, command_flags)
         or vim.fn.isdirectory(cwd) ~= 1
         or type(command) ~= "string"
         or command:find("\0", 1, true)
-        or executable == ""
     then
-        return nil,
-            "persistent terminal requires a valid session, cwd, shell executable, and command"
-    end
-    shell_args[1] = vim.fn.fnamemodify(executable, ":p")
-    local bash_rc
-    local aliases = opts.get().integrations.tmux.aliases
-    if command ~= "" then
-        vim.list_extend(shell_args, shell_words(command_flags or "-c"))
-        shell_args[#shell_args + 1] = command
-    elseif next(aliases) and #shell_args == 1 and vim.fs.basename(shell_args[1]) == "bash" then
-        bash_rc = bash_alias_rc(aliases)
-        vim.list_extend(shell_args, { "--rcfile", "/dev/fd/3", "-i" })
+        return nil, "persistent terminal requires a valid session, cwd, and command"
     end
     local namespace, err = store_namespace()
     if not namespace then
         return nil, err
     end
     local prefix = "sess-v2-" .. namespace .. "-"
-    local random, random_err = uv.random(16)
-    if not random then
-        return nil, "cannot generate terminal identity: " .. tostring(random_err)
+    local id, id_err
+    if recovery then
+        id = recovery.physical
+    else
+        id, id_err = M.allocate_id()
     end
-    local id = hex(random)
+    if not id then
+        return nil, id_err
+    end
     local name = prefix .. id .. "-" .. owner
     local target = "=" .. name .. ":"
     -- Set the session's history limit before creating the workload pane.
@@ -700,6 +752,12 @@ function M.create(owner, cwd, shell, command, command_flags)
     }) do
         vim.list_extend(args, { ";", "set-option", "-t", target, option[1], option[2] })
     end
+    if recovery then
+        vim.list_extend(
+            args,
+            { ";", "set-option", "-t", target, "@sess-agent-resume", recovery.logical }
+        )
+    end
     vim.list_extend(args, {
         ";",
         "new-window",
@@ -707,7 +765,7 @@ function M.create(owner, cwd, shell, command, command_flags)
         "-t",
         target .. "{start}",
     })
-    vim.list_extend(args, launch_args(cwd, bash_rc))
+    vim.list_extend(args, launch_args(cwd, bash_rc, recovery))
     vim.list_extend(
         args,
         vim.tbl_map(function(arg)
@@ -757,6 +815,29 @@ function M.create(owner, cwd, shell, command, command_flags)
             .. ": "
             .. (create_err or "unexpected tmux response")
             .. "; check :Sess terms before retrying"
+end
+
+function M.create(owner, cwd, shell, command, command_flags, recovery)
+    local shell_args = shell_words(shell)
+    local executable = shell_args[1] and vim.fn.exepath(shell_args[1]) or ""
+    if executable == "" or type(command) ~= "string" then
+        return nil, "persistent terminal requires a valid shell executable and command"
+    end
+    shell_args[1] = vim.fn.fnamemodify(executable, ":p")
+    local bash_rc
+    local aliases = opts.get().integrations.tmux.aliases
+    if command ~= "" then
+        vim.list_extend(shell_args, shell_words(command_flags or "-c"))
+        shell_args[#shell_args + 1] = command
+    elseif next(aliases) and #shell_args == 1 and vim.fs.basename(shell_args[1]) == "bash" then
+        bash_rc = bash_alias_rc(aliases)
+        vim.list_extend(shell_args, { "--rcfile", "/dev/fd/3", "-i" })
+    end
+    return create(owner, cwd, command, shell_args, bash_rc, recovery)
+end
+
+function M.resume(owner, cwd, args, recovery)
+    return create(owner, cwd, "", args, nil, recovery)
 end
 
 -- Recheck inside tmux in the same command sequence as the action. Pane IDs
@@ -864,6 +945,15 @@ local function execute(expected, action, required_state)
         return nil, "persistent terminal changed: " .. expected.id
     end
     return output
+end
+
+function M.observer_status(actual, socket, failed)
+    local status = failed and "1" or "0"
+    local action = "set-option -p -t " .. actual.pane .. " @sess-agent-observer-failed " .. status
+    local args = guarded_args(actual, action, nil, socket)
+    if args then
+        invoke(args, { env = { LC_ALL = "C" } })
+    end
 end
 
 local function capture_action(expected, join)

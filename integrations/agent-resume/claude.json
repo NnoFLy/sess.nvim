@@ -1,0 +1,10 @@
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [{ "type": "command", "command": "SESS_REPORT claude" }] }
+    ],
+    "SessionEnd": [
+      { "hooks": [{ "type": "command", "command": "SESS_REPORT claude" }] }
+    ]
+  }
+}

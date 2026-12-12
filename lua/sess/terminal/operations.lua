@@ -1,4 +1,6 @@
+local recovery = require("sess.terminal.agent_resume")
 local catalog = require("sess.session")
+local opts = require("sess.api.opts")
 local scope = require("sess.lifecycle.operation_scope")
 local state = require("sess.state")
 local storage = require("sess.storage")
@@ -31,7 +33,14 @@ M.create = scope.wrap(function(command, placement)
         if not live then
             return nil, resolve_err
         end
-        return tmux.create(live.id, cwd, shell, command, flags)
+        local capture, capture_err
+        if command == "" and opts.get().integrations.tmux.agent_resume then
+            capture, capture_err = recovery.prepare(live.id)
+            if not capture then
+                return nil, capture_err
+            end
+        end
+        return tmux.create(live.id, cwd, shell, command, flags, capture)
     end)
     if not record then
         return false, create_err
@@ -51,12 +60,18 @@ M.create = scope.wrap(function(command, placement)
     return true, nil, record, diagnostics
 end, true)
 
+-- Recovery needs the full discovery result, including exited panes, so it
+-- never mistakes an existing pane for a lost workload.
 function M.list()
     local item, err = current()
     if not item then
         return nil, err
     end
-    return tmux.discover(item.id, true)
+    local records, discover_err, diagnostics = tmux.discover(item.id, true)
+    if records then
+        recovery.list(item.id, records, diagnostics)
+    end
+    return records, discover_err, diagnostics
 end
 
 M.act = scope.wrap(function(action, record, confirm)
@@ -64,8 +79,44 @@ M.act = scope.wrap(function(action, record, confirm)
     if not item then
         return false, err
     end
+    if action == "resume" then
+        if record.recovery ~= "resume" then
+            return false, "this terminal is not eligible for agent recovery"
+        end
+        local resumed, resume_err, _, lock_diagnostic = storage.with_create_lock(function()
+            local live, current_err = current(item.id)
+            if not live then
+                return nil, current_err
+            end
+            return recovery.resume(record)
+        end)
+        if not resumed then
+            return false, resume_err
+        end
+        local opened, open_err = views.open(resumed, { focus = true, completed = "history" })
+        if not opened then
+            open_err = "resume pane exists; open it with :Sess terms: " .. open_err
+        end
+        return opened, open_err, resumed, lock_diagnostic and { lock_diagnostic } or {}
+    end
+    if record.recovery then
+        if action ~= "remove" then
+            return false, "this terminal has no live pane"
+        end
+        if not confirm or not confirm(action, record) then
+            return true
+        end
+        local ok, remove_err, _, lock_diagnostic = storage.with_create_lock(function()
+            local live, current_err = current(item.id)
+            if not live then
+                return false, current_err
+            end
+            return recovery.invalidate(live.id, nil, record)
+        end)
+        return ok, remove_err, nil, lock_diagnostic and { lock_diagnostic } or {}
+    end
     if action == "open" then
-        return views.open(record, { focus = true, completed = "history" })
+        return views.open(record, { focus = true, completed = "error" })
     end
     if action == "history" then
         return views.history(record)
@@ -97,18 +148,24 @@ M.act = scope.wrap(function(action, record, confirm)
         if verified.running and not actual.running then
             return false, "the terminal workload changed; confirm the action again"
         end
+        local recorded, record_err, invalidated = recovery.invalidate(item.id, verified)
+        if not recorded then
+            return false, record_err
+        end
+        local error_prefix = invalidated and "agent recovery disabled for this terminal; " or ""
         local did_stop
         if verified.running then
             local stopped, stop_err
             stopped, stop_err, did_stop = stop.run(verified)
             if not stopped then
-                return false, stop_err
+                return false, error_prefix .. stop_err
             end
         end
         if action == "remove" then
             local removed, remove_err = tmux.remove(verified)
             if not removed then
-                return false, (did_stop and "terminal stopped; " or "") .. remove_err
+                return false,
+                    error_prefix .. (did_stop and "terminal stopped; " or "") .. remove_err
             end
         end
         return true
@@ -200,6 +257,15 @@ function M.apply(plan, effects)
             return false, "persistent terminals changed; confirm the " .. plan.action .. " again"
         end
     end
+    if plan.action == "delete" then
+        local recorded, record_err, invalidated = recovery.invalidate(plan.id)
+        if not recorded then
+            return false, record_err
+        end
+        if invalidated then
+            effects[#effects + 1] = "removed agent recovery records for " .. plan.id
+        end
+    end
     for _, record in ipairs(actual) do
         valid, validity_err = M.validate_session(plan.id, plan.identity)
         if not valid then
@@ -210,6 +276,15 @@ function M.apply(plan, effects)
             return false, lookup_err or "session disappeared: " .. plan.id
         end
         if record.running then
+            if plan.action ~= "delete" then
+                local recorded, record_err, invalidated = recovery.invalidate(plan.id, record)
+                if not recorded then
+                    return false, record_err
+                end
+                if invalidated then
+                    effects[#effects + 1] = "disabled agent recovery for terminal " .. record.id
+                end
+            end
             local ok, stop_err, did_stop = stop.run(record)
             if not ok then
                 return false, "could not stop terminal " .. record.id .. ": " .. stop_err

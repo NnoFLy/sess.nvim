@@ -1312,11 +1312,14 @@ function M.read_resume()
     return true, nil, record
 end
 
--- Both callers supply fixed root record names.
-local function write_root_record(name, record)
+-- Callers must pass a fixed root record name, not a user-supplied path.
+local function write_root_record(name, record, max_size)
     local encoded, content = pcall(vim.json.encode, record)
     if not encoded then
         return false, "failed to encode " .. name .. ": " .. tostring(content)
+    end
+    if max_size and #content > max_size then
+        return false, name .. " exceeds its storage limit"
     end
     if not descriptor_mode then
         return write_file_atomic_path(join(root_path, name), content)
@@ -1935,6 +1938,48 @@ end
 -- while a live owner is never stolen.
 local held_create_lock
 local LOCK_STALE_AFTER = 60
+
+local agent_recovery_file = "agent-recovery.json"
+local agent_recovery_limit = 8 * 1024 * 1024
+
+function M.read_agent_recovery()
+    assert_initialized()
+    local trusted, err = trusted_dir(root_path, "storage directory")
+    if not trusted then
+        return nil, err
+    end
+    local path = join(root_path, agent_recovery_file)
+    local stat, stat_err, code = vim.uv.fs_lstat(path)
+    if not stat then
+        if code == "ENOENT" then
+            return nil, nil
+        end
+        return nil, stat_err
+    end
+    if stat.type ~= "file" then
+        return nil, "untrusted agent recovery record path: " .. path
+    end
+    return read_json(path, agent_recovery_limit)
+end
+
+function M.write_agent_recovery(record)
+    if not held_create_lock then
+        return false, "agent recovery writes require the catalog lock"
+    end
+    if not descriptor_mode then
+        return false, "agent recovery requires a local descriptor-backed store"
+    end
+    local written, err = write_root_record(agent_recovery_file, record, agent_recovery_limit)
+    if not written then
+        return false, err
+    end
+    local synced, sync_err = vim.uv.fs_fsync(root_fd)
+    if not synced then
+        return false,
+            "agent recovery record published but directory sync failed: " .. tostring(sync_err)
+    end
+    return true
+end
 
 local function lock_owner_path(lock_path)
     return join(lock_path, "owner.json")

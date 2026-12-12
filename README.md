@@ -61,7 +61,7 @@ require("sess").setup({
     auto_save = true,
     integrations = {
         git = { enabled = true },
-        tmux = { server = nil, history_limit = 2000 }, -- server can be a socket name such as "sess"
+        tmux = { server = nil, history_limit = 2000, agent_resume = false },
     },
     exclude_filetypes = { "gitcommit" },
     marks = {
@@ -324,7 +324,8 @@ for your own autocommands.
 | `:Sess load [name/id/path/@mark]` | Load a session. Defaults to the current directory. |
 | `:Sess save` | Save the current session. |
 | `:Sess term [command]` | Start a persistent terminal and open its live view. |
-| `:Sess terms` | Open, inspect, stop, or remove persistent terminals in the current session. |
+| `:Sess terms [all]` | List running persistent and built-in terminals. With `all`, include other sessions and show each terminal's session name. |
+| `:Sess terms recover` | Inspect or resume an eligible agent conversation in the current session. |
 | `:Sess last` | Return to the previous or most recently used session. |
 | `:Sess unload [target]` | Close resources owned exclusively by a session. |
 | `:Sess pin [target]` | Toggle a session's pinned state. |
@@ -373,17 +374,24 @@ split, `:hor Sess term` for a horizontal split, or `:tab Sess term` to explicitl
 open a tab. Use modifiers such as `:aboveleft vert Sess term` to place a split
 or `:0tab Sess term` to open the first tab.
 
-`:Sess terms` opens a native list without Telescope and shows each terminal's
-process name when available. **Open** focuses or opens a running terminal.
-**Open history** takes a separate styled snapshot of retained output
-with normal-mode search and yank. Reopen it for newer output. When `:Sess term`
-starts a shell without a command, the live view closes when the shell exits.
-A command's final output stays visible. Press Enter in Terminal mode to close
-the view, or use `Ctrl-\ Ctrl-N` to inspect the output in Normal mode.
-In either case, the exit result and history remain available in `:Sess terms`.
-**Stop** ends a running workload
-after confirmation and keeps its output. **Remove** confirms before discarding
-the terminal and its history, including stopping the workload if it is running.
+`:Sess terms` lists running terminals in the current session, grouped as
+**Persistent** (tmux) or **Built-in** (Neovim jobs). It uses Telescope if
+available, otherwise `vim.ui.select`. Use `:Sess terms all` to include running
+tmux terminals from other saved sessions and built-in terminals from this Neovim
+instance's session views. Each row in the all-sessions picker names its
+session. Selecting it switches sessions if needed and opens the terminal.
+The picker refreshes each time it opens, so exited jobs and killed panes no
+longer appear.
+
+In the current-session list, selecting a persistent terminal offers **Open**,
+**Open history**, **Stop**, and **Remove**. **Open history** captures retained
+output for Normal-mode search and yank. **Stop** ends the workload after
+confirmation and keeps its output. **Remove** confirms before stopping the
+workload and discarding the pane and its history.
+
+An interactive shell's view closes when the shell exits. A command's final
+output stays visible; press Enter in Terminal mode to close the view, or use
+`Ctrl-\ Ctrl-N` to inspect it in Normal mode.
 
 While a workload is running, press `Ctrl-\ Ctrl-N` or scroll up in the focused
 terminal window to browse retained output in Normal mode. Wheel scrolling
@@ -438,6 +446,55 @@ even if no local view is open. Deleting any session prompts before removing its
 persistent terminals and history. Restoring a deleted Sess session recovers its
 editor snapshot. Terminal and history data removed from tmux cannot be recovered
 from that snapshot.
+
+#### Recovering an agent conversation
+
+On Linux, set `integrations.tmux.agent_resume = true` and install the
+integration for each provider you use. Capture starts in new shells created
+with `:Sess term` without a command. Existing panes still reattach as usual.
+Launch agents interactively from the shell and keep using their native controls
+to switch conversations.
+
+- **Claude Code.** Merge [claude.json](integrations/agent-resume/claude.json)
+  into `~/.claude/settings.json`. Replace `SESS_REPORT` in each command
+  with the shell-quoted absolute path to the checkout's
+  `integrations/agent-resume/report` script. Keep the provider argument.
+  Follow Claude Code's workspace trust prompt. [Claude Code hooks](https://code.claude.com/docs/en/hooks)
+- **Codex.** Merge [codex.json](integrations/agent-resume/codex.json)
+  into `$CODEX_HOME/hooks.json` (defaults to `~/.codex/hooks.json`).
+  Replace `SESS_REPORT` with the shell-quoted absolute path to the same
+  script and keep the provider argument. Review and trust the hooks with
+  `/hooks`. Start Codex with `codex --no-daemon` so its hooks run under the
+  Codex process in this pane. A shared daemon can report a different pane's
+  environment. Codex 0.177.1 emits `SessionStart` at the first turn in a
+  conversation, so opening the conversation can precede capture.
+  [Codex hooks](https://learn.chatgpt.com/docs/hooks), [Codex attribution issue](https://github.com/openai/codex/issues/48500)
+- **Pi.** Place [pi.ts](integrations/agent-resume/pi.ts) in
+  `~/.pi/agent/extensions/` or the trusted project's `.pi/extensions/`.
+  The extension receives the report helper's path from the managed pane.
+  It records the current session file and ID, including after `/reload`,
+  `/new`, `/resume`, and `/fork`. A new file may first appear after a
+  message. An ephemeral session clears the previous candidate.
+  [Pi extensions](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/extensions.md#session-events)
+
+The report helper works even when all editors are closed. Sess accepts reports
+only from the verified foreground provider in the managed pane and stores the
+reference and working directory outside the editor snapshot. An unreported
+conversation switch can leave the previous conversation eligible.
+
+After tmux and the old workload are both verified gone, including after a
+reboot on the same host, use `:Sess terms recover` to see the last reported
+provider, directory, and reference. Selecting **Resume** authorizes reopening
+that conversation in a replacement pane with the provider's native CLI.
+Session loading only reattaches to live terminals. A surviving workload,
+uncertain ownership, or a recorded completion or stop blocks replacement.
+Pi recovery also requires a readable session file whose header still matches
+the reported ID. Sess keeps the launch reservation visible in `:Sess terms recover`
+until the replacement reports the matching conversation. You can reopen a
+live replacement pane while it waits for that report. A failed or unconfirmed
+launch blocks another Resume. To discard a missing terminal's recovery record,
+check for workloads still running outside tmux, then select **Remove**. Stop,
+Remove, and session deletion record intent before touching tmux.
 
 #### Shell aliases
 
@@ -534,8 +591,8 @@ stopping or removing a terminal, its error reports the effects that succeeded.
 Retrying looks up the remaining terminals. See [`:help sess-api`](doc/sessionizer.txt)
 for the request fields and ordering.
 
-Agent state is runtime-only and is never stored in session snapshots. Detected
-and registered agents appear in `:Sess sidebar`. Discovery checks ordinary
+Sidebar agent status is runtime-only. Detected and registered agents appear
+in `:Sess sidebar`. Discovery checks ordinary
 terminal jobs, live persistent terminal panes, and the active pane of manually
 attached tmux clients when their server and client can be resolved.
 Status detection reads the terminal display or captures the live tmux pane,

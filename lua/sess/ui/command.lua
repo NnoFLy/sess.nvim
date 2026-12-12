@@ -51,7 +51,12 @@ local specs = {
     save = { handler = commands.save, max_args = 0, reports_failure = true },
     sidebar = { handler = commands.sidebar, max_args = 0 },
     term = { handler = commands.term, reports_failure = true },
-    terms = { handler = commands.terms, max_args = 0, reports_failure = true },
+    terms = {
+        handler = commands.terms,
+        max_args = 1,
+        completion = "terminal-scope",
+        reports_failure = true,
+    },
     unload = {
         handler = commands.unload,
         max_args = 1,
@@ -235,6 +240,12 @@ local function complete(arg_lead, cmdline, cursorpos)
     local completion_kind = type(spec.completion) == "table" and spec.completion.kind
         or spec.completion
     local completion_arg = type(spec.completion) == "table" and spec.completion.arg or 1
+    if completion_kind == "terminal-scope" then
+        if count_completed_arguments(rest) == 0 then
+            return filter_by_pattern({ "all", "recover" }, arg_lead)
+        end
+        return {}
+    end
     if completion_kind == "move-direction" then
         if count_completed_arguments(rest) == 0 then
             return filter_by_pattern({ "down", "up" }, arg_lead)

@@ -179,7 +179,7 @@
 ---@field auto_save boolean
 ---@field exclude_filetypes string[]
 ---@field hooks Sess.Hooks
----@field integrations { git: { enabled: boolean }, tmux: { server: string?, history_limit: integer } }
+---@field integrations { git: { enabled: boolean }, tmux: { server: string?, history_limit: integer, agent_resume: boolean } }
 ---@field store_path Sess.DBPath
 ---@field marks Sess.MarkOptions
 ---@field mark_window Sess.MarkWindowOptions

@@ -19,7 +19,7 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
         auto_save = true,
         integrations = {
             git = { enabled = true },
-            tmux = { server = nil, history_limit = 2000, aliases = {} },
+            tmux = { server = nil, history_limit = 2000, aliases = {}, agent_resume = false },
         },
         exclude_filetypes = { "gitcommit" },
         log_level = "info", -- debug | info | warn | error
@@ -264,10 +264,20 @@ COMMANDS                                                     *sess-commands*
     With command, run the text using 'shell' and 'shellcmdflag'. Shell quoting,
     expansion, pipelines, and redirection are available. See |sess-terminals|.
 
-:Sess terms                                                  *:Sess-terms*
-    List the current session's persistent terminals without Telescope.
-    Choose Open, Open history, Stop, or Remove for a running terminal.
-    Completed terminals offer Open history and Remove. See |sess-terminals|.
+:Sess terms [all]                                            *:Sess-terms*
+    List running terminals, grouped as Persistent (tmux) and Built-in
+    (Neovim jobs). Uses Telescope when installed and |vim.ui.select()| otherwise.
+    In the current session, select a built-in terminal to open it or a
+    persistent terminal to choose Open, Open history, Stop, or Remove.
+    With all, include running persistent terminals from other saved sessions
+    and built-in terminals from this Neovim instance's session views. Each row
+    names its session. Selecting it loads that session if needed and opens the
+    terminal. The picker refreshes each time it opens, so exited jobs and
+    killed panes no longer appear.
+
+:Sess terms recover                                  *:Sess-terms-recover*
+    Inspect agent recovery records for the current session and explicitly
+    resume an eligible lost conversation. See |sess-agent-resume|.
 
 :Sess last                                                   *:Sess-last*
     Load the previous session, including the previous selection remembered
@@ -832,14 +842,16 @@ Open history captures the visible pane and up to the configured number of
 history rows. It preserves colors, text attributes, and native search and
 yank.
 It has no input connection to tmux and leaves the shared terminal size alone.
-Open it again to refresh the capture. The exit result and history of completed
-terminals are available until removal. Sess snapshots omit managed terminal and
-history views and collapse their windows and tabs. Saving preserves ordinary
+Open it again to refresh the capture. Tmux retains exit status and history
+until pane removal, but completed terminals are not listed in |:Sess-terms|.
+Sess snapshots omit managed terminal and history views and collapse their
+windows and tabs. Saving preserves ordinary
 window handles and reuses the live terminal windows. Tabs containing only
 managed windows are recreated locally after writing. Live captures used for
 switching and editor rollback keep those buffers. Tmux alone owns terminal
-identity, status, and retained output. The workload and history are lost
-when its server stops or the machine reboots.
+identity, status, and retained output for existing panes. The workload and
+history are lost when its server stops or the machine reboots. Recovering a
+provider conversation is a separate operation. See |sess-agent-resume|.
 
 Stop and Remove ask for confirmation. Stop retains terminal identity, the
 completion result, and history. Removing a running terminal stops its workload
@@ -860,6 +872,43 @@ Unload saves required files and the current snapshot before stopping workloads.
 Session deletion removes confirmed terminals before moving the session to trash.
 If a later action fails, the error reports successful earlier effects. A retry
 discovers the remaining terminals and requests consent for those affected.
+
+AGENT CONVERSATION RECOVERY                                *sess-agent-resume*
+
+integrations.tmux.agent_resume is a boolean and defaults to false. On Linux,
+enable it to capture agent conversation references in new shells created by
+|:Sess-term| without a command. Install the provider hooks or extension
+explicitly using the README's Recovering an agent conversation instructions.
+Use `codex --no-daemon` so the Codex hook runs under the foreground Codex
+process in this pane. Codex 0.177.1 emits SessionStart at the first turn in a
+conversation. Keep the provider's native controls for switching conversations
+and follow its hook or extension trust prompts.
+
+A headless Neovim helper accepts a reference only from a verified foreground
+provider in the exact managed pane. Capture and process exit observation
+continue with all editors closed. The record is separate from the editor
+snapshot and holds the last reported reference and working directory.
+A switch the provider never reports can leave an older reference eligible.
+Pi supplies its exact session file and ID. A new file may appear only after a
+message, and an ephemeral session clears the earlier candidate.
+
+Loading a Sess session only reattaches to running tmux terminals. After Sess
+verifies the loss of both the tmux server and the old workload, choose Resume
+in |:Sess-terms-recover| to reopen an eligible conversation. The picker shows
+the provider, directory, and last reported reference. Only Resume authorizes
+the launch. Sess passes literal arguments to the provider's CLI in the saved
+directory. Recovery must run on the same host, but can follow a reboot. For Pi,
+the session file must be readable and its header must match the saved ID.
+
+A missing pane on the original server, surviving process, uncertain
+ownership, observed completion, or recorded stop blocks replacement. Sess
+records a reservation before launch. A failed or ambiguous launch stays
+visible and blocks retries. A live replacement pane can be opened while
+waiting for a matching provider report. That report makes the conversation
+eligible for later recovery. To discard a reservation for a missing terminal,
+check for surviving workloads outside tmux, then select Remove for the
+recovery record. Stop, Remove, and session deletion persist intent before
+touching tmux. Recovery errors leave the loaded editor session available.
 
 ==============================================================================
 LUA API                                                          *sess-api*

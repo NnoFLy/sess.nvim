@@ -86,7 +86,7 @@ The editor layer translates between session operations and Neovim state. It capt
 
 ### Persistent terminals
 
-Tmux is the only durable owner of each persistent terminal. `terminal/tmux.lua`
+Tmux owns each live persistent terminal and its retained output. `terminal/tmux.lua`
 uses the tmux socket name selected by `integrations.tmux.server`, defaulting to
 `default`.
 It starts tmux on explicit creation and applies options to the new tmux session
@@ -127,6 +127,14 @@ validates the confirmed identities and rejects newly discovered targets. An
 attach failure after creation returns the terminal identity for reopening.
 The UI never owns the tmux lifecycle.
 
+`terminal/inventory.lua` builds the live picker rows on demand. It joins
+store-scoped tmux discovery to saved session IDs and finds built-in jobs in
+the current layout or an in-memory session view. It excludes managed tmux
+client and history buffers from the built-in results. Selecting a row from
+another session uses the normal session-load path, then revalidates the
+target before opening it. Neither the picker nor the live inventory keeps a
+terminal registry. Sess queries recovery records separately.
+
 `terminal/stop.lua` validates the pane process against its tmux parent and OS
 process-session ID. On Linux, process descriptors pin signal targets across PID
 reuse. Stop opens descriptors for the other members while the pane leader
@@ -138,6 +146,35 @@ history.
 Stop fails when ownership or pidfd support cannot be established. Normal exits
 and local view cleanup use the tmux client's lifetime independently of the
 workload.
+
+### Agent conversation recovery
+
+The opt-in Linux integration records provider-reported conversation
+references for agents started in new interactive managed shells. The
+Claude Code and Codex hooks and the Pi extension call a headless Neovim
+reporter. The reporter verifies the exact managed tmux pane and server
+generation and attributes the report to the foreground provider. A
+provider or pane exit can be observed independently of editor views.
+Runtime agent discovery and terminal output supply no recovery identity.
+
+An atomic store record holds the provider reference, provider cwd, report
+time, Sess session identity, logical terminal ID, and workload identity.
+Pi records the exact session path and ID. A pending Pi reference becomes
+usable only when a readable regular file has the matching header. An
+ephemeral Pi session clears the previous candidate. Its extension reports
+shutdown completion for quit.
+
+Session loading discovers and attaches to live panes. Explicit Resume
+rereads the record under the catalog lock, validates the host and original
+workload, and reattaches to an exact surviving pane when available.
+Replacement requires verified loss of the server generation and old
+workload. An observed completion or missing pane on the original server
+blocks replacement. Under the lock, Sess checks for duplicate claims and
+records the reservation before launch. The launcher passes the saved cwd and
+literal provider arguments. The reservation stays visible if launch fails or
+its outcome is unclear. A verified report for the reserved conversation makes
+it eligible for later recovery. Stop, Remove, and session deletion persist
+intent before touching tmux so late reports cannot revive recovery.
 
 ### Runtime agents
 
@@ -358,7 +395,8 @@ Resolve or create the target, save the outgoing session when applicable, protect
 
 Successful loads reconcile persistent terminals before observers run, including
 startup resume and the already-current path. Terminal discovery and attachment
-errors are diagnostics. They leave the restored session available.
+errors are diagnostics. They leave the restored session available. Agent
+conversation recovery requires a separate picker action.
 
 ### Startup resume and exit
 
