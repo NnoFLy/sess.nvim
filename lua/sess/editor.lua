@@ -275,9 +275,7 @@ local function prune_layout(node)
         end
     end
 
-    if #children == 0 then
-        return nil
-    elseif #children == 1 then
+    if #children <= 1 then
         return children[1]
     end
 
