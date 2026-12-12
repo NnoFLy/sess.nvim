@@ -170,8 +170,12 @@ workload, and reattaches to an exact surviving pane when available.
 Replacement requires verified loss of the server generation and old
 workload. An observed completion or missing pane on the original server
 blocks replacement. Under the lock, Sess checks for duplicate claims and
-records the reservation before launch. The launcher passes the saved cwd and
-literal provider arguments. The reservation stays visible if launch fails or
+records the reservation before launch. When enabled, reboot recovery runs
+between session activation and terminal-view reconciliation. It uses the same
+locked eligibility and launch path, but only considers active records from a
+prior boot on the same host and skips competing claims. Recovery errors are
+reported as load diagnostics and do not roll back the load. The launcher passes
+the saved cwd and literal provider arguments. The reservation stays visible if launch fails or
 its outcome is unclear. A verified report for the reserved conversation makes
 it eligible for later recovery. Stop, Remove, and session deletion persist
 intent before touching tmux so late reports cannot revive recovery.

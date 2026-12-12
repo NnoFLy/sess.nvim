@@ -8,6 +8,7 @@ local target = require("sess.lifecycle.target")
 local rollback = require("sess.lifecycle.editor_rollback")
 local commit = require("sess.lifecycle.commit")
 local terminals = require("sess.terminal.views")
+local agent_resume = require("sess.terminal.agent_resume")
 
 local M = {}
 
@@ -138,6 +139,10 @@ function M.run(destination, options, context, tab_id)
         end
     end
     commit.activate(item, outgoing_item)
+    local ok, recovery_err = pcall(agent_resume.resume_after_reboot, item.id, diagnostics)
+    if not ok then
+        diagnostics[#diagnostics + 1] = "agent recovery: " .. tostring(recovery_err)
+    end
     reconcile(item, diagnostics)
 
     return observer.finish("load", item, callbacks, diagnostics)

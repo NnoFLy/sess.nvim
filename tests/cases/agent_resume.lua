@@ -164,20 +164,30 @@ local function wait_for_ref(pane, id)
     )
 end
 
-local function editor_code(code, server)
+local function editor_code(code, server, auto_resume)
     return ([[
     assert(require("sess").setup({
         store_path = vim.env.SESS_TEST_ROOT .. "/store",
         smart_auto_load = "none",
         auto_save = false,
-        integrations = { tmux = { server = %q, agent_resume = true } },
+        integrations = {
+            tmux = {
+                server = %q,
+                agent_resume = true,
+                agent_resume_on_reboot = %s,
+            },
+        },
     }))
-    assert(require("sess.api").session.load("recovery"))
-]]):format(server or "recovery") .. code
+    local api = require("sess.api")
+    local loaded, err, _, diagnostics = api.session.load("recovery")
+    assert(loaded, err)
+]]):format(server or "recovery", tostring(auto_resume == true)) .. code
 end
 
-local function isolated_editor(code, server)
-    return fixture.startup("check(function()\n" .. editor_code(code, server) .. "\nend)")
+local function isolated_editor(code, server, auto_resume)
+    return fixture.startup(
+        "check(function()\n" .. editor_code(code, server, auto_resume) .. "\nend)"
+    )
 end
 
 local function race_resume(id)
@@ -323,10 +333,14 @@ local ok, err = xpcall(function()
 
     tmux_command("recovery", "kill-server")
     assert(api.session.load(owner))
-    isolated_editor([[
+    isolated_editor(
+        [[
     assert(#assert(require("sess.terminal.tmux").discover("recovery")) == 0)
     assert(#vim.api.nvim_list_tabpages() == 1)
-]])
+]],
+        nil,
+        true
+    )
     assert(
         vim.wait(4000, function()
             local conflict = find(first.id)
@@ -347,7 +361,7 @@ local ok, err = xpcall(function()
     write(pi_session, { vim.json.encode({ type = "session", id = "unrelated" }) })
     assert(assert(find(pi.id)).recovery ~= "resume")
     write(pi_session, { vim.json.encode({ type = "session", id = "fork-id", version = 3 }) })
-    local pi_candidate = recovery(pi.id)
+    recovery(pi.id)
 
     local saved = vim.fn.readfile(ledger)
     local prior = vim.json.decode(table.concat(saved, "\n"))
@@ -400,8 +414,32 @@ local ok, err = xpcall(function()
     fixture.equal({ project, "--resume", "switched" }, vim.fn.readfile(root .. "/claude-launch"))
     fixture.equal(1, #assert(tmux.discover(owner, true)))
 
+    local recovery_data = vim.json.decode(table.concat(vim.fn.readfile(ledger), "\n"))
+    recovery_data.entries[pi.id].host.boot = entry.host.boot
+    write(ledger, { vim.json.encode(recovery_data) })
     assert(vim.uv.fs_unlink(root .. "/pi-fork.done"))
-    assert(operations.act("resume", pi_candidate))
+    local assert_no_replacement = [[
+        assert(#assert(require("sess.terminal.tmux").discover("recovery", true)) == 1)
+    ]]
+    isolated_editor(assert_no_replacement)
+    write(pi_session, { vim.json.encode({ type = "session", id = "unrelated" }) })
+    isolated_editor(assert_no_replacement .. [[
+        assert(table.concat(diagnostics, "; "):find("Pi session file header does not match", 1, true))
+    ]], nil, true)
+    write(pi_session, { vim.json.encode({ type = "session", id = "fork-id", version = 3 }) })
+    isolated_editor(
+        [[
+        assert(#diagnostics == 0, table.concat(diagnostics, "; "))
+        local tmux = require("sess.terminal.tmux")
+        assert(#assert(tmux.discover("recovery", true)) == 2)
+        assert(#vim.api.nvim_list_tabpages() == 3)
+        assert(vim.bo.buftype ~= "terminal", "reopening agents must not steal focus")
+        assert(api.session.load("recovery"))
+        assert(#assert(tmux.discover("recovery", true)) == 2)
+    ]],
+        nil,
+        true
+    )
     report_finished("pi-fork", true)
     fixture.equal({ project, "--session", pi_session }, vim.fn.readfile(root .. "/pi-launch"))
     fixture.equal(2, #assert(tmux.discover(owner, true)))

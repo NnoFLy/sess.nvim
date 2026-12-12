@@ -412,7 +412,7 @@ function M.list(owner, panes, diagnostics)
     end
 end
 
-function M.resume(selection)
+function M.resume(selection, automatic)
     if not opts.get().integrations.tmux.agent_resume then
         return nil, "agent recovery is disabled"
     end
@@ -457,6 +457,9 @@ function M.resume(selection)
     local args, args_err, competing = eligible(entry, host, data)
     if not args then
         return nil, args_err
+    end
+    if automatic and #competing > 0 then
+        return nil, "multiple terminals claim this conversation; select Resume in :Sess terms"
     end
     -- Retire other lost claims to this conversation in the same reservation.
     for _, other in ipairs(competing) do
@@ -512,6 +515,55 @@ function M.resume(selection)
         return nil, "resume pane created; could not record its workload: " .. record_err
     end
     return pane
+end
+
+function M.resume_after_reboot(owner, diagnostics)
+    if not opts.get().integrations.tmux.agent_resume_on_reboot then
+        return
+    end
+    local ok, err, _, lock_diagnostic = storage.with_create_lock(function()
+        local data, read_err = M.read()
+        if not data then
+            return false, read_err
+        end
+        local entries = data.entries
+        if not next(entries) then
+            return true
+        end
+        local host, host_err = M.host()
+        if not host then
+            return false, host_err
+        end
+        local ids = vim.tbl_keys(entries)
+        table.sort(ids)
+        for _, id in ipairs(ids) do
+            local entry = entries[id]
+            if
+                entry.owner == owner
+                and entry.state == "active"
+                and entry.host.machine == host.machine
+                and entry.host.boot ~= host.boot
+            then
+                local pane, resume_err = M.resume({
+                    id = id,
+                    owner = owner,
+                    recovery_physical = entry.physical,
+                    agent = entry.agent,
+                }, true)
+                if not pane then
+                    local message = "could not auto-resume terminal " .. id .. ": " .. resume_err
+                    diagnostics[#diagnostics + 1] = message
+                end
+            end
+        end
+        return true
+    end)
+    if not ok then
+        diagnostics[#diagnostics + 1] = "agent recovery: " .. err
+    end
+    if lock_diagnostic then
+        diagnostics[#diagnostics + 1] = lock_diagnostic
+    end
 end
 
 -- Removing the nonce prevents every delayed report, including a first report.

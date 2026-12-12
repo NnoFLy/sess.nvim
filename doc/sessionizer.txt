@@ -19,7 +19,13 @@ setup() returns (ok, err) and logs failures. Call once. Unknown options fail. >
         auto_save = true,
         integrations = {
             git = { enabled = true },
-            tmux = { server = nil, history_limit = 2000, aliases = {}, agent_resume = false },
+            tmux = {
+                server = nil,
+                history_limit = 2000,
+                aliases = {},
+                agent_resume = false,
+                agent_resume_on_reboot = false,
+            },
         },
         exclude_filetypes = { "gitcommit" },
         log_level = "info", -- debug | info | warn | error
@@ -892,13 +898,22 @@ A switch the provider never reports can leave an older reference eligible.
 Pi supplies its exact session file and ID. A new file may appear only after a
 message, and an ephemeral session clears the earlier candidate.
 
-Loading a Sess session only reattaches to running tmux terminals. After Sess
-verifies the loss of both the tmux server and the old workload, choose Resume
-in |:Sess-terms-recover| to reopen an eligible conversation. The picker shows
-the provider, directory, and last reported reference. Only Resume authorizes
-the launch. Sess passes literal arguments to the provider's CLI in the saved
-directory. Recovery must run on the same host, but can follow a reboot. For Pi,
-the session file must be readable and its header must match the saved ID.
+By default, loading a Sess session only reattaches to running tmux terminals.
+After Sess verifies the loss of both the tmux server and the old workload,
+choose Resume in |:Sess-terms-recover| to reopen an eligible conversation.
+The picker shows the provider, directory, and last reported reference. Sess
+passes literal arguments to the provider's CLI in the saved directory.
+Recovery must run on the same host. For Pi, the session file must be readable
+and its header must match the saved ID.
+
+integrations.tmux.agent_resume_on_reboot is a boolean. It defaults to false
+and requires agent_resume. After a verified reboot on the same host, Sess can
+automatically resume eligible conversations when it successfully loads their
+session, including at Neovim startup. Sess opens the terminal views without
+moving focus out of the editor. Nothing launches at system boot or after a
+same-boot tmux crash. Sess skips conversations claimed by multiple terminals.
+Automatic recovery failures appear in the load diagnostics and do not undo
+the load.
 
 A missing pane on the original server, surviving process, uncertain
 ownership, observed completion, or recorded stop blocks replacement. Sess

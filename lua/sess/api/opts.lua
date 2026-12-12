@@ -15,7 +15,12 @@ local defaults = {
     hooks = {},
     integrations = {
         git = { enabled = true },
-        tmux = { history_limit = 2000, aliases = {}, agent_resume = false },
+        tmux = {
+            history_limit = 2000,
+            aliases = {},
+            agent_resume = false,
+            agent_resume_on_reboot = false,
+        },
     },
     marks = {
         enabled = true,
@@ -229,12 +234,20 @@ local function validate_integrations(integrations)
             and name ~= "history_limit"
             and name ~= "aliases"
             and name ~= "agent_resume"
+            and name ~= "agent_resume_on_reboot"
         then
             return false, "unknown tmux integration option: " .. tostring(name)
         end
     end
     if type(tmux.agent_resume) ~= "boolean" then
         return false, "integrations.tmux.agent_resume must be a boolean"
+    end
+    local auto_resume = tmux.agent_resume_on_reboot
+    if type(auto_resume) ~= "boolean" then
+        return false, "integrations.tmux.agent_resume_on_reboot must be a boolean"
+    end
+    if auto_resume and not tmux.agent_resume then
+        return false, "integrations.tmux.agent_resume_on_reboot requires agent_resume"
     end
     local server = tmux.server
     if

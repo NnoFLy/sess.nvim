@@ -61,7 +61,12 @@ require("sess").setup({
     auto_save = true,
     integrations = {
         git = { enabled = true },
-        tmux = { server = nil, history_limit = 2000, agent_resume = false },
+        tmux = {
+            server = nil,
+            history_limit = 2000,
+            agent_resume = false,
+            agent_resume_on_reboot = false,
+        },
     },
     exclude_filetypes = { "gitcommit" },
     marks = {
@@ -486,8 +491,15 @@ After tmux and the old workload are both verified gone, including after a
 reboot on the same host, use `:Sess terms recover` to see the last reported
 provider, directory, and reference. Selecting **Resume** authorizes reopening
 that conversation in a replacement pane with the provider's native CLI.
-Session loading only reattaches to live terminals. A surviving workload,
-uncertain ownership, or a recorded completion or stop blocks replacement.
+By default, loading a session only reattaches to live terminals. Set
+`integrations.tmux.agent_resume_on_reboot = true` alongside `agent_resume` to
+automatically reopen eligible conversations when Sess loads their session after
+a verified reboot on the same host, including at Neovim startup. Nothing launches
+at system boot. After a same-boot tmux crash, use **Resume** instead. Sess keeps
+focus in the editor and skips conversations claimed by multiple terminals.
+
+A surviving workload, uncertain ownership, or a recorded completion or stop
+blocks replacement.
 Pi recovery also requires a readable session file whose header still matches
 the reported ID. Sess keeps the launch reservation visible in `:Sess terms recover`
 until the replacement reports the matching conversation. You can reopen a
