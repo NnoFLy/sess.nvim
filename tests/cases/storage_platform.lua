@@ -41,7 +41,10 @@ updated.name = "fallback-write"
 ok, err = storage.write_metadata(item.id, updated)
 vim.uv.fs_mkstemp = mkstemp
 assert(ok, tostring(err))
-assert(temporary_pattern and not temporary_pattern:match("/fd/%d+/"), "unexpected descriptor temporary path")
+assert(
+    temporary_pattern and not temporary_pattern:match("/fd/%d+/"),
+    "unexpected descriptor temporary path"
+)
 fixture.equal(updated, storage.read_metadata(item.id))
 
 ok, err = storage.write_session(item.id, "let SessionLoad = 1\nunlet SessionLoad\n")
@@ -49,3 +52,34 @@ assert(ok, tostring(err))
 local snapshot, snapshot_err = storage.read_session(item.id)
 assert(snapshot, tostring(snapshot_err))
 assert(snapshot:match("SessionLoad"), "snapshot contents missing")
+
+-- Every fallback persistence path must reject an untrusted or inaccessible
+-- ancestor before reading, publishing, or invoking a snapshot generator.
+local lstat = vim.uv.fs_lstat
+for _, failure in ipairs({ "symlink", "EACCES" }) do
+    vim.uv.fs_lstat = function(path)
+        if path == fixture.root then
+            if failure == "symlink" then
+                return { type = "link" }
+            end
+            return nil, "EACCES: injected ancestor access failure", "EACCES"
+        end
+        return lstat(path)
+    end
+
+    local metadata, read_err = storage.read_metadata(item.id)
+    fixture.equal(nil, metadata)
+    ok, err = storage.write_metadata(item.id, updated)
+    assert(not ok, "published metadata through an untrusted ancestor")
+    local generated = false
+    local replaced, replace_err = storage.replace_snapshot(item.id, function()
+        generated = true
+    end)
+    assert(not replaced and not generated, "generated snapshot through an untrusted ancestor")
+    for _, diagnostic in ipairs({ tostring(read_err), tostring(err), tostring(replace_err) }) do
+        assert(diagnostic:match(failure == "symlink" and "untrusted" or "EACCES"), diagnostic)
+    end
+    vim.uv.fs_lstat = lstat
+end
+fixture.equal(updated, storage.read_metadata(item.id))
+fixture.equal(snapshot, storage.read_session(item.id))

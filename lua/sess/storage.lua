@@ -156,8 +156,10 @@ local function close_descriptor(fd, label, retry_pending)
         end
     end
 
-    local description =
-        "failed to close " .. (label or state.label or "descriptor") .. ": " .. tostring(close_err or "unknown error")
+    local description = "failed to close "
+        .. (label or state.label or "descriptor")
+        .. ": "
+        .. tostring(close_err or "unknown error")
     if not pending_descriptors[fd] then
         description = description
             .. "; descriptor cleanup queue is full ("
@@ -383,7 +385,9 @@ end
 local function unlink_with_error(path, previous)
     local removed, remove_err = vim.uv.fs_unlink(path)
     if not removed then
-        return tostring(previous or "operation failed") .. "; failed to remove temporary file: " .. tostring(remove_err)
+        return tostring(previous or "operation failed")
+            .. "; failed to remove temporary file: "
+            .. tostring(remove_err)
     end
     return previous
 end
@@ -469,13 +473,17 @@ trusted_fallback_path = function(path, label)
     return true
 end
 
+local function trusted_fallback_dir(path, label)
+    local trusted, trust_err = trusted_fallback_path(path, label)
+    if not trusted then
+        return false, trust_err
+    end
+    return trusted_dir(path, label)
+end
+
 local function open_storage_dir(path)
     if not descriptor_mode then
-        local trusted, trust_err = trusted_fallback_path(path, "storage parent directory")
-        if not trusted then
-            return nil, trust_err
-        end
-        trusted, trust_err = trusted_dir(path, "storage parent directory")
+        local trusted, trust_err = trusted_fallback_dir(path, "storage parent directory")
         if not trusted then
             return nil, trust_err
         end
@@ -495,7 +503,8 @@ local function open_storage_dir(path)
         return nil, err
     end
     for component in relative:gmatch("[^/]+") do
-        local child, child_err = open_descriptor(descriptor_path(current, component), directory_open_flags, 0)
+        local child, child_err =
+            open_descriptor(descriptor_path(current, component), directory_open_flags, 0)
         local current_closed, current_close_err = close_descriptor(current, "storage directory")
         if current_closed then
             current = nil
@@ -516,7 +525,11 @@ local function open_storage_dir(path)
         if closed then
             current = nil
         end
-        return nil, append_error("untrusted storage parent directory: " .. path, closed and nil or close_err)
+        return nil,
+            append_error(
+                "untrusted storage parent directory: " .. path,
+                closed and nil or close_err
+            )
     end
     return current
 end
@@ -540,11 +553,8 @@ local function read_file(path, max_size)
         -- The parent descriptor is stable and the no-follow flag rejects a
         -- replaced leaf. Do not lstat and then reopen the attacker-controlled
         -- pathname from the storage root.
-        fd, open_err = open_descriptor(
-            descriptor_path(parent_fd, vim.fs.basename(path)),
-            file_open_flags,
-            0
-        )
+        fd, open_err =
+            open_descriptor(descriptor_path(parent_fd, vim.fs.basename(path)), file_open_flags, 0)
         local parent_closed, parent_close_err = close_descriptor(parent_fd, "storage parent")
         if parent_closed then
             parent_fd = nil
@@ -561,11 +571,7 @@ local function read_file(path, max_size)
         end
     else
         local parent = vim.fs.dirname(path)
-        local trusted, trust_err = trusted_fallback_path(parent, "storage parent directory")
-        if not trusted then
-            return nil, trust_err
-        end
-        trusted, trust_err = trusted_dir(parent, "storage parent directory")
+        local trusted, trust_err = trusted_fallback_dir(parent, "storage parent directory")
         if not trusted then
             return nil, trust_err
         end
@@ -591,10 +597,7 @@ local function read_file(path, max_size)
             fd = nil
         end
         return nil,
-            append_error(
-                "file changed while opening: " .. path,
-                closed and nil or close_err
-            )
+            append_error("file changed while opening: " .. path, closed and nil or close_err)
     end
 
     local content, read_err
@@ -623,11 +626,7 @@ end
 ---@return boolean, string?
 local function write_file_atomic_path(path, content)
     local parent_path = vim.fs.dirname(path)
-    local trusted, trust_err = trusted_fallback_path(parent_path, "storage parent directory")
-    if not trusted then
-        return false, trust_err
-    end
-    trusted, trust_err = trusted_dir(parent_path, "storage parent directory")
+    local trusted, trust_err = trusted_fallback_dir(parent_path, "storage parent directory")
     if not trusted then
         return false, trust_err
     end
@@ -941,11 +940,7 @@ end
 ---@return boolean, string?
 local function replace_snapshot_path(id, generate)
     local paths = session_paths(id)
-    local trusted, trust_err = trusted_fallback_path(paths.dir, "session directory")
-    if not trusted then
-        return false, trust_err
-    end
-    trusted, trust_err = trusted_dir(paths.dir, "session directory")
+    local trusted, trust_err = trusted_fallback_dir(paths.dir, "session directory")
     if not trusted then
         return false, trust_err
     end
@@ -1012,7 +1007,8 @@ function M.replace_snapshot(id, generate)
 
     local name = vim.fs.basename(paths.session)
     local temporary_pattern = descriptor_path(parent_fd) .. "/." .. name .. ".tmp-XXXXXX"
-    local fd, temporary = make_temporary(temporary_pattern)    if not fd then
+    local fd, temporary = make_temporary(temporary_pattern)
+    if not fd then
         local parent_closed, parent_close_err = close_descriptor(parent_fd, "session directory")
         if parent_closed then
             parent_fd = nil
@@ -1029,7 +1025,8 @@ function M.replace_snapshot(id, generate)
     -- anchored to the opened session directory rather than its pathname.
     local called, generated, generate_err = pcall(generate, temporary, fd)
     if not called or generated == false then
-        local generation_err = unlink_with_error(temporary, tostring(called and generate_err or generated))
+        local generation_err =
+            unlink_with_error(temporary, tostring(called and generate_err or generated))
         local closed, close_err = close_descriptor(fd, "temporary snapshot")
         if closed then
             fd = nil
@@ -1050,7 +1047,8 @@ function M.replace_snapshot(id, generate)
         or temporary_stat.type ~= "file"
         or not same_file(temporary_stat, path_stat)
     then
-        local validation_err = unlink_with_error(temporary, "snapshot temporary file was replaced while generating")
+        local validation_err =
+            unlink_with_error(temporary, "snapshot temporary file was replaced while generating")
         local closed, close_err = close_descriptor(fd, "temporary snapshot")
         if closed then
             fd = nil
@@ -1591,10 +1589,15 @@ local function rebuild_catalog(initial_diagnostics)
                 if stamp then
                     records[id] = catalog_record(metadata, stamp)
                 else
-                    diagnostics[#diagnostics + 1] = "failed to load session " .. id .. ": metadata file is unavailable"
+                    diagnostics[#diagnostics + 1] = "failed to load session "
+                        .. id
+                        .. ": metadata file is unavailable"
                 end
             else
-                diagnostics[#diagnostics + 1] = "failed to load session " .. id .. ": " .. tostring(validation_err)
+                diagnostics[#diagnostics + 1] = "failed to load session "
+                    .. id
+                    .. ": "
+                    .. tostring(validation_err)
             end
             if not records[id] then
                 skipped[id] = metadata_stamp(paths.metadata) or false
@@ -1604,7 +1607,8 @@ local function rebuild_catalog(initial_diagnostics)
 
     local catalog_ok, catalog_err = write_catalog(records)
     if not catalog_ok then
-        diagnostics[#diagnostics + 1] = "failed to persist session catalog: " .. tostring(catalog_err)
+        diagnostics[#diagnostics + 1] = "failed to persist session catalog: "
+            .. tostring(catalog_err)
     end
     catalog_cache = records
     catalog_diagnostics = diagnostics
@@ -1628,7 +1632,11 @@ local function catalog_matches_store(records, ids, skipped)
                 if not stamp_matches(stamp, catalog_record_stamp(record)) then
                     return false
                 end
-            elseif not skipped or skipped[id] == nil or not vim.deep_equal(stamp or false, skipped[id]) then
+            elseif
+                not skipped
+                or skipped[id] == nil
+                or not vim.deep_equal(stamp or false, skipped[id])
+            then
                 return false
             end
         end
@@ -1669,7 +1677,8 @@ local function load_catalog()
             local valid_records = true
             for id, record in pairs(data.sessions) do
                 local valid_id = validate_id(id)
-                if not valid_id
+                if
+                    not valid_id
                     or type(record) ~= "table"
                     or type(record.metadata) ~= "table"
                     or not validate_metadata(record.metadata)
@@ -1699,7 +1708,8 @@ local function load_catalog()
                 initial_diagnostics[1] = "invalid session catalog: invalid records"
             end
         else
-            initial_diagnostics[1] = "invalid session catalog: " .. tostring(read_err or "unsupported format")
+            initial_diagnostics[1] = "invalid session catalog: "
+                .. tostring(read_err or "unsupported format")
         end
     end
 
@@ -2029,7 +2039,8 @@ local function remove_stale_lock(lock_path, stat)
 
         local removed, remove_err = vim.uv.fs_unlink(owner_path)
         if not removed then
-            return false, "failed to remove stale session creation lock owner: " .. tostring(remove_err)
+            return false,
+                "failed to remove stale session creation lock owner: " .. tostring(remove_err)
         end
     elseif not lock_is_old(stat) then
         -- The lock directory is published only after its owner record is
@@ -2071,9 +2082,14 @@ local function acquire_create_lock()
                     cleanup = cleanup .. "; failed to clean lock owner: " .. tostring(remove_err)
                 end
                 if not removed_dir then
-                    cleanup = cleanup .. "; failed to clean lock directory: " .. tostring(remove_dir_err)
+                    cleanup = cleanup
+                        .. "; failed to clean lock directory: "
+                        .. tostring(remove_dir_err)
                 end
-                return false, "failed to publish session creation lock owner: " .. tostring(write_err) .. cleanup
+                return false,
+                    "failed to publish session creation lock owner: "
+                        .. tostring(write_err)
+                        .. cleanup
             end
             stat = vim.uv.fs_lstat(lock_path)
             if not stat then
@@ -2108,7 +2124,9 @@ local function release_create_lock(lock_path)
         })
         local diagnostic = tostring(remove_err)
         if not marker then
-            diagnostic = diagnostic .. "; failed to publish release marker: " .. tostring(marker_err)
+            diagnostic = diagnostic
+                .. "; failed to publish release marker: "
+                .. tostring(marker_err)
         end
         return false, diagnostic
     end
@@ -2483,7 +2501,8 @@ function M.create_with_metadata(id, metadata)
     if not ok then
         local deleted, delete_err = M.delete(id, true)
         if not deleted then
-            return false, append_error(err, "failed to clean up created session: " .. tostring(delete_err))
+            return false,
+                append_error(err, "failed to clean up created session: " .. tostring(delete_err))
         end
 
         return false, err
