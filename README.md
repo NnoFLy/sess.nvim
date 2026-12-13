@@ -269,9 +269,11 @@ new panes.
 
 | Task | How |
 | --- | --- |
-| Reconnect to a running terminal | `:Sess terms` for this session or `:Sess terms all` across sessions. |
-| Browse output without sending input | `Ctrl-\ Ctrl-N` in the running terminal, or **Open history** from `:Sess terms`. Press `i` in the live scrollback to return to input. |
-| End a workload but keep its output | **Stop** in `:Sess terms`. **Remove** discards the pane and its history. |
+| Reconnect to a running terminal | Run `:Sess terms` for the current session or `:Sess terms all` for all sessions. In Telescope, select a terminal and press `<Enter>`. |
+| Browse output without sending input | Press `Ctrl-\ Ctrl-N` in the running terminal. Press `i` in the live scrollback to return to input. |
+| Stop and remove a persistent terminal | In Telescope's `:Sess terms` picker, press `<C-d>` and confirm. This stops the workload and discards its pane and history. |
+
+Without Telescope, selecting a persistent terminal in `:Sess terms` offers **Open**, **Open history**, **Stop** (keep output), and **Remove**.
 
 When browsing from the live terminal with `Ctrl-\ Ctrl-N` or wheel-up, Sess
 starts at the captured cursor and keeps its screen row where possible.

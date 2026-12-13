@@ -365,10 +365,14 @@ Commands                                                     *sess-commands*
 
 :Sess terms [all]                                            *:Sess-terms*
     List running terminals, grouped as Persistent (tmux) and Built-in
-    (Neovim jobs). Sess uses Telescope when available and |vim.ui.select()|
-    otherwise. Select a built-in terminal to open it. For a persistent
-    terminal in the current session, choose Open, Open history, Stop or
-    Remove.
+    (Neovim jobs). In Telescope, press <Enter> to open the selected terminal.
+    In the current-session picker, press <C-d> in Insert or Normal mode and
+    confirm to stop a persistent terminal and remove its pane and history.
+    <C-d> ignores built-in terminals.
+
+    Without Telescope, |vim.ui.select()| opens built-in terminals directly.
+    Selecting a persistent terminal in the current-session picker offers
+    Open, Open history, Stop (keep output), or Remove.
 
     Without all, a current session is required. With all, include running
     persistent terminals from other saved sessions and built-in jobs from
@@ -1035,8 +1039,9 @@ fails or the workload has exited, the capture stays visible. To map your
 own terminal shortcut to CTRL-\ CTRL-N with |vim.keymap.set()|, use
 `remap = true` so the buffer-local scrollback mapping runs.
 
-Open history takes a fresh capture of the visible pane and configured history
-rows. It preserves colors and text attributes and supports search and yank.
+Open history in the |vim.ui.select()| fallback captures the visible pane
+and configured history rows. It preserves colors and text attributes and
+supports search and yank.
 It has no input connection to tmux, and does not change the workload's
 terminal size. Open it again for a fresh capture.
 

@@ -90,16 +90,8 @@ local function report(ok, err, _, diagnostics)
     end
 end
 
-local function choose(items, prompt, format, callback)
-    if pcall(require, "telescope") then
-        require("telescope._extensions.sess.terminals")(items, prompt, format, callback)
-    else
-        vim.ui.select(items, { prompt = prompt, format_item = format }, function(item)
-            if item then
-                callback(item)
-            end
-        end)
-    end
+local function stop_and_remove(entry)
+    report(terminals.act("remove", entry.terminal, confirm))
 end
 
 local action_labels = {
@@ -142,18 +134,29 @@ function M.list(ctx)
         return true
     end
 
-    choose(entries, all and "All session terminals" or "Session terminals", function(entry)
+    local prompt = all and "All session terminals" or "Session terminals"
+    local function format(entry)
         local kind = entry.kind == "persistent" and "Persistent" or "Built-in"
         local name = entry.terminal and label(entry.terminal) or entry.name
         local session = all and (entry.session.metadata.name .. "  ") or ""
         return vim.fn.strtrans(kind .. "  " .. session .. name)
-    end, function(entry)
-        if entry.kind == "persistent" and not all then
-            actions(entry.terminal, { "open", "history", "stop", "remove" })
-        else
+    end
+    if pcall(require, "telescope") then
+        require("telescope._extensions.sess.terminals")(entries, prompt, format, function(entry)
             report(inventory.open(entry, all))
-        end
-    end)
+        end, not all and stop_and_remove or nil)
+    else
+        vim.ui.select(entries, { prompt = prompt, format_item = format }, function(entry)
+            if not entry then
+                return
+            end
+            if not all and entry.kind == "persistent" then
+                actions(entry.terminal, { "open", "history", "stop", "remove" })
+                return
+            end
+            report(inventory.open(entry, all))
+        end)
+    end
     return true
 end
 

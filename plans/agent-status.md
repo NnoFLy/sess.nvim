@@ -1,41 +1,48 @@
-# Track agent turns instead of guessing from terminal output
+# Track agent activity without changing how agents run
 
 ## Goal
 
-Make status reliable for Pi, Codex, and Claude Code, including in hidden Sess-managed panes on stock tmux 3.8. A quiet turn, a visible composer, and an agent waiting for a subagent are not signs of completion. Keep the existing detector for runs without usable lifecycle reporting. Make reporting extensible so another agent can integrate without a change to Sess source.
+Show the best available status for Pi, Codex, and Claude Code, including in hidden Sess panes on stock tmux 3.8. Prefer a current agent report; fall back to screen detection when no report reaches Sess. A quiet turn, a visible composer, or a parent waiting for a subagent does not prove completion.
+
+`:Sess term pi update --help` must behave like the same command in `:term`. Never wrap executables, reorder `PATH`, add arguments, set provider flags, rewrite settings, or send keystrokes to obtain status. [Conversation recovery](agent-recovery.md) is a separate decision. A status is not a conversation identifier.
+
+## What the terminal can tell us
+
+- **Pi 1.10.0.** Its [status reporter](https://github.com/earendil-works/pi/blob/v1.10.0/packages/coding-agent/src/modes/interactive/program-status-reporter.ts) waits for `agent_settled`, not `agent_end`. A local reporter probe stayed `working` through `agent_end`, returned `idle` on abort, and emitted `done` after manual compaction. Treat these as program states, not a complete record of turns. Pi's [terminal code](https://github.com/earendil-works/pi/blob/v1.10.0/packages/tui/src/terminal.ts) normally waits for an OSC 7501 capability reply before sending status.
+- **Codex 0.177.4.** The [TUI](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/tui/src/terminal_program_status.rs) can emit OSC 7501 root and dialog records. A dialog clearing does not end the parent turn. A [loaded thread](https://developers.openai.com/codex/app-server/) is not proof that a particular pane is displaying it.
+- **Claude Code.** [The CLI documents](https://code.claude.com/docs/en/agent-view#list-sessions-as-json) `claude agents --json` for live interactive sessions. Match `kind`, PID, start time, and working directory. `busy`, `waiting`, and `idle` describe activity. The richer `state` field is for background sessions. Claude was unavailable locally; check real output before enabling this source.
+- **tmux 3.8a.** In an isolated pane, a synthetic OSC 7501 query received no acknowledgement. A subsequent `working` report appeared in control-mode `%output`, but not in `capture-pane -e` or `pane_program_state` / `pane_program_name`. Even a read-only, ignore-size control client counted as attached. Do not silently attach a client, take over `pipe-pane`, or assume a hidden pane has a native feed. Probe capabilities, not the version string.
 
 ## Status contract
 
-| Evidence for the current agent run | What Sess shows |
+Keep activity separate from the last result. Report a final turn outcome only if the source distinguishes it. Keep the existing public status vocabulary for the first release.
+
+| Evidence for the verified run | What Sess shows |
 | --- | --- |
-| The reporter confirms it is ready, with no pending result | `idle` |
-| A turn starts and has not settled | `working`, even if nothing is drawn |
-| The turn asks for a user decision | `blocked`; return to `working` when the decision is resolved |
-| The turn settles successfully | `done`, including when the terminal is focused |
-| The turn is cancelled or fails | `cancelled` or `failed`, never `done` |
-| There is no usable report for the run | Existing native/screen detection, with its current behavior |
+| A source reports work, even during a quiet wait | `working` until a new observation supersedes it or the source becomes invalid |
+| A decision is pending | `blocked`; clearing a dialog reveals the current parent state |
+| A source reports idle without an outcome | `idle`, never inferred success or cancellation |
+| A source reports program completion | `done`, including in the foreground; explain which source reported it |
+| A source reports an error | `unknown` with a diagnostic, never `done` |
+| No usable report | Existing screen detection and focus behavior, identified as an estimate |
 
-A parent that is awaiting a subagent is still working. A parent that has settled does not stay working just because a detached task is alive. Compaction, retries, tool completion, and subagent completion are not turn completion.
+A successful tool, retry, child exit, composer redraw, or elapsed timeout cannot settle the parent. An independently running child cannot keep a settled parent busy. Do not promise `cancelled` or `failed` until a source distinguishes them and the public interface, UI, and tests agree. A program-level `done` is not proof that a particular user turn succeeded.
 
-Keep activity separate from the most recent result. A reported `done` remains visible until another turn starts, the user explicitly dismisses it, or the run ends; looking at the terminal does not dismiss it. Notify at most once per observed background completion, without replaying the initial snapshot on editor startup. This is live status, not a durable history or a guarantee of notifications for turns completed between polls. The existing screen-derived completion and focus behavior stay unchanged on the fallback path.
+## Implementation order
 
-## Design
+1. **Keep one decision point.** Use `agent/discovery.lua` for precedence and run-scoped transitions. Keep `agent/program_status.lua` responsible for parsing and `agent/terminal_probe.lua` for sampling. Preserve explicit registrations, `api.agent.report()` / `release()`, and the documented high-confidence blocker override. Sidebar, tabline, pickers, notifications, and `api.agent.explain()` must read the same decision. Explain rejected, missing, and superseded evidence without exposing messages or raw terminal data.
+2. **Harden the default path first.** On stock tmux, sample the verified live pane, not a stale Neovim buffer. Test Pi and Codex quiet waits against captured screens. Track whether the same composer was already visible while the agent was working. Its continued presence, an unrelated redraw, or the disappearance of a spinner alone must not trigger a completion notice. Compare prompt and work markers within one run; if the samples are indistinguishable, keep the result uncertain rather than invent a timeout. Do not weaken existing approval rules or change screen-derived focus dismissal.
+3. **Use native state where it reaches Sess.** Keep direct `TermRequest` handling and the existing tmux fields on capable servers. Bind evidence to the pane or PTY, server generation, and foreground PID plus process start. Discard old state on replacement, clear, or exit. Require a fresh change before trusting an inherited pane value. Choose one source for a transition; do not combine a native start with a screen-derived finish. Losing a source resets the completion baseline. Silence alone is not source loss.
+4. **Prototype Claude's live listing separately.** Only for an already verified local Claude run, with a trusted executable and matching profile. Share one bounded asynchronous query across panes per refresh window. Never launch a CLI from a UI render or a project-controlled path. Reject stale, ambiguous, malformed, or oversized results; back off on failure. Recheck the process generation after the query. Verify cost and side effects before enabling polling. Share the observation, not the status decision, with recovery.
+5. **Keep reported completion distinct from focus.** For authoritative completion, retain `done` until the next activity, explicit dismissal, source reset, or run exit. Review `discovery.acknowledge()` and `api.agent.focus()` together. Deduplicate notices by run and observed completion revision. Never notify on initial attachment, a repeated snapshot, or fallback after losing a signal. Do not synthesize missed turns while Neovim was closed. Preserve the existing screen-only focus rules.
 
-- **One status module owns the transitions.** Its input is a verified run identity and normalized turn events. It handles ordering, duplicate reports, results, and dismissal. Sidebar, tabline, pickers, and notifications consume the same status. `api.agent.explain()` shows the winning source and why a report was absent, rejected, or replaced, without exposing raw hook payloads.
-- **Bind reports to the actual run.** Scope them to the verified pane/PTY and process generation, not just the provider name or conversation ID. Use provider turn IDs and event ordering where available; do not treat arrival order alone as proof that a late event belongs to the newest turn. Reject malformed, duplicate, or superseded reports. Clearing, switching, and exiting must not leave the old run's status on the new one.
-- **Use a pane-local transport for managed tmux.** Prototype a bounded pane option written by a verified local helper and read with the existing pane sample. Make updates safe against concurrent reports and pane replacement. The helper is observational: failure must not block the agent or edit its hook decisions. Store only status and identity tokens, not prompts, tool payloads, or conversation references. Status survives closing Neovim while that pane lives, but does not go into the reboot recovery catalog. Native OSC 7501 remains available where it works; don't combine partial transitions from two producers into one turn.
-- **Keep the precedence explicit.** Preserve existing explicit registered statuses and integration reports. For auto-discovered agents, use the configured lifecycle reporter for the verified run, then the existing native/screen detector if none is usable. Silence alone does not expire a valid `working` report. Where an adapter cannot report an approval, a current high-confidence screen blocker may temporarily override `working`; it must not settle or reset the turn.
+## Other agents
 
-## Delivery
-
-1. **Pi end to end.** Use Pi's start event and final `agent_settled` event, not `agent_end`. Use its abort outcome and supported user-prompt events. Verify the whole path on stock tmux 3.8: a hidden pane stays `working` during a quiet subagent wait, then shows `done` after settlement. Repeat with Neovim closed and reattached. Keep older or unsupported Pi builds on the fallback path.
-2. **Codex and Claude Code.** Translate their documented prompt, stop, and interruption hooks; use failure events where available. Verify the minimum supported versions and the meaning of stop hooks that can request continuation. Do not publish a success result from a stop event that is not proven final. If a version cannot supply reliable turn boundaries, use the existing detector rather than enabling a partial adapter that gets stuck in `working`. Preserve user hooks, explicit settings, and provider trust checks. Keep registration and reporting separate from conversation-recovery writes.
-3. **Open the same interface to other agents.** Add documented configuration to associate local executable names with a reporter, including the advertised OSC application name for native reporters. Expose a versioned local helper for providers with hooks or extensions; infer and verify the pane/run rather than accepting an arbitrary destination. Ship one example external integration and prove that it works without modifying Sess. Keep Hermes (`hermes`) and AGY (`agy`) on their existing built-in manifests unless configured. Loading custom declarative screen manifests is a follow-up for agents with neither hooks nor native status.
+Keep executable recognition separate from status parsing. Once two providers exercise the same path, allow a declarative mapping from a local executable name to its native OSC application name. A mapping does not prove process identity. Require a matching foreground run and keep the existing Hermes and AGY detection rules when no mapping is configured. Test a new mapping without changing Sess source.
 
 ## Acceptance checks
 
-- **Transitions:** quiet waits, queued continuations, repeated composer redraws, approval/resume, success, failure, and cancellation. Check that no tool or child completion becomes parent `done`.
-- **Isolation:** duplicates, delayed stops, a replacement process in the same pane, malformed reports, and a reporter from a different pane. Verify that fallback remains usable when reporting is disabled or unsupported.
-- **Presentation:** the same status appears in sidebar, tabline, and pickers; reported `done` stays visible in the foreground; background notices do not repeat or replay on attach; legacy focus behavior is unchanged.
-- **Provider verification:** run the protocol and transition tests with local fixtures, then capture real hook traces for supported Pi, Codex, and Claude Code versions, on stock tmux for the managed path. A mocked hook is not proof of provider event ordering or trust behavior. Record any unavailable provider checks as open.
-- **Repository checks:** update README, help, and architecture docs with supported versions, fallback rules, and how to diagnose status; run the full suite and formatter checks on changed Lua files.
+- Compare visible and hidden panes, direct `:term`, detach/reattach, and a new Neovim process. Exercise quiet subagent waits, queued continuations, retries, compaction, approvals, cancellation, failure, and success. Record what each source actually distinguishes.
+- Cover delayed and duplicate observations, two agents in one directory, PID reuse, pane replacement, stale tmux fields, an interrupted query, and a missing provider. Verify that a completion never carries over to a new run.
+- Check that the CLI receives exactly the user's arguments in both typed and direct commands. Keep the existing launch-transparency regression. No new tmux clients, altered pane size, or occupied pipe after observation.
+- Use fixtures for state transitions and real provider runs for compatibility claims. Keep unavailable checks open. Update README, Neovim help, and architecture docs; run the full suite and StyLua checks on changed Lua files.
