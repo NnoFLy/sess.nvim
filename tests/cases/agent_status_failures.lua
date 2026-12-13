@@ -122,6 +122,56 @@ rows, diagnostics = workload_discovery:list(session.id)
 fixture.equal({}, rows)
 assert(vim.tbl_contains(diagnostics, "terminal workload probe failed"))
 
+-- A new composer could otherwise complete this run. A failed capture
+-- invalidates that comparison even while the UI still shows stale work.
+do
+    local revision, screen = 1, { complete = true, bottom_lines = { "Working..." } }
+    local pi_discovery = discovery.new({
+        process = {
+            identify = function(value)
+                return value
+            end,
+            job_agent = function()
+                return "pi"
+            end,
+            command_agent = function()
+                return nil
+            end,
+        },
+        terminal = {
+            job_id = function()
+                return 700
+            end,
+            name = function()
+                return "pi"
+            end,
+            job_alive = function()
+                return true
+            end,
+            changedtick = function()
+                return revision
+            end,
+            snapshot = function()
+                return screen
+            end,
+        },
+    })
+    vim.cmd.new()
+    local function expect(state, source, probe_failed)
+        local observed = pi_discovery:list(session.id, { cache = true })[1]
+        fixture.equal(state, observed.status)
+        fixture.equal(source, observed.source)
+        fixture.equal(probe_failed, observed.probe_failed)
+    end
+    expect("working", "screen")
+    revision, screen = 2, nil
+    expect("working", "stale", true)
+    revision, screen = 3, { complete = true, bottom_lines = { "❯ A new composer" } }
+    expect("idle", "screen")
+    expect("idle", "screen") -- Re-read the same revision from the cache.
+    vim.cmd.close()
+end
+
 local function malformed_discovery(snapshot)
     local agent = discovery.new({
         process = {

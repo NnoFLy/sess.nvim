@@ -27,6 +27,7 @@ local fields = table.concat({
     "s/[^a-f0-9]/?/g:@sess-start-cwd",
     "==:#{@sess-interactive},1",
     "s/[^a-f0-9]/?/g:@sess-agent-resume",
+    "==:#{@sess-auto-close},1",
 }, "}|#{")
 local format = "#{" .. fields .. "}"
 
@@ -125,7 +126,7 @@ end
 
 local function record(line, prefix, allow_exiting)
     local values = vim.split(line, "|", { plain = true })
-    if #values ~= 18 then
+    if #values ~= 19 then
         return nil
     end
     local name, session, windows, window, panes, linked, pane, pid, dead, status, signal, finished, server, command, bootstrap =
@@ -175,6 +176,7 @@ local function record(line, prefix, allow_exiting)
         start_cwd = decode_path(values[16]),
         interactive = values[17] == "1" or nil,
         agent_terminal = #values[18] == 32 and values[18]:match("^[a-f0-9]+$") or nil,
+        auto_close = values[19] == "1" or nil,
     }
 end
 
@@ -289,22 +291,20 @@ local function resolve_endpoint(expected)
     return "sess-v2-" .. namespace .. "-"
 end
 
-local function resolve_query(expected)
+local function resolve_query(expected, require_exact_pane)
     local prefix, err, socket = resolve_endpoint(expected)
     if not prefix then
         return nil, err
     end
     -- The directory is the entire payload after the title line, so filename
     -- characters cannot be interpreted as metadata fields or additional panes.
-    local args = {
-        "-N",
-        "display-message",
-        "-p",
-        "-t",
-        expected.pane,
-        format .. "\n" .. pane_title .. "\n#{pane_current_path}",
-    }
-    return args, prefix, socket
+    local payload = format .. "\n" .. pane_title .. "\n#{pane_current_path}"
+    if require_exact_pane then
+        -- display-message may fall back to another pane when the target is gone.
+        local filter = "#{==:#{pane_id}," .. expected.pane .. "}"
+        return { "-N", "list-panes", "-a", "-F", payload, "-f", filter }, prefix, socket
+    end
+    return { "-N", "display-message", "-p", "-t", expected.pane, payload }, prefix, socket
 end
 
 local function resolve_output(expected, output, prefix, socket, allow_exiting)
@@ -373,8 +373,9 @@ function M.report_pane(socket, pane)
     return actual
 end
 
-function M.check_completion(expected, callback)
-    local args, prefix, socket = resolve_query(expected)
+function M.check_completion(expected, callback, client_exited)
+    local require_exact_pane = expected.interactive and client_exited
+    local args, prefix, socket = resolve_query(expected, require_exact_pane)
     if not args then
         callback(false)
         return
@@ -384,7 +385,12 @@ function M.check_completion(expected, callback)
             local err = vim.trim(result.stderr or "")
             local missing = result.code == 1
                 and (err == "can't find pane: " .. expected.pane or no_sessions("tmux: " .. err))
-            callback(expected.interactive and not not missing, nil, missing)
+            missing = not not missing
+            callback(expected.interactive and missing, nil, missing)
+            return
+        end
+        if require_exact_pane and result.stdout == "" then
+            callback(true, nil, true)
             return
         end
         local value = resolve_output(expected, result.stdout, prefix, socket)
@@ -683,6 +689,16 @@ function M.allocate_id()
     return hex(random)
 end
 
+local function should_auto_close(command)
+    -- Recognize only a literal leading executable, not shell expansions or wrappers.
+    local executable = command:match("^%s*(%S+)")
+    if not executable or not executable:match("^[a-zA-Z0-9._+/-]+$") then
+        return false
+    end
+    local name = vim.fs.basename(executable)
+    return vim.tbl_contains(opts.get().integrations.tmux.auto_close_commands, name)
+end
+
 local function create(owner, cwd, command, shell_args, startup, recovery)
     if not (uv.getuid and uv.getuid()) then
         return nil, "persistent terminals require a local Unix session store"
@@ -716,6 +732,7 @@ local function create(owner, cwd, command, shell_args, startup, recovery)
     end
     local name = prefix .. id .. "-" .. owner
     local target = "=" .. name .. ":"
+    local auto_close = should_auto_close(command)
     -- Set the session's history limit before creating the workload pane.
     -- Keep the initial window alive until the same command queue replaces it.
     local args = {
@@ -738,6 +755,7 @@ local function create(owner, cwd, command, shell_args, startup, recovery)
         { "history-limit", tostring(opts.get().integrations.tmux.history_limit) },
         { "@sess-start-cwd", hex(cwd) },
         { "@sess-interactive", command == "" and "1" or "0" },
+        { "@sess-auto-close", auto_close and "1" or "0" },
     }) do
         vim.list_extend(args, { ";", "set-option", "-t", target, option[1], option[2] })
     end
@@ -784,7 +802,7 @@ local function create(owner, cwd, command, shell_args, startup, recovery)
         "-t",
         target,
         "remain-on-exit-format",
-        command == "" and "" or M.completion_prompt,
+        (command == "" or auto_close) and "" or M.completion_prompt,
         ";",
         "set-option",
         "-w",

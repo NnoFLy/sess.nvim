@@ -280,18 +280,39 @@ local function codex_regions(bottom, current)
     return current, { bottom[activity_end] }, footer, found_prompt and footer or {}, found_prompt
 end
 
+local function is_pi_border_fill(text)
+    return text:gsub("─", "") == ""
+end
+
 local function pi_composer_visible(bottom)
-    local borders = 0
-    for _, line in ipairs(bottom) do
+    local lower_border_index
+    for index = #bottom, 1, -1 do
+        local line = bottom[index]
         if starts_with_prompt(line) then
             return true
         end
-        line = vim.trim(line)
-        if #line >= 6 and line:gsub("─", "") == "" then
-            borders = borders + 1
+        local trimmed = vim.trim(line)
+        if vim.startswith(trimmed, "──") and is_pi_border_fill(trimmed) then
+            if lower_border_index then
+                return true
+            end
+            lower_border_index = index
+        elseif lower_border_index and #bottom - lower_border_index <= 3 then
+            -- The stock working indicator replaces the top border, above
+            -- an editor and at most three footer lines. This only guards
+            -- against false completion; it does not prove work or readiness.
+            local fill = line:match("^── \226\160[\128-\191] Working.- (─.*)$")
+            local lower_border = bottom[lower_border_index]
+            if
+                fill
+                and is_pi_border_fill(fill)
+                and vim.api.nvim_strwidth(line) == vim.api.nvim_strwidth(lower_border)
+            then
+                return true
+            end
         end
     end
-    return borders >= 2
+    return false
 end
 
 local function screen_regions(screen, manifest)

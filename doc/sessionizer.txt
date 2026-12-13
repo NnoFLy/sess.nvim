@@ -47,6 +47,7 @@ use the defaults below. Unknown options are rejected.
                 server = nil,
                 history_limit = 2000,
                 interactive_commands = false,
+                auto_close_commands = {},
                 custom_shell = {},
                 restore_on_reboot = true,
             },
@@ -959,6 +960,13 @@ true and no custom shell is set, :Sess term {command} adds -i before
 run. Sess does not add login mode. Other shells and :Sess term without a
 command are unchanged.
 
+integrations.tmux.auto_close_commands lists executable basenames (default {}).
+For example, { "codex", "pi", "gitu" } closes those views on exit without
+waiting for Enter. Sess matches the exact basename of the first literal,
+unquoted word: `pi --help` and `/usr/local/bin/pi` match "pi", but `env pi`
+does not. This option affects only new panes and does not change what output
+is retained.
+
 Custom shell startup                                  *sess-tmux-custom-shell*
 
 integrations.tmux.custom_shell is a table with three optional fields:
@@ -987,14 +995,15 @@ views and keeps existing live ones. Discovery and attachment failures do
 not undo a load; they appear in its diagnostics. Use |:Sess-terms| to open a
 running terminal or its retained output.
 
-When a new interactive shell exits, its live view closes and its tmux
-session and scrollback are removed, even if no editor is attached. Closing
+When a new interactive shell exits, its view closes without waiting for Enter.
+Tmux removes the session and scrollback even if no editor is attached. Closing
 only the view leaves the shell running. Stop and confirmed unload still
 retain history. Previously retained panes stay until explicitly removed.
 
-A command view keeps the final output. Press Enter in Terminal mode to close
-it, or use CTRL-\ CTRL-N to inspect it in Normal mode. In the last window,
-closing the view deletes the terminal buffer but leaves Neovim open. Tmux
+By default, a command view shows the final output until you press Enter in
+Terminal mode. Use CTRL-\ CTRL-N to inspect the output in Normal mode.
+Commands in auto_close_commands close their views on exit. Closing the view in
+the last window deletes the terminal buffer without quitting Neovim. Tmux
 keeps the result and history of explicit commands and resumed agent panes
 until removed. Completed terminals are omitted from the running-terminal
 picker.
@@ -1130,8 +1139,10 @@ these hints do not drive completion or notifications.
 Screen status is an estimate. A new ready prompt following observed work
 can show done in the same run. For Pi and Codex, if the composer was already
 visible during work, a spinner disappearing or the composer redrawing is not
-a completion signal, even if an approval briefly hid the composer. An
-ambiguous screen can stay unknown without a timeout. Focusing the live
+a completion signal, even if an approval briefly hid the composer. Pi can
+remove the working indicator before more work or when the turn ends. In
+that case a quiet Pi editor shows idle, while an ambiguous Codex editor
+shows unknown. Neither triggers a completion notice. Focusing the live
 terminal dismisses a screen-derived completion. If completion happens while
 the terminal is focused, it shows as idle.
 

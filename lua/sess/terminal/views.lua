@@ -15,6 +15,10 @@ local function can_dismiss(buf)
         and not scope.is_busy()
 end
 
+local function auto_closes(record)
+    return record.interactive or record.auto_close
+end
+
 local function close_completed(buf, association)
     if views[buf] ~= association or not can_dismiss(buf) then
         return
@@ -278,28 +282,31 @@ local function active(association)
         and vim.fn.jobwait({ association.job }, 0)[1] == -1
 end
 
-local function watch_pane(buf, association)
+local function watch_pane(buf, association, urgent)
+    -- An exit check supersedes any pending poll, including an in-flight reply.
+    local ticket = {}
+    association.watch = ticket
+    local function is_current_check()
+        return views[buf] == association
+            and association.watch == ticket
+            and vim.v.exiting == vim.NIL
+    end
     vim.defer_fn(function()
-        if views[buf] ~= association or vim.v.exiting ~= vim.NIL then
+        if not is_current_check() then
             return
         end
         if scope.is_busy() then
-            watch_pane(buf, association)
+            watch_pane(buf, association, urgent)
             return
         end
         local client_active = active(association)
-        -- An ordinary shell's pane can disappear before its client exits.
-        -- Check once more after detachment, without treating detachment itself as completion.
-        if not client_active and not association.record.interactive then
-            return
-        end
-
+        -- A client exit alone does not mean the workload finished.
         tmux.check_completion(association.record, function(completed, record, checked)
-            if views[buf] ~= association or vim.v.exiting ~= vim.NIL then
+            if not is_current_check() then
                 return
             end
             if scope.is_busy() then
-                watch_pane(buf, association)
+                watch_pane(buf, association, urgent)
                 return
             end
             local previous = association.workload
@@ -318,12 +325,15 @@ local function watch_pane(buf, association)
                 or (previous and previous.title) ~= (workload and workload.title)
             association.changedtick = tick
             if completed then
-                if association.record.interactive then
+                if auto_closes(association.record) then
                     close_completed(buf, association)
                 else
                     mark_completed(association)
                 end
             elseif client_active then
+                watch_pane(buf, association)
+            elseif urgent and not checked then
+                -- The tmux server may still be shutting down. Retry once.
                 watch_pane(buf, association)
             end
             if record and record.cwd and record.cwd ~= association.cwd then
@@ -337,8 +347,8 @@ local function watch_pane(buf, association)
             if changed then
                 notify_view("SessTerminalViewChanged")
             end
-        end)
-    end, 500)
+        end, not client_active)
+    end, urgent and 25 or 500)
 end
 
 local function existing_view(record)
@@ -1091,6 +1101,9 @@ attach = function(record, reconnect, placement, show_completed)
             on_exit = function()
                 association.exited = true
                 association.workload = nil
+                if views[buf] == association and association.watch and auto_closes(record) then
+                    watch_pane(buf, association, true)
+                end
             end,
         })
         if job <= 0 then
@@ -1116,7 +1129,7 @@ attach = function(record, reconnect, placement, show_completed)
         association.workload = not association.exited and record or nil
         association.changedtick = vim.api.nvim_buf_get_changedtick(buf)
         map_scrollback(buf, association)
-        watch_pane(buf, association)
+        watch_pane(buf, association, auto_closes(record) and association.exited)
     end, record, "live", nil, reconnect, placement)
 end
 
@@ -1182,7 +1195,7 @@ function M.open(expected, options)
         end
         record = completed
     end
-    if options.completed == "dismiss" and not record.interactive then
+    if options.completed == "dismiss" and not auto_closes(record) then
         return show_capture(record, "completed", options.placement)
     elseif options.completed == "history" then
         return M.history(record)

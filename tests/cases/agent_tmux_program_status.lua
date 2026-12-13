@@ -50,6 +50,12 @@ while True:
         ).encode())
     elif key == b"t":
         os.write(1, b"\x1b[2J\x1b[HWorking...")
+    elif key == b"E":
+        os.write(1, b"\x1b[2J\x1b[H" + (
+            "── ⠋ Working ───────────\r\n\r\n────────────────────────\r\nmodel"
+        ).encode())
+    elif key == b"Q":
+        os.write(1, b"\x1b[2J\x1b[H" + "❯ Existing draft".encode())
     elif key == b"h":
         os.write(1, b"\x1b[2J\x1b[H" + (
             "› History\r\n• Working (2s • esc to interrupt)"
@@ -63,8 +69,13 @@ assert(vim.fn.writefile(vim.split(script, "\n", { plain = true }), fixture_agent
 local function grid(pane)
     return command("capture-pane", "-p", "-t", pane)
 end
-local function launch(pane, label, initial)
-    local line = "python3 " .. vim.fn.shellescape(fixture_agent) .. " " .. label
+local function launch(pane, label, initial, agent_name)
+    local executable = fixture_agent
+    if agent_name then
+        executable = fixture.root .. "/" .. agent_name
+        assert(vim.fn.writefile(vim.split(script, "\n", { plain = true }), executable) == 0)
+    end
+    local line = "python3 " .. vim.fn.shellescape(executable) .. " " .. label
     command("send-keys", "-t", pane, "-l", line .. (initial and " initial" or ""))
     command("send-keys", "-t", pane, "Enter")
     assert(vim.wait(1000, function()
@@ -72,7 +83,7 @@ local function launch(pane, label, initial)
     end, 20))
     local pid = tonumber(command("display-message", "-p", "-t", pane, "#{pane_pid}"))
     local name, run = process.foreground_agent(pid)
-    assert(name == "codex" and run)
+    assert(name == (agent_name or "codex") and run)
     return pid, run
 end
 local function attach(name, endpoint)
@@ -298,6 +309,49 @@ local ok, err = xpcall(function()
     wait_status(first_buf, "idle", "screen", split_pid)
     wait_status(second_buf, "idle", "screen", second_pid)
     assert(probe.job_alive(first_buf))
+
+    -- Substitute a Pi-shaped foreground fixture in an existing client. The
+    -- fixture emits no native status, including on tmux builds that support it.
+    command("send-keys", "-t", second, "-l", "x")
+    assert(vim.wait(1000, function()
+        return not process.foreground_agent(second_pid)
+    end, 20))
+    local pi_pid = launch(second, "Pi", false, "pi")
+    local clients_before = command("list-clients", "-F", "#{client_pid}")
+    local pane_format = "#{pane_width}|#{pane_height}|#{pane_pipe}|#{pane_program_state}"
+    local pane_before = command("display-message", "-p", "-t", second, pane_format)
+    assert(vim.endswith(pane_before, "|"), pane_before)
+    local pi_win = vim.fn.win_findbuf(second_buf)[1]
+    local other_win = vim.fn.win_findbuf(first_buf)[1]
+    vim.api.nvim_set_current_win(pi_win)
+    command("send-keys", "-t", second, "-l", "E")
+    wait_status(second_buf, "working", "screen", pi_pid)
+    vim.api.nvim_set_current_win(other_win)
+
+    local snapshot = probe.snapshot
+    local buffer_reads = 0
+    probe.snapshot = function(buf)
+        if buf == second_buf then
+            buffer_reads = buffer_reads + 1
+            return { complete = true, bottom_lines = { "❯ Out-of-date buffer" } }
+        end
+        return snapshot(buf)
+    end
+    wait_status(second_buf, "working", "screen", pi_pid)
+    command("send-keys", "-t", second, "-l", "Q")
+    local quiet = wait_status(second_buf, "idle", "screen", pi_pid)
+    assert(
+        vim.tbl_contains(
+            quiet.diagnostics,
+            "screen cannot distinguish a quiet wait from completion"
+        )
+    )
+    vim.api.nvim_set_current_win(pi_win)
+    wait_status(second_buf, "idle", "screen", pi_pid)
+    probe.snapshot = snapshot
+    fixture.equal(0, buffer_reads)
+    fixture.equal(clients_before, command("list-clients", "-F", "#{client_pid}"))
+    fixture.equal(pane_before, command("display-message", "-p", "-t", second, pane_format))
 end, debug.traceback)
 vim.system({ "tmux", "-S", socket, "kill-server" }):wait(1000)
 assert(ok, err)

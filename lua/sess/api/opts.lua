@@ -19,6 +19,7 @@ local defaults = {
         tmux = {
             history_limit = 2000,
             interactive_commands = false,
+            auto_close_commands = {},
             custom_shell = {},
             restore_on_reboot = true,
         },
@@ -235,6 +236,7 @@ local function validate_integrations(integrations)
             name ~= "server"
             and name ~= "history_limit"
             and name ~= "interactive_commands"
+            and name ~= "auto_close_commands"
             and name ~= "custom_shell"
             and name ~= "restore_on_reboot"
             and name ~= "agent_resume"
@@ -245,6 +247,15 @@ local function validate_integrations(integrations)
     end
     if type(tmux.interactive_commands) ~= "boolean" then
         return false, "integrations.tmux.interactive_commands must be a boolean"
+    end
+    if not vim.islist(tmux.auto_close_commands) then
+        return false, "integrations.tmux.auto_close_commands must be a list of executable names"
+    end
+    for _, name in ipairs(tmux.auto_close_commands) do
+        if type(name) ~= "string" or not name:match("^[a-zA-Z0-9._+-]+$") then
+            return false,
+                "integrations.tmux.auto_close_commands must contain only executable basenames"
+        end
     end
     local custom_shell = tmux.custom_shell
     if type(custom_shell) ~= "table" then

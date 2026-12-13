@@ -266,6 +266,63 @@ for index, expected in ipairs({
     fixture.equal(expected[3], lines)
 end
 
+-- Exercise discovery and the notification poller together. A skipped redraw
+-- and a visible approval must not turn a Pi editor redraw into completion.
+do
+    messages = {}
+    opts.notifications.blocked = false
+    configure()
+    local previous_win = vim.api.nvim_get_current_win()
+    vim.cmd.new()
+    local pi_win = vim.api.nvim_get_current_win()
+    local pi_buf = vim.api.nvim_get_current_buf()
+    local channel = vim.api.nvim_open_term(pi_buf, {})
+    local job = 991
+    vim.b[pi_buf].terminal_job_id = job
+    vim.api.nvim_set_current_win(previous_win)
+    local job_info = vim.fn.job_info
+    vim.fn.job_info = function(id)
+        if id == job then
+            return { status = "run", cmd = { "pi" } }
+        end
+        return job_info(id)
+    end
+    assert(api.agent.register(current.id, { id = "pi", name = "pi", bufnr = pi_buf }))
+    local function expect_frame(text, expected_status)
+        local tick = vim.api.nvim_buf_get_changedtick(pi_buf)
+        vim.api.nvim_chan_send(channel, "\27[2J\27[H" .. text)
+        assert(
+            vim.wait(1000, function()
+                if vim.api.nvim_buf_get_changedtick(pi_buf) == tick then
+                    return false
+                end
+                local ok, err, observed = api.agent.explain(current.id, "pi")
+                assert(ok, err)
+                return observed.status == expected_status
+            end, 10),
+            "expected Pi " .. expected_status
+        )
+        scan()
+        fixture.equal({}, messages)
+    end
+    local work =
+        "── ⠋ Working ───────────\r\n\r\n────────────────────────\r\nmodel"
+    local draft = "❯ Existing draft"
+    expect_frame(draft, "idle")
+    expect_frame(work, "working")
+    expect_frame(draft, "idle")
+    expect_frame(work, "working")
+    expect_frame("❯ Allow command? [y/n]", "blocked")
+    expect_frame(draft, "idle")
+    scan() -- Poll the same frame again.
+    fixture.equal({}, messages)
+    assert(api.agent.unregister(current.id, "pi"))
+    vim.fn.job_info = job_info
+    vim.api.nvim_win_close(pi_win, true)
+    opts.notifications.blocked = true
+    configure()
+end
+
 messages = {}
 local sample = { source = "fallback", authority = "none", status = "blocked", status_epoch = 1 }
 api.agent.snapshot_active = function(id, include_status_epoch)

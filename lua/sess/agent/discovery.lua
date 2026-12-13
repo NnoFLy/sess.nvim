@@ -843,7 +843,11 @@ function M.new(probes)
                     composer_visible = result.composer_visible or (work and work.composer_visible),
                 }
             elseif guarded and work and result.state == "idle" then
-                result.state = "unknown"
+                -- A quiet editor does not prove completion. Keep the work
+                -- evidence and leave Pi's idle estimate unchanged.
+                if result.manifest_id == "codex" then
+                    result.state = "unknown"
+                end
                 result.note = "screen cannot distinguish a quiet wait from completion"
             elseif
                 not (

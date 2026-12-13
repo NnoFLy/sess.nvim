@@ -132,10 +132,11 @@ Choose what happens when you start Neovim without an explicit file or command:
 
 Sess shows agent activity even when the sidebar is closed. It prefers reports
 from the verified foreground process. On stock tmux 3.8, it estimates status
-from the live pane, even for hidden Sess terminals. A quiet Pi or Codex screen
-can still be waiting for work, so it does not count as completion, even if an
-approval briefly hid the composer. With `done`, the program reports that
-work ended, not that the turn succeeded.
+from the live pane, even for hidden Sess terminals. If Pi's working indicator
+vanishes but the same editor remains, Sess shows `idle` without sending a
+completion notice: a quiet wait and a finished turn can look the same. Where
+tmux exposes native program status, Sess uses Pi's verified report instead.
+A native `done` means work ended, not that the turn succeeded.
 
 Sess sends at most one notice for a reported completion, even if several
 terminal views show the same tmux pane. Set `notifications.enabled = false`
@@ -161,6 +162,7 @@ require("sess").setup({
             server = nil,
             history_limit = 2000,
             interactive_commands = false,
+            auto_close_commands = {}, -- e.g. { "codex", "pi", "gitu" }
             custom_shell = {},
             restore_on_reboot = true,
         },
@@ -291,8 +293,13 @@ Wheel-up also scrolls; mouse-aware applications and tmux copy mode keep
 receiving wheel input.
 
 Closing a terminal view, switching sessions, or quitting Neovim leaves the
-workload running. New interactive shells are removed when they exit. Explicit
-commands and confirmed stops retain completed output in tmux.
+workload running. `:Sess term` closes its view when the shell exits.
+`:Sess term <command>` keeps the output visible until you press `<Enter>` in
+Terminal mode. To close the view automatically for specific programs, set
+`integrations.tmux.auto_close_commands = { "codex", "pi", "gitu" }`.
+Sess matches the basename of the unquoted executable at the start of the
+command, and only for newly created panes. Explicit commands and confirmed
+stops still retain completed output in tmux.
 
 When you reload a session, Sess focuses the previously focused persistent
 terminal at its saved tab position if it can reconnect. It does not restore

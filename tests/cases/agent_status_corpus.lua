@@ -66,6 +66,49 @@ screen("OpenCode thinking UI", "opencode", "bottom_non_empty", { "Thinking..." }
 screen("OpenCode running UI", "opencode", "bottom_non_empty", { "Running..." }, "working", "screen", "opencode-working")
 screen("Pi spinner", "pi", "bottom_non_empty", { "⠋ Working" }, "working", "screen", "working")
 screen("Pi banner", "pi", "bottom_non_empty", { "── Working ──" }, "working", "screen", "working")
+
+-- Pi 1.10 can replace the editor's top border with the working indicator.
+-- The paired border is composer evidence, not a new working or ready rule.
+local embedded = "── ⠋ Working ───────────"
+local border = "────────────────────────"
+for _, sample in ipairs({
+    { "embedded work with empty editor", "pi", { embedded, "", border, "model" }, true },
+    {
+        "embedded work with draft",
+        "pi",
+        { embedded, "Draft", "Continuation", border, "model" },
+        true,
+    },
+    {
+        "narrow editor",
+        "pi",
+        { "── ⠋ Working ─", "", "──────────────", "model" },
+        true,
+    },
+    { "only a work banner", "pi", { embedded, "model" }, false },
+    {
+        "reflowed banner and unrelated border",
+        "pi",
+        { embedded, "──────", "model" },
+        false,
+    },
+    { "lookalike draft", "pi", { " " .. embedded, border, "model" }, false },
+    {
+        "lookalike in history",
+        "pi",
+        { embedded, border, "output", "more", "later", "model" },
+        false,
+    },
+    { "OMP unchanged", "omp", { embedded, "", border, "model" }, nil },
+}) do
+    local label, name, lines, composer_visible = unpack(sample)
+    check(label, function()
+        local observation = status.observe({ name = name, screen = snapshot(lines) })
+        fixture.equal("working", observation.state)
+        fixture.equal("screen", observation.source)
+        fixture.equal(composer_visible, observation.composer_visible)
+    end)
+end
 for _, agent in ipairs({ "codex", "claude", "opencode", "pi" }) do
     local approval = agent == "claude" and "claude-approval" or agent == "opencode" and "opencode-approval" or "approval"
     local idle = agent == "claude" and "claude-idle-prompt" or agent == "opencode" and "opencode-idle-prompt" or "idle-prompt"

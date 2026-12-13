@@ -2,7 +2,20 @@ if vim.fn.executable("tmux") ~= 1 or not vim.uv.getuid then
     return
 end
 
-fixture.setup()
+local opts = require("sess.api.opts")
+for _, invalid in ipairs({ "sess-tui", { ["sess-tui"] = true }, { "" }, { 42 } }) do
+    local configured, config_err = opts.setup({
+        integrations = { tmux = { auto_close_commands = invalid } },
+    })
+    assert(not configured and config_err:find("auto_close_commands", 1, true), config_err)
+end
+assert(opts.setup({
+    store_path = fixture.root .. "/store",
+    smart_auto_load = "none",
+    auto_save = false,
+    integrations = { tmux = { auto_close_commands = { "sess-tui" } } },
+}))
+require("sess.ui.command").setup()
 vim.o.shell = "/bin/sh"
 local api = require("sess.api")
 local tmux = require("sess.terminal.tmux")
@@ -14,8 +27,8 @@ local ok, err = xpcall(function()
     assert(api.session.create(cwd, { id = "owner" }))
     local original = vim.api.nvim_get_current_win()
     local file = vim.api.nvim_get_current_buf()
-    local created, create_err, record = operations.create("")
-    assert(created, create_err)
+    vim.cmd.Sess("term")
+    local record = assert(assert(operations.list())[1])
     local live_win = vim.api.nvim_get_current_win()
     local live = vim.api.nvim_get_current_buf()
     local client = vim.b[live].terminal_job_id
@@ -52,7 +65,7 @@ local ok, err = xpcall(function()
     )
     local split = vim.api.nvim_open_win(live, false, { split = "right", win = original })
     vim.api.nvim_buf_set_lines(file, 0, -1, false, { "unsaved work" })
-    vim.api.nvim_chan_send(client, "printf 'FINAL OUTPUT\\n'; exit 0\r")
+    vim.api.nvim_chan_send(client, "printf 'FINAL OUTPUT\\n'; exit 7\r")
     assert(
         vim.wait(3000, function()
             return not vim.api.nvim_buf_is_valid(live)
@@ -138,6 +151,70 @@ local ok, err = xpcall(function()
     assert(vim.iter(assert(operations.list())):any(function(terminal)
         return terminal.status == 7
     end))
+
+    local bin = fixture.directory("bin")
+    vim.env.PATH = bin .. ":" .. vim.env.PATH
+    for _, name in ipairs({ "sess-tui", "sess-tui-other" }) do
+        local program = bin .. "/" .. name
+        assert(vim.fn.writefile({
+            "#!/bin/sh",
+            [[printf 'TUI OUTPUT\n']],
+            [[[ "$1" = --fast ] || read done]],
+            "exit 4",
+        }, program) == 0)
+        assert(vim.uv.fs_chmod(program, tonumber("700", 8)))
+    end
+    local function expect_view_closed(buf, message)
+        local closed = vim.wait(3000, function()
+            return not vim.api.nvim_buf_is_valid(buf)
+        end)
+        assert(closed, message)
+    end
+    local created, create_err, tui = operations.create(bin .. "/sess-tui --example")
+    assert(created, create_err)
+    local tui_buf = vim.api.nvim_get_current_buf()
+    vim.api.nvim_chan_send(vim.b[tui_buf].terminal_job_id, "done\r")
+    expect_view_closed(tui_buf, "the configured program did not close its view automatically")
+    fixture.equal(4, assert(tmux.resolve(tui)).status)
+    local history = assert(tmux.capture(tui))
+    assert(history:find("TUI OUTPUT", 1, true) and not history:find("Press Enter", 1, true))
+
+    local origin = vim.api.nvim_get_current_buf()
+    local fast, fast_err, finished = operations.create("sess-tui --fast")
+    assert(fast, fast_err)
+    assert(
+        vim.wait(3000, function()
+            return vim.api.nvim_get_current_buf() == origin
+        end),
+        "a short-lived configured command left a completed view open"
+    )
+    assert(assert(tmux.capture(finished)):find("TUI OUTPUT", 1, true))
+
+    if vim.uv.os_uname().sysname == "Linux" then
+        local started_tui, start_tui_err, stopped_tui = operations.create("sess-tui")
+        assert(started_tui, start_tui_err)
+        local stopped_buf = vim.api.nvim_get_current_buf()
+        assert(operations.act("stop", stopped_tui, function()
+            return true
+        end))
+        expect_view_closed(
+            stopped_buf,
+            "a stopped configured command did not close its view automatically"
+        )
+        fixture.equal(9, assert(tmux.resolve(stopped_tui)).signal)
+    end
+
+    local unmatched, unmatched_err = operations.create("sess-tui-other")
+    assert(unmatched, unmatched_err)
+    local unmatched_buf = vim.api.nvim_get_current_buf()
+    vim.api.nvim_chan_send(vim.b[unmatched_buf].terminal_job_id, "done\r")
+    assert(
+        vim.wait(3000, function()
+            local lines = vim.api.nvim_buf_get_lines(unmatched_buf, 0, -1, false)
+            return table.concat(lines, "\n"):find("Press Enter", 1, true)
+        end),
+        "a command with a similar name did not show the dismissal prompt"
+    )
 end, debug.traceback)
 
 vim.system({ "tmux", "-L", "default", "kill-server" }):wait(1000)

@@ -6,6 +6,22 @@ local function screen(fields)
     return fields
 end
 
+local pi_work = "── ⠋ Working ───────────"
+local pi_border = "────────────────────────"
+local pi_approval = status.observe({
+    name = "pi",
+    screen = screen({ bottom_lines = { pi_work, "", pi_border, "❯ Allow command? [y/n]" } }),
+})
+fixture.equal("blocked", pi_approval.state)
+fixture.equal("approval", pi_approval.rule_id)
+local pi_quiet = status.observe({
+    name = "pi",
+    screen = screen({ bottom_lines = { pi_border, "", pi_border, "model" } }),
+})
+fixture.equal("idle", pi_quiet.state)
+fixture.equal("fallback", pi_quiet.source)
+fixture.equal(nil, pi_quiet.rule_id)
+
 local manifest = {
     version = 7,
     default = "idle",

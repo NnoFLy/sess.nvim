@@ -250,9 +250,43 @@ name = "pi"
 local pi_editor =
     "\r\n────────────────────────\r\n\r\n────────────────────────\r\n  model"
 render("── ⠋ Working ─────────────" .. pi_editor, "working")
-render(pi_editor, "unknown")
-render(pi_editor:gsub("model", "different model"), "unknown")
+render(pi_editor, "idle")
+render(pi_editor:gsub("model", "different model"), "idle")
 render("── ⠙ Working ─────────────" .. pi_editor, "working")
 render("❯ Allow command? [y/n]", "blocked")
-render("❯ Explain working...", "unknown")
+render("❯ Explain working...", "idle")
+
+-- Pi 1.10 embeds the working indicator in the top border; there is only
+-- one uninterrupted border. Neither approval nor a quiet redraw settles Pi.
+vim.b[terminal].terminal_job_id = 101
+local embedded_work =
+    "── ⠋ Working ───────────\r\n\r\n────────────────────────\r\n  model"
+local draft = "❯ An unrelated draft"
+render(pi_editor, "idle")
+render(embedded_work, "working")
+render(draft, "idle") -- Next poll skipped all intermediate frames.
+render(embedded_work, "working")
+render(pi_editor, "idle") -- Quiet wait or a gap before a queued continuation.
+render(embedded_work, "working")
+render("❯ Allow command? [y/n]", "blocked")
+render(
+    "───⠙────────────────────\r\n\r\n────────────────────────\r\n  model",
+    "idle"
+)
+render(draft, "idle")
+local _, _, pi_quiet = api.agent.explain(session.id, agent_id)
+fixture.equal("screen", pi_quiet.source)
+assert(
+    vim.tbl_contains(pi_quiet.diagnostics, "screen cannot distinguish a quiet wait from completion")
+)
+for _ = 1, 2 do
+    local _, _, agents = api.agent.snapshot_active(session.id)
+    fixture.equal("idle", agents[1].status)
+end
+
+-- A new job must not inherit the previous Pi editor or work evidence.
+vim.b[terminal].terminal_job_id = 102
+render(draft, "idle")
+render("Working...", "working")
+render("❯ A genuinely new composer", "done")
 vim.fn.job_info = original_job_info

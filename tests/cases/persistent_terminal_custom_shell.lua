@@ -58,9 +58,12 @@ check(function()
         return
     end
     assert(term, err)
+    local view_buf, client
     if case.command == "" then
         assert(require("sess.terminal.views").open(term))
-        vim.fn.chansend(vim.b.terminal_job_id, "sess_test\r")
+        view_buf = vim.api.nvim_get_current_buf()
+        client = vim.b.terminal_job_id
+        vim.fn.chansend(client, "sess_test\r")
     else
         local finished, resolve_err
         local exited = vim.wait(2000, function()
@@ -78,6 +81,27 @@ check(function()
         end
     end)
     assert(matched, "unexpected shell output: " .. vim.inspect(actual))
+    if view_buf then
+        -- Keep the server running so a missing pane can't be confused with
+        -- another pane that tmux happens to pick as its default target.
+        local sibling = assert(tmux.create("owner", root, "bash", "exit 0", "-c"))
+        local check_completion = tmux.check_completion
+        local interrupted = false
+        tmux.check_completion = function(expected, callback, client_exited)
+            if client_exited and not interrupted then
+                interrupted = true
+                callback(false, nil, false)
+                return
+            end
+            check_completion(expected, callback, client_exited)
+        end
+        vim.fn.chansend(client, "exit\r")
+        assert(vim.wait(3000, function()
+            return not vim.api.nvim_buf_is_valid(view_buf)
+        end), "custom shell exit left its terminal view open")
+        assert(interrupted, "the first post-exit check should have been interrupted")
+        assert(tmux.resolve(sibling), "closing the view removed another pane")
+    end
 end)
 ]=]):format(vim.inspect(case)))
 end
