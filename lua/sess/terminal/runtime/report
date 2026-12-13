@@ -1,6 +1,7 @@
 #!/bin/sh
 
-# Unmanaged panes may also invoke a provider's user-level hook.
+# Old provider hooks may still call this helper; handle only tmux pane exits.
+[ "$1" = finish ] || exit 0
 [ -n "${SESS_AGENT_ROOT-}" ] || exit 0
 case "$0" in
     /*) helper=$0 ;;

@@ -153,28 +153,22 @@ function M.same_process(expected)
     return nil, err
 end
 
-local function launch_info(logical, physical, track)
+local function launch_info(logical, physical)
     local path = vim.api.nvim_get_runtime_file("lua/sess/terminal/runtime/report", false)[1]
     path = path and uv.fs_realpath(path)
     local root = uv.fs_realpath(storage.root())
     if not root or not path or vim.fn.executable(path) ~= 1 then
         return nil, "terminal recovery helper or session store is unavailable"
     end
-    local wrappers
-    if opts.get().integrations.tmux.agent_resume then
-        wrappers = vim.fs.dirname(path) .. "/bin"
-    end
     return {
         logical = logical,
         physical = physical,
         root = root,
         report = path,
-        track = track,
-        wrappers = wrappers,
     }
 end
 
--- Seed the physical nonce before a shell can invoke any provider hook.
+-- Reserve the terminal's identity before creating its tmux pane.
 function M.prepare(owner, cwd)
     local host, host_err = M.host()
     if not host then
@@ -192,11 +186,10 @@ function M.prepare(owner, cwd)
     if not id then
         return nil, id_err
     end
-    local track = opts.get().integrations.tmux.restore_on_reboot
-    if track and not M.path(cwd) then
+    if not M.path(cwd) then
         return nil, "cannot record the terminal working directory"
     end
-    local info, info_err = launch_info(id, id, track)
+    local info, info_err = launch_info(id, id)
     if not info then
         return nil, info_err
     end
@@ -211,8 +204,8 @@ function M.prepare(owner, cwd)
         host = host,
         socket = socket,
         state = "starting",
-        cwd = track and cwd or nil,
-        terminal = track and "pending" or nil,
+        cwd = cwd,
+        terminal = "pending",
     }
     local written, write_err = M.write(data)
     if not written then
@@ -287,44 +280,7 @@ function M.matches_pane(entry, pane, logical)
         and pane.agent_terminal == logical
 end
 
-function M.matches_workload(entry, pane)
-    local work = entry.workload
-    return work
-        and pane.pane == work.pane
-        and pane.session == work.session
-        and pane.window == work.window
-        and pane.server == work.server.pid
-        and (not pane.running or pane.pid == work.leader.pid and M.same_process(work.leader) ~= nil)
-        and M.same_process(work.server) ~= nil
-end
-
--- Use only the first JSONL line. Pi writes the header lazily on the first
--- message, so a missing file is a pending reference as long as it is active.
-function M.pi_file(ref)
-    local stat, err = uv.fs_stat(ref.path)
-    if not stat or stat.type ~= "file" then
-        return false, "Pi session file is unavailable: " .. (err or ref.path)
-    end
-    local fd, open_err = uv.fs_open(ref.path, uv.constants.O_NONBLOCK, 0)
-    if not fd then
-        return false, "cannot open Pi session file: " .. tostring(open_err)
-    end
-    local current = uv.fs_fstat(fd)
-    local raw = current
-        and current.type == "file"
-        and current.dev == stat.dev
-        and current.ino == stat.ino
-        and uv.fs_read(fd, 65536, 0)
-    uv.fs_close(fd)
-    local first = raw and raw:match("^([^\n]+)\n")
-    local ok, header = pcall(vim.json.decode, first or "")
-    if not ok or type(header) ~= "table" or header.type ~= "session" or header.id ~= ref.id then
-        return false, "Pi session file header does not match the saved conversation"
-    end
-    return true
-end
-
-local function lost(entry, host, include_server)
+local function original_workload_lost(entry, host)
     if entry.host.machine ~= host.machine then
         return false, "agent recovery belongs to a different host"
     end
@@ -338,11 +294,7 @@ local function lost(entry, host, include_server)
     if not work then
         return false, "the original workload identity is unavailable"
     end
-    local processes = { work.leader, work.agent }
-    if include_server then
-        processes[#processes + 1] = work.server
-    end
-    for _, identity in ipairs(processes) do
+    for _, identity in ipairs({ work.leader, work.agent, work.server }) do
         local present, err = M.same_process(identity)
         if present or err then
             return false,
@@ -359,27 +311,6 @@ local function lost(entry, host, include_server)
     end)
 end
 
-local function resume_args(entry)
-    local agent = entry.agent
-    if vim.fn.isdirectory(agent.cwd) ~= 1 then
-        return nil, "the saved provider directory is unavailable: " .. agent.cwd
-    end
-    if vim.fn.exepath(agent.provider) == "" then
-        return nil, "provider executable is unavailable: " .. agent.provider
-    end
-    local ref = agent.reference
-    if agent.provider == "claude" then
-        return { agent.provider, "--resume", ref.id }
-    elseif agent.provider == "codex" then
-        return { agent.provider, "resume", ref.id }
-    end
-    local valid, err = M.pi_file(ref)
-    if not valid then
-        return nil, err
-    end
-    return { agent.provider, "--session", ref.path }
-end
-
 local function recovery_identity(entry)
     local valid, err = M.identity(entry)
     if not valid then
@@ -389,204 +320,6 @@ local function recovery_identity(entry)
         return nil, "select the original tmux socket to recover this terminal"
     end
     return true
-end
-
-local function eligible(entry, host, data)
-    local valid, err = recovery_identity(entry)
-    if not valid then
-        return nil, err
-    end
-    local absent, absent_err = lost(entry, host, true)
-    if not absent then
-        return nil, absent_err
-    end
-    local competing = {}
-    for _, other in pairs(data.entries) do
-        if
-            other ~= entry
-            and other.agent
-            and other.agent.provider == entry.agent.provider
-            and other.agent.reference.id == entry.agent.reference.id
-        then
-            if
-                other.state == "reserved"
-                or other.state == "active" and not lost(other, host, true)
-            then
-                return nil, "the conversation is already claimed by another terminal"
-            end
-            if other.state == "active" then
-                competing[#competing + 1] = other
-            end
-        end
-    end
-    local args, args_err = resume_args(entry)
-    return args, args_err, competing
-end
-
-function M.list(owner, panes, diagnostics)
-    if vim.uv.os_uname().sysname ~= "Linux" or not opts.get().integrations.tmux.agent_resume then
-        return
-    end
-    local data, err = M.read()
-    local host, host_err = M.host()
-    if not data or not host then
-        diagnostics[#diagnostics + 1] = "agent recovery: " .. (err or host_err)
-        return
-    end
-    local by_id = {}
-    local uncertain = #diagnostics > 0
-    for _, pane in ipairs(panes) do
-        by_id[pane.id] = pane
-        if pane.agent_observer_failed then
-            diagnostics[#diagnostics + 1] = "could not record agent completion for terminal "
-                .. pane.id
-        end
-    end
-    local ids = vim.tbl_keys(data.entries)
-    table.sort(ids)
-    for _, id in ipairs(ids) do
-        local entry = data.entries[id]
-        if entry.owner == owner then
-            local pane = by_id[entry.physical]
-            if pane and M.matches_pane(entry, pane, id) then
-                if
-                    entry.agent
-                    and entry.socket == tmux.server_socket()
-                    and vim.deep_equal(entry.host, host)
-                    and (
-                        M.matches_workload(entry, pane)
-                        or entry.state == "reserved" and not entry.workload
-                    )
-                then
-                    pane.agent = entry.agent
-                    if entry.state == "reserved" then
-                        pane.recovery_message =
-                            "resume reserved, waiting for a verified provider report"
-                    end
-                end
-            elseif entry.state == "active" or entry.state == "reserved" then
-                local args, reason
-                if entry.state == "reserved" then
-                    reason = "prior resume is unconfirmed"
-                elseif uncertain then
-                    reason = "tmux ownership could not be established"
-                else
-                    args, reason = eligible(entry, host, data)
-                end
-                panes[#panes + 1] = {
-                    id = id,
-                    owner = owner,
-                    agent = entry.agent,
-                    recovery = args and "resume" or "blocked",
-                    recovery_physical = entry.physical,
-                    recovery_message = reason,
-                }
-            end
-        end
-    end
-end
-
-function M.resume(selection, automatic)
-    if not opts.get().integrations.tmux.agent_resume then
-        return nil, "agent recovery is disabled"
-    end
-    local data, err = M.read()
-    if not data then
-        return nil, err
-    end
-    local entry = data.entries[selection.id]
-    if not entry or entry.owner ~= selection.owner then
-        return nil, "the agent recovery record changed"
-    end
-    local panes, discover_err, diagnostics = tmux.discover(entry.owner, true)
-    if not panes or #diagnostics > 0 then
-        return nil, discover_err or table.concat(diagnostics, "; ")
-    end
-    local host, host_err = M.host()
-    if not host then
-        return nil, host_err
-    end
-    local valid, identity_err = recovery_identity(entry)
-    if not valid then
-        return nil, identity_err
-    end
-    for _, pane in ipairs(panes) do
-        if M.matches_pane(entry, pane, selection.id) then
-            if vim.deep_equal(host, entry.host) and M.matches_workload(entry, pane) then
-                return pane
-            end
-            return nil, "the terminal exists but its recorded workload could not be verified"
-        end
-    end
-    if
-        entry.state ~= "active"
-        or entry.physical ~= selection.recovery_physical
-        or not vim.deep_equal(entry.agent, selection.agent)
-    then
-        return nil, "the agent recovery record changed or is already reserved"
-    end
-    local args, args_err, competing = eligible(entry, host, data)
-    if not args then
-        return nil, args_err
-    end
-    if automatic and #competing > 0 then
-        return nil, "multiple terminals claim this conversation; select Resume in :Sess terms"
-    end
-    -- Retire other lost claims to this conversation in the same reservation.
-    for _, other in ipairs(competing) do
-        other.state = "superseded"
-    end
-    local physical, physical_err = tmux.allocate_id()
-    if not physical then
-        return nil, physical_err
-    end
-    local info, info_err = launch_info(selection.id, physical, entry.terminal ~= nil)
-    if not info then
-        return nil, info_err
-    end
-    entry.state, entry.physical, entry.host, entry.workload = "reserved", physical, host, nil
-    entry.report_started = nil
-    local written, write_err = M.write(data)
-    if not written then
-        return nil, write_err
-    end
-    if entry.agent.provider == "pi" then
-        local readable, file_err = M.pi_file(entry.agent.reference)
-        if not readable then
-            return nil, "resume reserved; " .. file_err
-        end
-    end
-    args[1] = info.wrappers .. "/" .. args[1]
-    local pane, launch_err = tmux.resume(entry.owner, entry.agent.cwd, args, info)
-    if not pane then
-        return nil, "resume reserved; " .. launch_err
-    end
-    local server = linux.process(pane.server)
-    local leader = pane.pid and linux.process(pane.pid)
-    if
-        not pane.running
-        or not server
-        or not leader
-        or leader.parent ~= server.pid
-        or leader.session ~= leader.pid
-    then
-        return nil,
-            "resume reserved; the provider pane exited or its process identity is unavailable"
-    end
-    local process = { pid = leader.pid, start = leader.start }
-    entry.workload = {
-        server = { pid = server.pid, start = server.start },
-        leader = process,
-        agent = process,
-        pane = pane.pane,
-        session = pane.session,
-        window = pane.window,
-    }
-    local recorded, record_err = M.write(data)
-    if not recorded then
-        return nil, "resume pane created; could not record its workload: " .. record_err
-    end
-    return pane
 end
 
 local function restore_shell(entry, logical, data, host)
@@ -610,7 +343,7 @@ local function restore_shell(entry, logical, data, host)
     if not physical then
         return nil, physical_err
     end
-    local info, info_err = launch_info(logical, physical, true)
+    local info, info_err = launch_info(logical, physical)
     if not info then
         return nil, info_err
     end
@@ -633,9 +366,7 @@ local function restore_shell(entry, logical, data, host)
 end
 
 function M.resume_after_reboot(owner, diagnostics)
-    local config = opts.get().integrations.tmux
-    local resume_agents = config.agent_resume and config.agent_resume_on_reboot
-    if uv.os_uname().sysname ~= "Linux" or not (config.restore_on_reboot or resume_agents) then
+    if uv.os_uname().sysname ~= "Linux" or not opts.get().integrations.tmux.restore_on_reboot then
         return
     end
     local ok, err, _, lock_diagnostic = storage.with_create_lock(function()
@@ -651,49 +382,37 @@ function M.resume_after_reboot(owner, diagnostics)
         if not host then
             return false, host_err
         end
-        local ids = {}
-        for id, entry in pairs(entries) do
-            if
-                entry.owner == owner
+        local function should_restore(entry)
+            return entry
+                and entry.owner == owner
                 and entry.host.machine == host.machine
                 and entry.host.boot ~= host.boot
-            then
+                and entry.terminal == "open"
+                -- Leave legacy conversation records intact; do not relaunch them.
+                and not entry.agent
+                and entry.state ~= "reserved"
+        end
+        local ids = {}
+        for id, entry in pairs(entries) do
+            if should_restore(entry) then
                 ids[#ids + 1] = id
             end
         end
         table.sort(ids)
         for _, id in ipairs(ids) do
-            -- Resuming a contender may have changed other claims in the ledger.
+            -- Do not carry an unsuccessful reservation write into the next restore.
             local latest, latest_err = M.read()
             if not latest then
                 return false, latest_err
             end
             local entry = latest.entries[id]
-            if
-                entry
-                and entry.owner == owner
-                and entry.host.machine == host.machine
-                and entry.host.boot ~= host.boot
-            then
-                local pane, resume_err
-                if entry.state == "active" and resume_agents then
-                    pane, resume_err = M.resume({
-                        id = id,
-                        owner = owner,
-                        recovery_physical = entry.physical,
-                        agent = entry.agent,
-                    }, true)
-                elseif
-                    config.restore_on_reboot
-                    and entry.terminal == "open"
-                    and (entry.state ~= "active" or not config.agent_resume)
-                    and entry.state ~= "reserved"
-                then
-                    pane, resume_err = restore_shell(entry, id, latest, host)
-                end
-                if not pane and resume_err then
-                    local message = "could not auto-resume terminal " .. id .. ": " .. resume_err
-                    diagnostics[#diagnostics + 1] = message
+            if should_restore(entry) then
+                local pane, restore_err = restore_shell(entry, id, latest, host)
+                if not pane and restore_err then
+                    diagnostics[#diagnostics + 1] = "could not restore terminal "
+                        .. id
+                        .. ": "
+                        .. restore_err
                 end
             end
         end
@@ -707,9 +426,8 @@ function M.resume_after_reboot(owner, diagnostics)
     end
 end
 
--- Removing the nonce prevents every delayed report, including a first report.
--- This runs even if the feature was disabled after the terminal was created.
-function M.invalidate(owner, pane, selection)
+-- A stopped terminal must not return after reboot, even if restore is now off.
+function M.invalidate(owner, pane)
     if pane and not pane.agent_terminal then
         return true
     end
@@ -718,52 +436,16 @@ function M.invalidate(owner, pane, selection)
         return false, err
     end
     local changed
-    local deleting = not pane and not selection
+    local deleting = not pane
     local socket = uv.getuid and tmux.server_socket()
     for id, entry in pairs(data.entries) do
-        local selected = deleting
-            or pane and M.matches_pane(entry, pane, id)
-            or selection and id == selection.id
+        local selected = deleting or M.matches_pane(entry, pane, id)
         if entry.owner == owner and selected then
             if entry.socket ~= socket and (not deleting or entry.state ~= "superseded") then
                 local host = deleting and M.host()
-                if not host or not lost(entry, host, true) then
+                if not host or not original_workload_lost(entry, host) then
                     return false,
                         "select the original tmux socket before removing the agent recovery record"
-                end
-            end
-            if selection then
-                if
-                    entry.physical ~= selection.recovery_physical
-                    or not vim.deep_equal(entry.agent, selection.agent)
-                then
-                    return false, "the agent recovery record changed"
-                end
-                local panes, discover_err, diagnostics = tmux.discover(owner, true)
-                if not panes or #diagnostics > 0 then
-                    return false, discover_err or table.concat(diagnostics, "; ")
-                end
-                for _, live in ipairs(panes) do
-                    if M.matches_pane(entry, live, id) then
-                        return false, "the terminal is now present; select it again to remove it"
-                    end
-                end
-                local host, host_err = M.host()
-                if not host then
-                    return false, host_err
-                end
-                if
-                    entry.host.machine ~= host.machine
-                    or entry.host.boot == host.boot and entry.host.namespace ~= host.namespace
-                then
-                    return false,
-                        "the agent recovery workload belongs to a different host or PID namespace"
-                end
-                if entry.workload then
-                    local absent, absent_err = lost(entry, host, false)
-                    if not absent then
-                        return false, absent_err
-                    end
                 end
             end
             data.entries[id], changed = nil, true

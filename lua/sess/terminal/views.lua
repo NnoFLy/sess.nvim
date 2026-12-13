@@ -93,6 +93,18 @@ function M.is_managed(buf)
     return views[buf] ~= nil
 end
 
+local function focus_identity(record)
+    -- Reboot recovery can replace the pane while keeping its logical identity.
+    return record.agent_terminal or record.id
+end
+
+function M.focus_identity(buf, owner)
+    local association = views[buf]
+    if association and association.kind ~= "history" and association.record.owner == owner then
+        return focus_identity(association.record)
+    end
+end
+
 function M.live_buffer(buf)
     local association = views[buf]
     return association and association.live or buf
@@ -1184,7 +1196,24 @@ function M.history(record)
     return show_capture(record, "history")
 end
 
-function M.reconcile(owner, diagnostics)
+local function restore_focus(record, tab_number)
+    local api = vim.api
+    for _, win in ipairs(api.nvim_list_wins()) do
+        local association = views[api.nvim_win_get_buf(win)]
+        if association and association.kind == "live" and tmux.same(record, association.record) then
+            api.nvim_set_current_win(win)
+            local current = vim.fn.tabpagenr()
+            local target = math.min(tab_number, #api.nvim_list_tabpages())
+            if current ~= target then
+                -- :tabmove inserts after the given tab, then removes the current one.
+                vim.cmd.tabmove(current < target and target or target - 1)
+            end
+            return
+        end
+    end
+end
+
+function M.reconcile(owner, diagnostics, focus)
     local records, err, warnings = tmux.discover(owner)
     if not records then
         diagnostics[#diagnostics + 1] = "persistent terminal discovery failed: " .. err
@@ -1196,6 +1225,7 @@ function M.reconcile(owner, diagnostics)
     end)
     local original = vim.api.nvim_get_current_win()
     local known = {}
+    local focused_record
     for _, record in ipairs(records) do
         known[record.id] = true
         if record.running then
@@ -1205,6 +1235,8 @@ function M.reconcile(owner, diagnostics)
                     .. record.id
                     .. ": "
                     .. open_err
+            elseif focus and focus_identity(record) == focus.id then
+                focused_record = record
             end
         end
     end
@@ -1224,6 +1256,9 @@ function M.reconcile(owner, diagnostics)
     end
     if vim.api.nvim_win_is_valid(original) then
         vim.api.nvim_set_current_win(original)
+    end
+    if focused_record then
+        restore_focus(focused_record, focus.tab)
     end
 end
 

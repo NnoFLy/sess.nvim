@@ -16,24 +16,6 @@ local function status(record)
 end
 
 local function label(record)
-    if record.agent then
-        local agent = record.agent
-        local reference = agent.reference
-        local ref = reference.id
-        if reference.path then
-            ref = reference.path .. " (" .. ref .. ")"
-        end
-        local message = record.recovery_message
-            or (record.recovery == "resume" and "Resume available")
-            or status(record)
-        return vim.fn.strtrans(table.concat({
-            (record.agent_terminal or record.id):sub(1, 8),
-            agent.provider,
-            agent.cwd,
-            ref,
-            message,
-        }, "  "))
-    end
     local detail = record.command and ("  " .. record.command) or ""
     return record.id:sub(1, 8) .. detail .. "  " .. status(record)
 end
@@ -43,13 +25,6 @@ local function confirm(action, record)
         return vim.fn.confirm(
             "Stop this persistent terminal workload?\n" .. label(record),
             "&Stop\n&Cancel",
-            2
-        ) == 1
-    end
-    if record.recovery then
-        return vim.fn.confirm(
-            "Remove the saved agent recovery record?\n" .. label(record),
-            "&Remove\n&Cancel",
             2
         ) == 1
     end
@@ -132,7 +107,6 @@ local action_labels = {
     history = "Open history",
     stop = "Stop",
     remove = "Remove",
-    resume = "Resume",
 }
 
 local function actions(record, choices)
@@ -148,41 +122,10 @@ local function actions(record, choices)
     end)
 end
 
-local function recover()
-    local records, err, diagnostics = terminals.list()
-    log.diagnostics(diagnostics)
-    if not records then
-        log.error(err)
-        return false
-    end
-    records = vim.tbl_filter(function(record)
-        return record.recovery or (record.running and record.recovery_message)
-    end, records)
-    if #records == 0 then
-        log.info("No agent recovery records in this session")
-        return true
-    end
-    choose(records, "Agent recovery", label, function(record)
-        local choices
-        if record.running then
-            choices = { "open" }
-        elseif record.recovery == "resume" then
-            choices = { "resume", "remove" }
-        else
-            choices = { "remove" }
-        end
-        actions(record, choices)
-    end)
-    return true
-end
-
 function M.list(ctx)
     local mode = ctx.args[1]
-    if mode == "recover" then
-        return recover()
-    end
     if mode and mode ~= "all" then
-        log.error("Usage: :Sess terms [all|recover]")
+        log.error("Usage: :Sess terms [all]")
         return false
     end
     local all = mode == "all"

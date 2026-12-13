@@ -1157,7 +1157,21 @@ local function write_filtered_snapshot(write)
     return ok, not ok and err or nil
 end
 
-local function write_tab_names(destination)
+local terminal_focus_prefix = '" sess-terminal-focus '
+
+function M.snapshot_terminal_focus(content)
+    local id, position =
+        content:match("\n" .. vim.pesc(terminal_focus_prefix) .. "([0-9a-f]+) (%d+)\r?\n")
+    if not id or #id ~= 32 or #position > 10 then
+        return
+    end
+    local tab = tonumber(position)
+    if tab > 0 then
+        return { id = id, tab = tab }
+    end
+end
+
+local function write_snapshot_metadata(destination, terminal_focus)
     local tabs = vim.opt.sessionoptions:get()
     local tabpages = vim.tbl_contains(tabs, "tabpages") and vim.api.nvim_list_tabpages()
         or { vim.api.nvim_get_current_tabpage() }
@@ -1173,6 +1187,9 @@ local function write_tab_names(destination)
                 vim.fn.string(name)
             )
         end
+    end
+    if terminal_focus then
+        lines[#lines + 1] = terminal_focus
     end
     if #lines == 0 then
         return true
@@ -1198,7 +1215,7 @@ local function write_tab_names(destination)
         return vim.fn.writefile(snapshot, destination)
     end)
     if not ok or result ~= 0 then
-        return false, "failed to write tab names to session snapshot: " .. tostring(result)
+        return false, "failed to write metadata to session snapshot: " .. tostring(result)
     end
     return true
 end
@@ -1223,6 +1240,15 @@ function M.write_snapshot(snapshot_path, legacy_item, fd)
     end
 
     return transient_call(function()
+        local terminal_focus
+        local id = legacy_item
+            and terminal_views.focus_identity(vim.api.nvim_get_current_buf(), legacy_item.id)
+        if id then
+            local tab = vim.tbl_contains(vim.opt.sessionoptions:get(), "tabpages")
+                    and vim.fn.tabpagenr()
+                or 1
+            terminal_focus = (terminal_focus_prefix .. "%s %d"):format(id, tab)
+        end
         return write_filtered_snapshot(function()
             local ok, err = pcall(vim.cmd, {
                 cmd = "mksession",
@@ -1233,7 +1259,7 @@ function M.write_snapshot(snapshot_path, legacy_item, fd)
             if not ok then
                 return false, tostring(err)
             end
-            return write_tab_names(destination)
+            return write_snapshot_metadata(destination, terminal_focus)
         end)
     end)
 end

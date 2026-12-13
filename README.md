@@ -153,8 +153,6 @@ require("sess").setup({
             interactive_commands = false,
             custom_shell = {},
             restore_on_reboot = true,
-            agent_resume = true,
-            agent_resume_on_reboot = true,
         },
     },
     exclude_filetypes = { "gitcommit" },
@@ -208,7 +206,6 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess list` | Open the Telescope session picker. |
 | `:Sess term [command]` | Start a tmux-backed terminal. |
 | `:Sess terms [all]` | List running terminals for this session, or across sessions with `all`. |
-| `:Sess terms recover` | Inspect or resume an eligible agent conversation. |
 
 Use `:Sess pin [target]` and `:Sess rename [target] [name]` to organize sessions.
 `:Sess delete [target]` moves a session to trash; `:Sess restore [target]` recovers
@@ -285,6 +282,10 @@ Closing a terminal view, switching sessions, or quitting Neovim leaves the
 workload running. New interactive shells are removed when they exit. Explicit
 commands and confirmed stops retain completed output in tmux.
 
+When you reload a session, Sess focuses the previously focused persistent
+terminal at its saved tab position if it can reconnect. It does not restore
+the terminal's split layout or scrollback position.
+
 On Linux, loading a session after a reboot reopens its previously running
 terminals in fresh tabs at their saved directories. It doesn't replay commands
 or restore scrollback. Set `integrations.tmux.restore_on_reboot = false` to
@@ -307,23 +308,11 @@ vim.keymap.set("t", "<M-[>", "<C-\\><C-N>", { remap = true, silent = true })
 
 </details>
 
-### Recovering an agent conversation
+### Agents in persistent terminals
 
-On Linux, both `:Sess term pi` and typing `pi` inside a new `:Sess term`
-can restore the same Pi conversation after a reboot. `claude` and `codex`
-work the same way. Capture is built into Sess terminals, so there are no
-separate hooks or extensions to install. Provider trust prompts still
-apply. After upgrading, start a new Sess terminal and remove any old Sess
-hooks or Pi extension entries from your provider configuration.
-
-Sess resumes the exact saved conversation, not the old process. Recovery
-runs when Sess loads the session, including at startup with
-`smart_auto_load = "all"`, not when the computer boots. After a same-boot
-tmux crash, use **Resume** in `:Sess terms recover`.
-Set `integrations.tmux.agent_resume_on_reboot = false`
-for manual-only recovery, or `integrations.tmux.agent_resume = false` to
-turn off agent capture and recovery. See `:help sess-agent-resume` for
-eligibility and launch limitations.
+Sess runs agent commands without adding flags, settings, hooks, or extensions.
+Sess can detect agent status, but to resume a conversation, use your agent's
+own session history or resume command in a fresh terminal.
 
 ## Telescope picker
 

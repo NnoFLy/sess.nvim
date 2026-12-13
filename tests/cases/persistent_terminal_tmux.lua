@@ -236,6 +236,8 @@ check(function()
     assert(ok, err)
     assert(#diagnostics == 0, vim.inspect(diagnostics))
     assert(#vim.api.nvim_list_tabpages() == 3)
+    assert(vim.bo.buftype == "terminal")
+    assert(not require("sess.terminal.views").is_managed(vim.api.nvim_get_current_buf()))
     local found = false
     for _, win in ipairs(vim.api.nvim_list_wins()) do
         local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win))
@@ -248,6 +250,32 @@ check(function()
     assert(found)
 end)
     ]])
+    for _, win in ipairs(vim.fn.win_findbuf(live)) do
+        if vim.api.nvim_win_get_tabpage(win) ~= file_tab then
+            vim.api.nvim_set_current_win(win)
+            break
+        end
+    end
+    fixture.equal(live, vim.api.nvim_get_current_buf())
+    vim.cmd.tabmove(1)
+    assert(api.session.save())
+    fixture.equal(live, vim.api.nvim_get_current_buf())
+    fixture.equal(2, vim.fn.tabpagenr())
+    fixture.startup(([[
+check(function()
+    assert(require("sess").setup({
+        store_path = vim.env.SESS_TEST_ROOT .. "/store", smart_auto_load = "none", auto_save = false,
+    }))
+    local ok, err, _, diagnostics = require("sess.api").session.load("owner")
+    assert(ok, err)
+    assert(#diagnostics == 0, vim.inspect(diagnostics))
+    local views = require("sess.terminal.views")
+    assert(views.focus_identity(vim.api.nvim_get_current_buf(), "owner") == %q)
+    assert(vim.bo.buftype == "terminal")
+    assert(vim.fn.tabpagenr() == 2, vim.inspect(vim.api.nvim_list_tabpages()))
+    assert(#vim.api.nvim_list_tabpages() == 3)
+end)
+    ]]):format(running.agent_terminal or running.id))
     vim.api.nvim_buf_delete(ordinary, { force = true })
     local history_window = vim.fn.win_findbuf(history)[1]
     vim.api.nvim_set_current_win(history_window)

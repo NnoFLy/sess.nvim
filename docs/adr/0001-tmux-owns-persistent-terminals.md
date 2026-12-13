@@ -8,6 +8,8 @@ Persistent terminals must survive Neovim closing or crashing without restarting 
 
 Tmux is the source of truth for existing terminal identity, ownership, workload status, and retained output. Ownership is recorded in tmux during creation so discovery does not depend on a later session save. Snapshots omit terminal views and history buffers and collapse the affected splits and tabs while preserving ordinary editor content. Ordinary Neovim terminals retain their existing behavior. On Linux, Sess keeps a separate recovery record for managed terminals. That record describes how to replace a lost terminal after reboot; it does not override live tmux state.
 
+If a persistent terminal is focused at save time, the snapshot records only its identity and tab number. After opening or recovering the terminal, Sess places and focuses its tab without restoring the terminal's split layout or scrollback.
+
 ## User behavior
 
 - `:Sess term [command]` requires a current Sess session and creates a new terminal with a live view in its own tab while the workload runs. An omitted command uses the configured shell. Supplied text uses shell quoting, expansion, pipelines, and redirection. Creation honors the current window's effective cwd.

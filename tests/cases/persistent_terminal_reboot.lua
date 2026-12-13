@@ -112,6 +112,22 @@ end)
     for _, entry in pairs(saved.entries) do
         entry.host.boot = "00000000-0000-0000-0000-000000000000"
     end
+    -- Old conversation records are neither relaunched nor overwritten with fresh shells.
+    local legacy_id = ("a"):rep(32)
+    local legacy = vim.deepcopy(saved.entries[shell.id])
+    legacy.physical, legacy.state = legacy_id, "active"
+    legacy.agent =
+        { provider = "claude", reference = { id = "old-chat" }, cwd = initial, reported_at = 1 }
+    local process = { pid = 2, start = "1" }
+    legacy.workload = {
+        server = process,
+        leader = process,
+        agent = process,
+        pane = "%0",
+        session = "$0",
+        window = "@0",
+    }
+    saved.entries[legacy_id] = legacy
     assert(vim.fn.writefile({ vim.json.encode(saved) }, ledger) == 0)
     load(([[
     assert(#records == 2 and #vim.api.nvim_list_tabpages() == 3)
@@ -126,6 +142,7 @@ end)
     assert(#assert(tmux.discover("reboot", true)) == 2)
 ]]):format(shell.id, next_cwd, command.id, initial))
     fixture.equal({ "ran" }, vim.fn.readfile(root .. "/launches"))
+    fixture.equal(legacy, assert(recovery.read()).entries[legacy_id])
     load("assert(#records == 2, 'a second editor duplicated terminal panes')")
 end, debug.traceback)
 vim.system({ "tmux", "-L", "reboot", "kill-server" }):wait(1500)

@@ -26,7 +26,7 @@ Contents ~
   Use the sidebar or tabline         |:Sess-sidebar|, |sess-tabline|
   Set up the Telescope picker        |sess-telescope|
   Keep a terminal running in tmux    |sess-terminals|
-  See or recover an agent            |sess-agents|, |sess-agent-resume|
+  See agent status                   |sess-agents|
   Write a Lua integration            |sess-api|, |sess-hooks|, |sess-events|
   Inspect storage and failures       |sess-persistence|, |sess-health|
   Run the tests                      |sess-development|
@@ -49,8 +49,6 @@ use the defaults below. Unknown options are rejected.
                 interactive_commands = false,
                 custom_shell = {},
                 restore_on_reboot = true,
-                agent_resume = true,
-                agent_resume_on_reboot = true,
             },
         },
         exclude_filetypes = { "gitcommit" },
@@ -378,10 +376,6 @@ Commands                                                     *sess-commands*
     loads that session if necessary and opens its terminal. Sess refreshes
     the list on open; exited jobs and killed panes no longer appear. If tmux
     discovery fails, Sess reports it and still lists available built-in jobs.
-
-:Sess terms recover                                   *:Sess-terms-recover*
-    Inspect the current session's recovery records and resume an eligible
-    lost agent conversation. See |sess-agent-resume|.
 
 Completion ~
 
@@ -932,8 +926,8 @@ A persistent terminal runs in tmux. Neovim's terminal buffer is a client of
 that pane. Hiding or deleting the buffer, switching sessions, or closing or
 crashing Neovim does not stop the workload or lose its output. The tmux
 server must stay up to preserve the workload and its history. After a
-verified Linux reboot, Sess can reopen the terminal as a fresh shell, or
-resume its saved agent conversation. See |sess-agent-resume|.
+verified Linux reboot, Sess can reopen the terminal as a fresh shell. It
+never resumes an agent conversation. See |sess-agent-resume|.
 
 Setup ~
 
@@ -973,7 +967,7 @@ integrations.tmux.custom_shell is a table with three optional fields:
 If shell is unset, Sess ignores both script fields. Otherwise, :Sess term
 uses the custom shell. :Sess term {command} uses it only when
 interactive_commands is true, passing -c instead of 'shellcmdflag'. Neither
-setting changes existing panes or agent recovery.
+setting changes existing panes.
 
 Custom shells do not read their usual user startup files. To load one, set
 script_file explicitly. Zsh still reads its mandatory global zshenv. An
@@ -1061,8 +1055,12 @@ Snapshots omit managed terminal and history views, including windows and
 tabs that only show them. While saving, Sess preserves ordinary window
 handles and reuses the live terminal windows; tabs containing only managed
 windows are recreated locally afterward. Live views used for switching and
-rollback keep those buffers. For existing panes, tmux owns their identity,
-status and output.
+rollback keep those buffers. If you save with a persistent terminal focused,
+loading the snapshot reconnects and focuses it at its saved tab number (or
+in the last tab if fewer tabs are available). If Sess cannot reopen the
+terminal, focus stays on the window Neovim restored. Sess does not restore
+terminal splits or scrollback position. For existing panes, tmux owns their
+identity, status and output.
 
 Stop or remove a workload ~
 
@@ -1163,58 +1161,17 @@ stale statuses and probe failures do not replace the last reliable status.
 A change that comes and goes between polls may not be reported.
 
 ==============================================================================
-Recovering an agent conversation                           *sess-agent-resume*
+Agents in persistent terminals                             *sess-agent-resume*
 
-On Linux, integrations.tmux.agent_resume (default true) makes per-launch
-capture available in new |:Sess-term| panes. Use `:Sess term pi`, or type
-`pi` in a shell opened with `:Sess term`. The same works for `claude` and
-`codex`. Sess does not modify provider settings, project files, or shell
-startup files. Use the command name on the pane's PATH; an explicit
-executable path, alias, or startup script that overrides that PATH can
-bypass capture. Claude with an explicit --settings also bypasses capture.
-Codex runs with --no-daemon for pane attribution. Its SessionStart report
-may first arrive after a turn. Provider trust checks are not bypassed.
+Sess does not wrap Pi, Claude Code, or Codex, add launch arguments, or
+install hooks, extensions, or settings. Sess detects agent status but does
+not resume conversations. To reopen a conversation, use the provider's own
+resume or history command.
 
-A headless Neovim helper accepts a reference only from a verified foreground
-provider in that exact managed pane. Capture and process exit observation
-continue when all editors close. The helper records the last reported
-reference and working directory separately from the editor snapshot. If
-the provider never reports a conversation switch, the older reference can
-remain eligible. Pi reports the exact session file and ID. A new file may
-appear only after a message; an ephemeral session clears the old reference.
-
-Resume by hand ~
-
-After a same-boot tmux loss, Sess does not relaunch workloads on load.
-Once Sess verifies that both the tmux server and old workload are gone, run
-|:Sess-terms-recover| and choose Resume for an eligible conversation. The
-picker shows its provider, directory and last reported reference. Sess
-passes literal arguments to the provider CLI in that directory. Recovery
-must run on the same host. For Pi, the saved file must be readable and its
-header must match the recorded ID.
-
-Resume after reboot ~
-
-With agent_resume enabled, integrations.tmux.agent_resume_on_reboot
-(default true) reopens eligible conversations after a verified reboot on
-the same host. This happens when Sess loads the session, including at
-Neovim startup, and doesn't take focus from the editor. Set it to false
-for manual-only recovery. A terminal without a recorded conversation can
-reopen as a fresh shell; an unsafe or ambiguous conversation claim does not
-trigger a launch. Recovery errors are load diagnostics, not load failures.
-
-When recovery stops ~
-
-A missing pane on the original server, a surviving process, uncertain
-ownership, observed completion or a recorded stop prevents replacement.
-Sess records a reservation before it launches. A failed or ambiguous launch
-leaves that reservation visible and blocks retry. If the replacement pane
-is live, you can open it while Sess waits for a matching provider report.
-That report makes the conversation eligible for a later recovery.
-
-To clear a reservation for a missing terminal, check for workloads that
-might be running outside tmux, then select Remove for the recovery record.
-Stop, Remove and session deletion record intent before touching tmux.
+The former integrations.tmux.agent_resume and agent_resume_on_reboot
+booleans are accepted for compatibility but have no effect. If a shell
+opened with an older Sess version still uses the former launcher, reopen
+that shell when it is safe to do so.
 
 ==============================================================================
 Lua API                                                          *sess-api*

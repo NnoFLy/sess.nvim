@@ -35,17 +35,14 @@ M.create = scope.wrap(function(command, placement)
         end
         local config = opts.get().integrations.tmux
         local capture, capture_err
-        if
-            vim.uv.os_uname().sysname == "Linux"
-            and (config.restore_on_reboot or config.agent_resume)
-        then
+        if vim.uv.os_uname().sysname == "Linux" and config.restore_on_reboot then
             capture, capture_err = recovery.prepare(live.id, cwd)
             if not capture then
                 return nil, capture_err
             end
         end
         local pane, pane_err = tmux.create(live.id, cwd, shell, command, flags, capture)
-        if not pane or not capture or not capture.track then
+        if not pane or not capture then
             return pane, pane_err
         end
         local confirmed, confirm_err = recovery.confirm(pane)
@@ -76,60 +73,18 @@ M.create = scope.wrap(function(command, placement)
     return true, nil, record, diagnostics
 end, true)
 
--- Recovery needs the full discovery result, including exited panes, so it
--- never mistakes an existing pane for a lost workload.
 function M.list()
     local item, err = current()
     if not item then
         return nil, err
     end
-    local records, discover_err, diagnostics = tmux.discover(item.id, true)
-    if records then
-        recovery.list(item.id, records, diagnostics)
-    end
-    return records, discover_err, diagnostics
+    return tmux.discover(item.id, true)
 end
 
 M.act = scope.wrap(function(action, record, confirm)
     local item, err = current(record.owner)
     if not item then
         return false, err
-    end
-    if action == "resume" then
-        if record.recovery ~= "resume" then
-            return false, "this terminal is not eligible for agent recovery"
-        end
-        local resumed, resume_err, _, lock_diagnostic = storage.with_create_lock(function()
-            local live, current_err = current(item.id)
-            if not live then
-                return nil, current_err
-            end
-            return recovery.resume(record)
-        end)
-        if not resumed then
-            return false, resume_err
-        end
-        local opened, open_err = views.open(resumed, { focus = true, completed = "history" })
-        if not opened then
-            open_err = "resume pane exists; open it with :Sess terms: " .. open_err
-        end
-        return opened, open_err, resumed, lock_diagnostic and { lock_diagnostic } or {}
-    end
-    if record.recovery then
-        if action ~= "remove" then
-            return false, "this terminal has no live pane"
-        end
-        if not confirm or not confirm(action, record) then
-            return true
-        end
-        local ok, remove_err, _, lock_diagnostic = storage.with_create_lock(function()
-            local live, current_err = current(item.id)
-            if not live then
-                return false, current_err
-            end
-            return recovery.invalidate(live.id, nil, record)
-        end)
-        return ok, remove_err, nil, lock_diagnostic and { lock_diagnostic } or {}
     end
     if action == "open" then
         return views.open(record, { focus = true, completed = "error" })
@@ -168,7 +123,7 @@ M.act = scope.wrap(function(action, record, confirm)
         if not recorded then
             return false, record_err
         end
-        local error_prefix = invalidated and "agent recovery disabled for this terminal; " or ""
+        local error_prefix = invalidated and "reboot restore disabled for this terminal; " or ""
         local did_stop
         if verified.running then
             local stopped, stop_err
@@ -279,7 +234,7 @@ function M.apply(plan, effects)
             return false, record_err
         end
         if invalidated then
-            effects[#effects + 1] = "removed agent recovery records for " .. plan.id
+            effects[#effects + 1] = "removed terminal recovery records for " .. plan.id
         end
     end
     for _, record in ipairs(actual) do
@@ -298,7 +253,7 @@ function M.apply(plan, effects)
                     return false, record_err
                 end
                 if invalidated then
-                    effects[#effects + 1] = "disabled agent recovery for terminal " .. record.id
+                    effects[#effects + 1] = "disabled reboot restore for terminal " .. record.id
                 end
             end
             local ok, stop_err, did_stop = stop.run(record)

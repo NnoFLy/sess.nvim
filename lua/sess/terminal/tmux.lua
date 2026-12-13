@@ -27,7 +27,6 @@ local fields = table.concat({
     "s/[^a-f0-9]/?/g:@sess-start-cwd",
     "==:#{@sess-interactive},1",
     "s/[^a-f0-9]/?/g:@sess-agent-resume",
-    "==:#{@sess-agent-observer-failed},1",
 }, "}|#{")
 local format = "#{" .. fields .. "}"
 
@@ -126,7 +125,7 @@ end
 
 local function record(line, prefix, allow_exiting)
     local values = vim.split(line, "|", { plain = true })
-    if #values ~= 19 then
+    if #values ~= 18 then
         return nil
     end
     local name, session, windows, window, panes, linked, pane, pid, dead, status, signal, finished, server, command, bootstrap =
@@ -176,7 +175,6 @@ local function record(line, prefix, allow_exiting)
         start_cwd = decode_path(values[16]),
         interactive = values[17] == "1" or nil,
         agent_terminal = #values[18] == 32 and values[18]:match("^[a-f0-9]+$") or nil,
-        agent_observer_failed = values[19] == "1" or nil,
     }
 end
 
@@ -373,11 +371,6 @@ function M.report_pane(socket, pane)
         return nil, query_err or "the reported pane does not belong to an enabled Sess terminal"
     end
     return actual
-end
-
-function M.report_server(socket)
-    local output = run({ "-N", "display-message", "-p", "#{pid}" }, socket)
-    return output and tonumber(output)
 end
 
 function M.check_completion(expected, callback)
@@ -590,19 +583,9 @@ local launch = [=[
 cwd=${1%x}
 rc=${2%x}
 startup=${3%x}
-root=${4%x}
-report=${5%x}
-nvim=${6%x}
-wrappers=${7%x}
-shift 7
+shift 3
 unset NVIM NVIM_LISTEN_ADDRESS
 unset SESS_AGENT_ROOT SESS_AGENT_REPORT SESS_AGENT_NVIM SESS_AGENT_BIN
-if [ -n "$wrappers" ]; then
-    export SESS_AGENT_BIN="$wrappers" PATH="$wrappers:$PATH"
-fi
-if [ -n "$root" ]; then
-    export SESS_AGENT_ROOT="$root" SESS_AGENT_REPORT="$report" SESS_AGENT_NVIM="$nvim"
-fi
 cd "$cwd" || exit 126
 count=$#
 while [ "$count" -gt 0 ]; do
@@ -632,7 +615,7 @@ exec "$@"
 ]=]
 
 local env_with_chdir
-local function launch_args(cwd, startup, recovery)
+local function launch_args(cwd, startup)
     if env_with_chdir == nil then
         local ok, supported = pcall(function()
             local process = vim.system({ "/usr/bin/env", "-C", "/", "/bin/sh", "-c", ":" })
@@ -649,10 +632,6 @@ local function launch_args(cwd, startup, recovery)
         cwd .. "x",
         (startup and startup.script or "") .. "x",
         (startup and startup.mode or "") .. "x",
-        (recovery and recovery.root or "") .. "x",
-        (recovery and recovery.report or "") .. "x",
-        (recovery and vim.v.progpath or "") .. "x",
-        (recovery and recovery.wrappers or "") .. "x",
     }
     if env_with_chdir then
         -- tmux 3.8 can fork from a deleted server cwd. Enter the project before
@@ -784,7 +763,7 @@ local function create(owner, cwd, command, shell_args, startup, recovery)
         "-t",
         target .. "{start}",
     })
-    vim.list_extend(args, launch_args(cwd, startup, recovery))
+    vim.list_extend(args, launch_args(cwd, startup))
     vim.list_extend(
         args,
         vim.tbl_map(function(arg)
@@ -843,7 +822,7 @@ local function supports_interactive_startup(name)
     return name == "bash" or name == "zsh" or name == "fish"
 end
 
-local function custom_shell_startup(custom, cwd, name, args, wrappers)
+local function custom_shell_startup(custom, cwd, name, args)
     if not supports_interactive_startup(name) then
         return nil, "custom_shell.shell must be a bash, zsh, or fish executable"
     end
@@ -871,25 +850,6 @@ local function custom_shell_startup(custom, cwd, name, args, wrappers)
     end
 
     local script = source .. (custom.script or "")
-    -- A custom startup script can rebuild PATH. Keep capture local to the pane.
-    if wrappers and name == "fish" then
-        script = script
-            .. [[
-
-if test "$PATH[1]" != "$SESS_AGENT_BIN"
-    set -gx PATH "$SESS_AGENT_BIN" $PATH
-end
-]]
-    elseif wrappers then
-        script = script
-            .. [[
-
-case $PATH in
-    "$SESS_AGENT_BIN":*) ;;
-    *) export PATH="$SESS_AGENT_BIN:$PATH" ;;
-esac
-]]
-    end
     if name == "bash" then
         vim.list_extend(args, { "--noprofile", "--rcfile", "/dev/fd/3", "-i" })
         return { mode = "bash", script = "exec 3<&-\n" .. script }
@@ -940,8 +900,7 @@ function M.create(owner, cwd, shell, command, command_flags, recovery)
     local name = vim.fs.basename(shell_args[1])
     if use_custom then
         local err
-        startup, err =
-            custom_shell_startup(custom, cwd, name, shell_args, recovery and recovery.wrappers)
+        startup, err = custom_shell_startup(custom, cwd, name, shell_args)
         if not startup then
             return nil, err
         end
@@ -959,10 +918,6 @@ function M.create(owner, cwd, shell, command, command_flags, recovery)
         recovery.dismiss = command == ""
     end
     return create(owner, cwd, command, shell_args, startup, recovery)
-end
-
-function M.resume(owner, cwd, args, recovery)
-    return create(owner, cwd, "", args, nil, recovery)
 end
 
 -- Recheck inside tmux in the same command sequence as the action. Pane IDs
@@ -1069,15 +1024,6 @@ function M.retain_on_exit(expected)
         "set-option -w -t " .. expected.pane .. " remain-on-exit on",
         "running"
     )
-end
-
-function M.observer_status(actual, socket, failed)
-    local status = failed and "1" or "0"
-    local action = "set-option -p -t " .. actual.pane .. " @sess-agent-observer-failed " .. status
-    local args = guarded_args(actual, action, nil, socket)
-    if args then
-        invoke(args, { env = { LC_ALL = "C" } })
-    end
 end
 
 local function capture_action(expected, join)

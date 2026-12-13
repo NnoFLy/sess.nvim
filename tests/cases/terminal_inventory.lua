@@ -57,7 +57,7 @@ local ok, err = xpcall(function()
     fixture.equal("alpha", inactive.session.id)
     assert(not inventory.open(inactive, false))
 
-    fixture.equal({ "all", "recover" }, vim.fn.getcompletion("Sess terms ", "cmdline"))
+    fixture.equal({ "all" }, vim.fn.getcompletion("Sess terms ", "cmdline"))
     local picker, selected, select_action, closed
     package.loaded["telescope"] = {}
     package.loaded["telescope.actions"] = {

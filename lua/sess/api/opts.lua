@@ -20,8 +20,6 @@ local defaults = {
             interactive_commands = false,
             custom_shell = {},
             restore_on_reboot = true,
-            agent_resume = true,
-            agent_resume_on_reboot = true,
         },
     },
     marks = {
@@ -263,7 +261,7 @@ local function validate_integrations(integrations)
         end
     end
     for _, name in ipairs({ "restore_on_reboot", "agent_resume", "agent_resume_on_reboot" }) do
-        if type(tmux[name]) ~= "boolean" then
+        if (name == "restore_on_reboot" or tmux[name] ~= nil) and type(tmux[name]) ~= "boolean" then
             return false, "integrations.tmux." .. name .. " must be a boolean"
         end
     end

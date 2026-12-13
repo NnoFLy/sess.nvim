@@ -12,8 +12,8 @@ local agent_resume = require("sess.terminal.agent_resume")
 
 local M = {}
 
-local function reconcile(item, diagnostics)
-    local ok, err = pcall(terminals.reconcile, item.id, diagnostics)
+local function reconcile(item, diagnostics, terminal_focus)
+    local ok, err = pcall(terminals.reconcile, item.id, diagnostics, terminal_focus)
     if not ok then
         diagnostics[#diagnostics + 1] = "could not reconcile persistent terminal views: "
             .. tostring(err)
@@ -104,6 +104,7 @@ function M.run(destination, options, context, tab_id)
         return false, validation_err, nil, diagnostics
     end
 
+    local terminal_focus
     local changed, change_err, restore_diagnostics = rollback.change(function()
         local view = selected_view or state.get_view(item.id)
         if editor.load ~= editor._legacy_load then
@@ -123,6 +124,7 @@ function M.run(destination, options, context, tab_id)
         if sourced == false then
             return false, source_err
         end
+        terminal_focus = editor.snapshot_terminal_focus(snapshot_content)
         return {}
     end)
     if not changed then
@@ -143,7 +145,7 @@ function M.run(destination, options, context, tab_id)
     if not ok then
         diagnostics[#diagnostics + 1] = "agent recovery: " .. tostring(recovery_err)
     end
-    reconcile(item, diagnostics)
+    reconcile(item, diagnostics, terminal_focus)
 
     return observer.finish("load", item, callbacks, diagnostics)
 end

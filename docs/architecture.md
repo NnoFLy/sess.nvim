@@ -149,34 +149,26 @@ workload.
 
 ### Persistent terminal recovery
 
-On Linux, `terminal/agent_resume.lua` owns a recovery ledger separate from
-the editor snapshot and the live tmux inventory. It records a logical
-terminal ID, host and boot, Sess session identity, physical launch nonce,
-and last known directory. An optional agent reference includes the provider
-cwd and verified workload identity. The ledger contains neither terminal
-output nor command text. Terminals are recorded before launch and eligible
-for shell restore only once tmux confirms a running pane. A session-local
-tmux hook retires normal completions even while all editors are closed.
-Attached views checkpoint directory changes. Stop, Remove, and deletion
-persist intent before touching tmux so late reports cannot revive recovery.
-
-New managed shells and commands resolve supported agent commands through
-pane-local launchers. These pass the bundled Pi extension or per-launch
-provider hook configuration without modifying global settings. Reports go to
-a headless Neovim helper, which verifies the pane and server generation and
-attributes the report to the foreground provider. Runtime discovery and
-terminal output supply no recovery identity. For Pi, only a session file with
-a matching header is usable; an ephemeral session clears the old reference.
+On Linux, `terminal/agent_resume.lua` owns the fresh-shell recovery ledger,
+separate from the editor snapshot and the live tmux inventory. It records
+a logical terminal ID, host and boot, Sess session identity, physical
+launch nonce, and last known directory, but no terminal output or command
+text. Sess records terminals before launch and can restore them only after
+tmux confirms a running pane. Attached views record directory changes. A
+tmux pane-exit hook in the session retires normally completed terminals even
+without an attached editor. Stop, Remove, and deletion persist intent before
+touching tmux.
 
 Before opening live views on session activation, Sess checks for records
-from a prior boot on the same host. It holds the catalog lock while
-validating records, checking live panes and competing claims, reserving a
-new physical nonce, and launching. Sess starts a fresh shell in the saved
-directory or passes literal resume arguments to the provider. It does not
-retry uncertain launches. A matching provider report makes the replacement
-eligible for later recovery. Manual agent Resume also supports verified
-same-boot tmux loss. Sess reports recovery failures as load diagnostics
-without rolling back the editor load.
+from a prior boot on the same host. Under the catalog lock, it checks for a
+live pane and reserves the replacement launch. It starts a fresh shell in
+the saved directory and does not retry uncertain launches. Recovery errors
+appear as diagnostics without failing the session load.
+
+Sess does not intercept provider executables or inject provider hooks or
+extensions. The ledger still accepts records written by older versions
+but does not resume the agent conversations they identify. Runtime agent
+discovery supplies status, not recovery identity.
 
 ### Runtime agents
 

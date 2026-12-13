@@ -242,7 +242,7 @@ local function complete(arg_lead, cmdline, cursorpos)
     local completion_arg = type(spec.completion) == "table" and spec.completion.arg or 1
     if completion_kind == "terminal-scope" then
         if count_completed_arguments(rest) == 0 then
-            return filter_by_pattern({ "all", "recover" }, arg_lead)
+            return filter_by_pattern({ "all" }, arg_lead)
         end
         return {}
     end
