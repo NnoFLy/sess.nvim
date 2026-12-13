@@ -23,6 +23,30 @@ The shell changed to a path containing a space. While it emitted a second wave, 
 
 The nested client attached to the explicit private socket with the outer `TMUX` variable still set. The outer session's sentinel window survived. With two editors attached, the managed pane followed the smaller view. Resizing the outside editor from `78x24` to `42x13` made it the smaller client, and quitting it returned the pane to the nested editor's `53x16`. Resizing the nested editor to `49x15` and quitting it let the remaining outside client's `68x20` take over. Each fresh attachment started with the live screen. A shell that exited normally retained status 37 and its final output, which both current views and a fresh view could see.
 
+## Live mouse selection handoff
+
+Run `NVIM_BIN=/path/to/nvim python3 tests/probes/persistent_terminal.py mouse-gesture`
+from the repository root. This sends SGR mouse reports through a real PTY to
+Neovim attached to a managed tmux pane. The app and mapping traces are
+observations, not assertions that Neovim must always lose coordinates.
+
+With Neovim 0.13.0-dev-2257 and tmux 3.8a, a plain click left the live view
+unchanged and an ordinary native drag entered tmux copy mode. A mouse-aware
+app received press, drag, and release at the expected cells when the TUI
+processed each event separately. When those events arrived in one PTY write,
+the app instead received only a press and release, both at the final cell.
+
+Test-only terminal mappings then withheld all three events and held a real
+capture callback until after release. Presses at `(6,5)` and `(8,5)` followed
+by the same drag and release both produced the same mapping trace: press,
+drag, and release all reported `(14,6)`. Even with a successful capture, that
+trace cannot tell which text cell started the gesture. A held successful
+capture also outlived a window change, and a mismatched pane identity was
+rejected by the real capture guard. These checks do not demonstrate safe
+mouse replay on cancellation or failure. Sess leaves the runtime mouse
+routing unchanged: this probe did not establish an exact start or safe
+whole-gesture handoff.
+
 ## Buffer deletion and confirmation
 
 The `deletion` probe records the original buffer, view, client job state, and workload PID. It attempts to cancel at specific autocmds by throwing `PROBE_CANCEL` synchronously. The managed workload survived each local buffer action. This separates loss of a Neovim view from stopping the workload.

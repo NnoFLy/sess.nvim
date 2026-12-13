@@ -1005,6 +1005,8 @@ While the workload runs, CTRL-\ CTRL-N or wheel-up in the focused terminal
 opens its retained output in Normal mode in the same window. Wheel-up
 requires 'mouse'. Sess passes it to tmux instead if the pane is in a
 full-screen application, reports mouse input, or is in copy mode.
+Left-click and left-drag keep their native behavior in the live terminal;
+Sess does not open scrollback for either gesture.
 
 Scrollback supports Normal and Visual motions, search and yank. Use i, I,
 a, A, or |:startinsert| to return to live input. Scrolling to the bottom

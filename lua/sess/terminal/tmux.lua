@@ -124,7 +124,7 @@ local function decode_path(encoded)
     end
 end
 
-local function record(line, prefix)
+local function record(line, prefix, allow_exiting)
     local values = vim.split(line, "|", { plain = true })
     if #values ~= 19 then
         return nil
@@ -135,6 +135,12 @@ local function record(line, prefix)
     if not token then
         return nil, owner
     end
+    local exiting = allow_exiting
+        and dead == "0"
+        and pid == ""
+        and status == ""
+        and signal == ""
+        and finished == ""
     if
         (prefix ~= legacy_prefix and bootstrap ~= "0")
         or windows ~= "1"
@@ -143,7 +149,7 @@ local function record(line, prefix)
         or not session:match("^%$%d+$")
         or not window:match("^@%d+$")
         or not pane:match("^%%%d+$")
-        or (not pid:match("^%d+$") and (dead ~= "1" or pid ~= ""))
+        or (not pid:match("^%d+$") and not exiting and (dead ~= "1" or pid ~= ""))
         or not server:match("^%d+$")
         or (dead ~= "0" and dead ~= "1")
         or (status ~= "" and not status:match("^%d+$"))
@@ -174,7 +180,7 @@ local function record(line, prefix)
     }
 end
 
-function M.same(a, b)
+local function same_pane(a, b)
     return a.name == b.name
         and a.id == b.id
         and a.owner == b.owner
@@ -183,6 +189,10 @@ function M.same(a, b)
         and a.window == b.window
         and a.pane == b.pane
         and a.server == b.server
+end
+
+function M.same(a, b)
+    return same_pane(a, b)
         and (not a.running or not b.running or a.pid == b.pid)
         and (
             a.running
@@ -299,9 +309,14 @@ local function resolve_query(expected)
     return args, prefix, socket
 end
 
-local function resolve_output(expected, output, prefix, socket)
+local function resolve_output(expected, output, prefix, socket, allow_exiting)
     local line, title, cwd = output:match("^([^\n]+)\n([^\n]*)\n(.*)\n$")
-    local value = line and record(line, prefix)
+    local value = line and record(line, prefix, allow_exiting and expected.running)
+    if value and value.running and not value.pid then
+        -- tmux may clear the PID before marking the pane dead. Never return
+        -- this as running; only requery a pane whose other identity fields match.
+        return nil, same_pane(expected, value)
+    end
     if value and M.same(expected, value) and (expected.running or not value.running) then
         value.cwd = absolute_path(cwd)
         value.title = title
@@ -316,13 +331,18 @@ local function resolve(expected)
     if not args then
         return nil, prefix
     end
-    local output, err = run(args, socket)
-    if not output then
-        return nil, err
-    end
-    local value = resolve_output(expected, output, prefix, socket)
-    if value then
-        return value, nil, socket
+    for attempt = 1, 2 do
+        local output, err = run(args, socket)
+        if not output then
+            return nil, err
+        end
+        local value, exiting = resolve_output(expected, output, prefix, socket, attempt == 1)
+        if value then
+            return value, nil, socket
+        end
+        if not exiting then
+            break
+        end
     end
     return nil, "persistent terminal is missing or changed: " .. expected.id
 end

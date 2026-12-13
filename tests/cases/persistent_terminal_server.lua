@@ -74,6 +74,40 @@ check(function()
     assert(vim.wait(1000, function()
         return assert(backend.resolve(terminal)).status == 42
     end))
+
+    -- Replay a tmux 3.8a snapshot seen between reaping the child and marking
+    -- its pane dead. Only a matching transition is eligible for another read.
+    local system = vim.system
+    for _, mismatch in ipairs({ false, true }) do
+        local queries = 0
+        vim.system = function(args, ...)
+            local process = system(args, ...)
+            if args[1] == "tmux" and args[6] == "display-message" and args[9] == terminal.pane then
+                queries = queries + 1
+                if queries == 1 then
+                    return { wait = function(_, ...)
+                        local answer = process:wait(...)
+                        local line, rest = answer.stdout:match("^([^\n]+)(\n.*)$")
+                        local fields = vim.split(line, "|", { plain = true })
+                        fields[8], fields[9], fields[10], fields[11], fields[12] = "", "0", "", "", ""
+                        if mismatch then
+                            fields[4] = "@999999"
+                        end
+                        answer.stdout = table.concat(fields, "|") .. rest
+                        return answer
+                    end }
+                end
+            end
+            return process
+        end
+        local record, err = backend.resolve(terminal)
+        vim.system = system
+        if mismatch then
+            assert(not record and err:find("missing or changed", 1, true) and queries == 1, err)
+        else
+            assert(record and record.status == 42 and queries == 2, err)
+        end
+    end
 end)
     ]])
     assert(tmux("named", "list-sessions", "-F", "#{session_name}"):match("sess%-v2%-"))

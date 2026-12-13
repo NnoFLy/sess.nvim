@@ -622,6 +622,150 @@ def plugin(fixture):
         run([*client, "kill-server"], fixture.env, check=False)
 
 
+def mouse_gesture(fixture):
+    """Measure ownership at the real TUI/tmux boundary, not via key notation."""
+    client = ["tmux", "-L", "default"]
+
+    def tmux(*args):
+        return run([*client, *args], fixture.env).stdout.strip()
+
+    press = b"\x1b[<0;6;5M"
+    click_release = b"\x1b[<0;6;5m"
+    drag = b"\x1b[<32;14;6M"
+    release = b"\x1b[<0;14;6m"
+
+    try:
+        editor = fixture.editor("mouse")
+        editor.call("setup_plugin", True)
+        live_win, live_buf = editor.eval(r"""(function()
+            vim.o.mouse = 'a'
+            vim.o.mousetime = 0
+            vim.cmd.startinsert()
+            return {vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()}
+        end)()""")
+        until(lambda: editor.eval("vim.fn.mode()") == "t")
+
+        def pane_mode():
+            return tmux("display-message", "-p", "#{pane_in_mode}")
+
+        def current_buffer():
+            return editor.eval("vim.api.nvim_get_current_buf()")
+
+        editor.call(
+            "send", r"stty -echo; clear; printf '\033[5;1HABCDEORIGINAL\033[6;1Habcdefghijklmno\n'; "
+            r"read done; printf 'SHELL READY\n'",
+        )
+        lines_with(editor, "ABCDEORIGINAL")
+        os.write(editor.master, press + click_release)
+        until(lambda: editor.eval("vim.fn.getmousepos().screencol") == 6)
+        assert current_buffer() == live_buf and pane_mode() == "0"
+        print("plain click: live buffer unchanged, tmux pane_in_mode=0", flush=True)
+
+        os.write(editor.master, press + drag + release)
+        until(pane_mode, lambda mode: mode == "1")
+        assert current_buffer() == live_buf
+        tmux("send-keys", "-X", "cancel")
+        until(pane_mode, lambda mode: mode == "0")
+        tmux("send-keys", "Enter")
+        lines_with(editor, "SHELL READY")
+        print("native ordinary fast drag: tmux entered copy mode; live buffer unchanged", flush=True)
+
+        expected = press + drag + release
+        app = (
+            "import os, select, time, tty; tty.setraw(0); "
+            "os.write(1, b'\\x1b[?1002h\\x1b[?1006h\\r\\nGESTURE READY\\r\\n'); "
+            "data = b''; deadline = time.monotonic() + 2; "
+            f"exec('while len(data) < {len(expected)} and select.select([0], [], [], "
+            "max(0, deadline - time.monotonic()))[0]: data += os.read(0, 64)'); "
+            "os.write(1, b'\\x1b[?1002l\\x1b[?1006l\\r\\nGESTURE BYTES:' + data.hex().encode() + b'\\r\\n')"
+        )
+
+        def app_reports():
+            return [line.partition("GESTURE BYTES:")[2] for line in editor.call("lines") if "GESTURE BYTES:" in line]
+
+        def start_app(label):
+            command = shlex.quote(app.replace("GESTURE READY", label))
+            editor.call("send", f'saved=$(stty -g); python3 -c {command}; stty "$saved"')
+            lines_with(editor, label)
+            assert tmux("display-message", "-p", "#{mouse_any_flag}") == "1"
+
+        start_app("BURST READY")
+        os.write(editor.master, expected)
+        received = until(app_reports)[0]
+        assert current_buffer() == live_buf and pane_mode() == "0"
+        print(f"mouse-aware application, burst: received={received}, injected={expected.hex()}", flush=True)
+
+        start_app("PACED READY")
+        for event, pos in ((press, [6, 5]), (drag, [14, 6]), (release, None)):
+            os.write(editor.master, event)
+            if pos:
+                until(lambda: editor.eval("{vim.fn.getmousepos().screencol, vim.fn.getmousepos().screenrow}") == pos)
+        reports = until(app_reports, lambda values: len(values) == 2)
+        assert reports[-1] == expected.hex(), reports
+        print(f"mouse-aware application, individually processed: received={reports[-1]}", flush=True)
+
+        # Observe what a buffer-local interception would actually see. Start the
+        # real capture on drag, but deliberately hold delivery until after release.
+        editor.eval(r"""(function()
+            local p = terminal_probe
+            local tmux = require('sess.terminal.tmux')
+            p.gesture = {}
+            for _, key in ipairs({'LeftMouse', 'LeftDrag', 'LeftRelease'}) do
+                vim.keymap.set('t', '<' .. key .. '>', function()
+                    local mouse = vim.fn.getmousepos()
+                    table.insert(p.gesture, {key, mouse.screencol, mouse.screenrow})
+                    if key == 'LeftDrag' then
+                        local win = vim.api.nvim_get_current_win()
+                        local buf = vim.api.nvim_get_current_buf()
+                        local record = assert(require('sess.terminal.operations').list())[1]
+                        if p.bad_capture then record.pid = record.pid + 1 end
+                        tmux.capture_scrollback_async(record, function(content, err, anchor)
+                            p.deliver_gesture = function()
+                                return {content ~= nil, err or '',
+                                    win == vim.api.nvim_get_current_win() and buf == vim.api.nvim_get_current_buf(),
+                                    anchor ~= nil}
+                            end
+                        end)
+                    end
+                end, {buffer = true})
+            end
+            return true
+        end)()""")
+
+        def held_gesture(start=press):
+            editor.eval("(function() terminal_probe.gesture = {}; "
+                        "terminal_probe.deliver_gesture = nil; return true end)()")
+            os.write(editor.master, start + drag + release)
+            events = until(lambda: editor.eval("terminal_probe.gesture"), lambda value: len(value) == 3)
+            assert [event[0] for event in events] == ["LeftMouse", "LeftDrag", "LeftRelease"], events
+            until(lambda: editor.eval("terminal_probe.deliver_gesture ~= nil"))
+            assert pane_mode() == "0", "test interception leaked a native drag to tmux"
+            return events
+
+        events = held_gesture()
+        outcome = editor.call("deliver_gesture")
+        assert outcome == [True, "", True, True], outcome
+        print(f"intercepted burst before capture delivery: {events}; capture={outcome}", flush=True)
+
+        other_events = held_gesture(b"\x1b[<0;8;5M")
+        print(f"intercepted burst with a different press cell (8,5): {other_events}; "
+              f"same trace={other_events == events}", flush=True)
+        editor.eval("(function() vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true, "
+                    "{split='right', win=0}); return true end)()")
+        stale = editor.call("deliver_gesture")
+        assert stale == [True, "", False, True], stale
+        editor.eval(f"(function() vim.api.nvim_set_current_win({live_win}); vim.cmd.startinsert(); return true end)()")
+        until(lambda: editor.eval("vim.fn.mode()") == "t")
+        editor.eval("(function() terminal_probe.bad_capture = true; return true end)()")
+        held_gesture()
+        failed = editor.call("deliver_gesture")
+        assert not failed[0] and "changed or has completed" in failed[1] and failed[2] and not failed[3], failed
+        assert current_buffer() == live_buf
+        print(f"held stale and target-guard-rejected captures: stale={stale}, failed={failed}", flush=True)
+    finally:
+        run([*client, "kill-server"], fixture.env, check=False)
+
+
 def scrollback(fixture):
     client = ["tmux", "-L", "default"]
 
@@ -987,7 +1131,7 @@ def main():
         "history": history, "deletion": deletion, "stop": stop,
         "stop-foreground": lambda fixture: stop_workload(fixture, False),
         "stop-pipeline": lambda fixture: stop_workload(fixture, True),
-        "plugin": plugin, "scrollback": scrollback,
+        "plugin": plugin, "scrollback": scrollback, "mouse-gesture": mouse_gesture,
     }
     parser.add_argument("probe", choices=probes)
     args = parser.parse_args()
