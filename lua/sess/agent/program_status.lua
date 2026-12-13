@@ -1,5 +1,7 @@
+local opts = require("sess.api.opts")
 local process = require("sess.agent.process_probe")
 local terminal = require("sess.agent.terminal_probe")
+local token = require("sess.agent.program_status_token")
 
 local M = {}
 local prefix = "\27]7501;"
@@ -9,6 +11,7 @@ local states =
 local apps = { codex = "codex", claude = "claude", ["claude-code"] = "claude", pi = "pi" }
 local dialogs = { ["startup/trust"] = true, ["startup/hooks"] = true, ["startup/update"] = true }
 local direct = {}
+local completion_revision = 0
 local refresh_pending = false
 
 local function valid_text(encoded, limit)
@@ -76,7 +79,7 @@ local function parse(body)
                         return nil
                     end
                 elseif key == "app" then
-                    if #value > 32 or not value:match("^[A-Za-z0-9_.+-]+$") then
+                    if not token.valid(value) then
                         return nil
                     end
                     fields.app = value
@@ -87,7 +90,7 @@ local function parse(body)
                     local depth = 0
                     for segment in vim.gsplit(value, "/", { plain = true }) do
                         depth = depth + 1
-                        if #segment > 32 or not segment:match("^[A-Za-z0-9_.+-]+$") then
+                        if not token.valid(segment) then
                             return nil
                         end
                     end
@@ -128,54 +131,79 @@ local function selected(entry)
     return entry.root
 end
 
-function M.direct_status(bufnr, job, run)
+local function entry_for(bufnr, job, agent, run)
     local entry = direct[bufnr]
-    if not entry then
-        return nil
-    end
-    if entry.job ~= job or (run and entry.run ~= run) then
+    if entry and (entry.job ~= job or entry.agent ~= agent or entry.run ~= run) then
         direct[bufnr] = nil
         return nil
     end
-    if not run then
+    return entry
+end
+
+function M.direct_status(bufnr, job, agent, run)
+    local entry = entry_for(bufnr, job, agent, run)
+    if not entry then
         return nil
     end
     return {
         state = selected(entry),
         clears = entry.clears,
-        completion_revision = entry.root_revision,
+        completion_revision = entry.completion_revision,
+        diagnostic = entry.diagnostic,
     }
 end
 
-function M.tmux_status(state, app, agent)
-    if apps[app] and apps[app] == agent and states[state] and state ~= "clear" then
-        return state
+local function matches_application(agent, app)
+    local expected = opts.agent_program(agent)
+    if expected then
+        return app == expected
     end
+    return apps[agent] ~= nil and (app == nil or apps[app] == agent)
 end
 
-local function receive(bufnr, data)
-    local sequence = type(data) == "table" and data.sequence
-    if type(sequence) ~= "string" or #sequence > 4096 or not vim.startswith(sequence, prefix) then
-        return
+function M.supports(agent)
+    return apps[agent] ~= nil or opts.agent_program(agent) ~= nil
+end
+
+function M.tmux_status(state, app, agent)
+    if state == "" or state == "clear" then
+        return nil, "no tmux program status is available"
+    end
+    if not states[state] or not app or not matches_application(agent, app) then
+        return nil, "tmux program status does not match the verified foreground run"
+    end
+    return state
+end
+
+local function parse_request(sequence, terminator)
+    if #sequence > 4096 then
+        return nil
     end
     local body = sequence:sub(#prefix + 1)
     if vim.endswith(body, "\27\\") then
         body = body:sub(1, -3)
     elseif vim.endswith(body, "\7") then
         body = body:sub(1, -2)
-    elseif data.terminator ~= nil and data.terminator ~= "\7" and data.terminator ~= "\27\\" then
-        return
-    elseif #sequence + #(data.terminator or "\27\\") > 4096 then
-        return
+    elseif terminator ~= nil and terminator ~= "\7" and terminator ~= "\27\\" then
+        return nil
+    elseif #sequence + #(terminator or "\27\\") > 4096 then
+        return nil
     end
     if body:find("%c") then
-        return
+        return nil
     end
-    local report = body ~= "?" and parse(body)
-    if body ~= "?" and not report then
-        return
+    if body == "?" then
+        return { query = true }
     end
+    return parse(body)
+end
 
+local function receive(bufnr, data)
+    local sequence = type(data) == "table" and data.sequence
+    if type(sequence) ~= "string" or not vim.startswith(sequence, prefix) then
+        return
+    end
+    local report = parse_request(sequence, data.terminator)
     local job = terminal.job_id(bufnr)
     if
         not job
@@ -190,39 +218,50 @@ local function receive(bufnr, data)
         return
     end
     local agent, run = process.foreground_agent(pid)
-    if not apps[agent] or not run then
+    if not run or not M.supports(agent) then
         return
     end
-    if body == "?" then
+    local entry = entry_for(bufnr, job, agent, run)
+    if report and report.query then
         -- TermRequest defers subsequent terminal responses until this handler
         -- returns. Send synchronously on the originating PTY.
         pcall(vim.api.nvim_chan_send, job, reply)
         return
     end
-    if report.app and apps[report.app] ~= agent then
-        return
+    if not entry then
+        entry = { job = job, agent = agent, run = run, dialogs = {}, clears = 0 }
+        direct[bufnr] = entry
     end
-    local id, status = report.id, report.state
-    if
+    local id, status = report and report.id, report and report.state
+    local root_clear = not id and status == "clear"
+    local can_clear_without_app = root_clear and report.app == nil and entry.root ~= nil
+    local rejection
+    if not report then
+        rejection = "malformed terminal program report"
+    elseif not matches_application(agent, report.app) and not can_clear_without_app then
+        rejection = "terminal program report does not match the verified foreground run"
+    elseif
         id
         and (agent ~= "codex" or (not dialogs[id] and not (id == "startup" and status == "clear")))
     then
+        rejection = "terminal program report uses an unsupported dialog"
+    end
+    local diagnostics_changed = entry.diagnostic ~= rejection
+    entry.diagnostic = rejection
+    if rejection then
+        if diagnostics_changed then
+            queue_refresh()
+        end
         return
     end
-
-    local entry = direct[bufnr]
-    if not entry or entry.job ~= job or entry.run ~= run then
-        entry = { job = job, run = run, dialogs = {}, root_revision = 0, clears = 0 }
-        direct[bufnr] = entry
-    end
-    local before = selected(entry)
-    local root_clear = not id and status == "clear"
+    local before, prior_completion = selected(entry), entry.completion_revision
     if root_clear then
         if entry.cleared then
             return
         end
         entry.cleared = true
         entry.root = nil
+        entry.completion_revision = nil
         entry.dialogs = {}
         entry.clears = entry.clears + 1
     elseif id == "startup" then
@@ -234,12 +273,20 @@ local function receive(bufnr, data)
         end
     else
         entry.cleared = false
-        if entry.root ~= status then
-            entry.root_revision = entry.root_revision + 1
+        if status ~= "done" then
+            entry.completion_revision = nil
+        elseif entry.root ~= "done" then
+            completion_revision = completion_revision + 1
+            entry.completion_revision = completion_revision
         end
         entry.root = status
     end
-    if root_clear or before ~= selected(entry) then
+    if
+        root_clear
+        or diagnostics_changed
+        or before ~= selected(entry)
+        or prior_completion ~= entry.completion_revision
+    then
         queue_refresh()
     end
 end

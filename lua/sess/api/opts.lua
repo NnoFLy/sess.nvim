@@ -1,6 +1,7 @@
 local M = {}
 
 local window = require("sess.ui.window")
+local program_status_token = require("sess.agent.program_status_token")
 
 local loaded = false
 local configured
@@ -32,6 +33,7 @@ local defaults = {
     },
     mark_window = window.defaults(),
     terminal_icons = true,
+    agent_programs = {},
     tabline = { enabled = true, show_agent_status = true },
     notifications = { enabled = true, done = true, blocked = true, refresh_interval = 1000 },
     sidebar = {
@@ -394,6 +396,20 @@ function M.setup(user_opts)
         return false, tabline_err
     end
 
+    if type(candidate.agent_programs) ~= "table" then
+        return false, "agent_programs must be a table"
+    end
+    for executable, app in pairs(candidate.agent_programs) do
+        if
+            type(executable) ~= "string"
+            or #executable > 64
+            or not executable:match("^[a-z0-9][a-z0-9_.+-]*$")
+            or not program_status_token.valid(app)
+        then
+            return false, "agent_programs must map executable basenames to OSC application names"
+        end
+    end
+
     local valid_notifications, notifications_err = validate_notifications(candidate.notifications)
     if not valid_notifications then
         return false, notifications_err
@@ -480,6 +496,10 @@ end
 
 function M.get()
     return vim.deepcopy(configured or defaults)
+end
+
+function M.agent_program(executable)
+    return (configured or defaults).agent_programs[executable]
 end
 
 function M.terminal_icons_enabled()

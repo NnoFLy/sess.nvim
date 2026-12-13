@@ -37,14 +37,31 @@ local function notice_text(notice, entries)
     return table.concat(lines, "\n")
 end
 
+local function notice_entry(agent, session)
+    return { agent = display_name(agent.name), session = display_name(session.metadata.name) }
+end
+
+local function track_completion(pending, completion, continuing, entry)
+    local run = completion.run
+    local tracked = pending[run] or { revision = 0 }
+    pending[run] = tracked
+    tracked.continuing = tracked.continuing or continuing
+    local revision = completion.revision or 0
+    tracked.revision = math.max(tracked.revision, revision)
+    if entry and revision > (tracked.visible_revision or 0) then
+        tracked.visible_revision, tracked.entry = revision, entry
+    end
+end
+
 local function collect(snapshot, previous, opts)
-    local current, entries_by_status = {}, { blocked = {}, done = {} }
+    local current = { rows = {}, completions = {} }
+    local pending, entries_by_status = {}, { blocked = {}, done = {} }
     for _, session in ipairs(snapshot.sessions) do
-        local known = previous[session.id] or {}
+        local known = previous.rows[session.id] or {}
         local observed = snapshot.agent_membership_uncertain_by_id[session.id]
                 and vim.tbl_extend("force", {}, known)
             or {}
-        current[session.id] = observed
+        current.rows[session.id] = observed
         for _, agent in ipairs(snapshot.agents_by_id[session.id] or {}) do
             local target = type(agent) == "table" and agent.target
             if
@@ -71,22 +88,53 @@ local function collect(snapshot, previous, opts)
                     and not agent.probe_failed
                     and not (agent.source == "fallback" and agent.authority == "none")
                 then
+                    local completion, prior = agent.completion or {}, last and last.completion or {}
+                    local same_baseline = last
+                        and prior.epoch == completion.epoch
+                        and prior.run == completion.run
                     observed[agent.id] = {
                         bufnr = target.bufnr,
                         name = agent.name,
                         status = status,
                         epoch = agent.status_epoch,
+                        completion = completion,
                     }
+                    if completion.run then
+                        local entry = same_baseline
+                            and status == "done"
+                            and notice_entry(agent, session)
+                        track_completion(pending, completion, same_baseline, entry)
+                    end
                     local entries = entries_by_status[status]
-                    if last and last.status ~= status and entries and opts[status] then
-                        entries[#entries + 1] = {
-                            agent = display_name(agent.name),
-                            session = display_name(session.metadata.name),
-                        }
+                    local changed = last and last.status ~= status
+                    if status == "done" then
+                        changed = changed and same_baseline and not completion.run
+                    end
+                    if changed and entries and opts[status] then
+                        entries[#entries + 1] = notice_entry(agent, session)
                     end
                 else
                     observed[agent.id] = last
                 end
+            end
+        end
+        for _, observed_row in pairs(observed) do
+            local run = observed_row.completion and observed_row.completion.run
+            if run then
+                current.completions[run] = previous.completions[run] or 0
+            end
+        end
+    end
+    for run, completion in pairs(pending) do
+        local baseline = current.completions[run]
+        if not completion.continuing then
+            -- Initial attachment (or a reset) must seed even a hidden done.
+            current.completions[run] = math.max(baseline, completion.revision)
+        elseif completion.entry and completion.visible_revision > baseline then
+            current.completions[run] = completion.visible_revision
+            if opts.done then
+                local entries = entries_by_status.done
+                entries[#entries + 1] = completion.entry
             end
         end
     end
@@ -96,7 +144,7 @@ end
 function M.setup(group, opts)
     local started, stopped = false, false
     local timer, pending
-    local previous = {}
+    local previous = { rows = {}, completions = {} }
 
     local function has_ui()
         return #vim.api.nvim_list_uis() > 0
@@ -120,7 +168,7 @@ function M.setup(group, opts)
             return
         end
         if #state.active() == 0 then
-            previous = {}
+            previous = { rows = {}, completions = {} }
             return
         end
 

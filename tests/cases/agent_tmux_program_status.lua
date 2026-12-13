@@ -48,6 +48,12 @@ while True:
             "────────────────────────\r\n› Ask Codex to do anything\r\n"
             "────────────────────────\r\n  Plan mode"
         ).encode())
+    elif key == b"t":
+        os.write(1, b"\x1b[2J\x1b[HWorking...")
+    elif key == b"h":
+        os.write(1, b"\x1b[2J\x1b[H" + (
+            "› History\r\n• Working (2s • esc to interrupt)"
+        ).encode())
     elif key == b"x" or not key:
         os.write(1, b"\x1b[?1049l")
         break
@@ -69,13 +75,15 @@ local function launch(pane, label, initial)
     assert(name == "codex" and run)
     return pid, run
 end
-local function attach(name)
+local function attach(name, endpoint)
     vim.cmd.tabnew()
     local buf = vim.api.nvim_get_current_buf()
-    assert(vim.fn.jobstart({ "tmux", "-S", socket, "attach-session", "-t", "=" .. name }, {
-        term = true,
-        env = { TERM = "xterm-256color", TMUX = "", TMUX_PANE = "" },
-    }) > 0)
+    assert(
+        vim.fn.jobstart({ "tmux", "-S", endpoint or socket, "attach-session", "-t", "=" .. name }, {
+            term = true,
+            env = { TERM = "xterm-256color", TMUX = "", TMUX_PANE = "" },
+        }) > 0
+    )
     return buf
 end
 local function wait_status(buf, expected, source, pid)
@@ -140,13 +148,25 @@ local ok, err = xpcall(function()
     wait_status(first_buf, "idle", "screen", first_pid)
     wait_status(second_buf, "idle", "screen", second_pid)
 
+    local clients = command("list-clients", "-F", "#{client_pid}")
+    local pane_shape =
+        command("display-message", "-p", "-t", first, "#{pane_width}|#{pane_height}|#{pane_pipe}")
     command("send-keys", "-t", first, "-l", "s")
     wait_status(first_buf, "working", "screen", first_pid)
     wait_status(second_buf, "idle", "screen", second_pid)
     command("send-keys", "-t", first, "-l", "v")
-    wait_status(first_buf, "done", "screen", first_pid)
-    assert(api.agent.focus(session.id, "terminal:" .. first_buf))
-    wait_status(first_buf, "idle", "screen", first_pid)
+    wait_status(first_buf, "unknown", "screen", first_pid)
+    fixture.equal(clients, command("list-clients", "-F", "#{client_pid}"))
+    fixture.equal(
+        pane_shape,
+        command("display-message", "-p", "-t", first, "#{pane_width}|#{pane_height}|#{pane_pipe}")
+    )
+    command("send-keys", "-t", first, "-l", "p")
+    wait_status(first_buf, "blocked", "screen", first_pid)
+    command("send-keys", "-t", first, "-l", "t")
+    wait_status(first_buf, "working", "screen", first_pid)
+    command("send-keys", "-t", first, "-l", "v")
+    wait_status(first_buf, "unknown", "screen", first_pid)
 
     -- A resize and a pane switch on the same client must sample that pane's
     -- live alternate screen. The second terminal stays independent.
@@ -169,8 +189,38 @@ local ok, err = xpcall(function()
     command("select-pane", "-t", first)
     wait_status(first_buf, "idle", "screen", first_pid)
 
-    if native then
+    -- History above current activity is not a visible composer. A real
+    -- composer following this work can support screen-derived completion.
+    command("send-keys", "-t", first, "-l", "h")
+    wait_status(first_buf, "working", "screen", first_pid)
+    command("send-keys", "-t", first, "-l", "v")
+    wait_status(first_buf, "done", "screen", first_pid)
+    assert(api.agent.focus(session.id, "terminal:" .. first_buf))
+    wait_status(first_buf, "idle", "screen", first_pid)
+
+    do
+        -- Stock tmux exercises the real grid and process checks above.
+        -- Inject the optional fields at the capture boundary on older servers.
+        local simulated, unavailable
+        if not native then
+            simulated = { state = "done", app = "codex" }
+        end
+        local capture = tmux.capture_live
+        tmux.capture_live = function(pane)
+            if pane.pane == first and unavailable then
+                return nil
+            end
+            local output, title, state, app = capture(pane)
+            if pane.pane == first and simulated then
+                state, app = simulated.state, simulated.app
+            end
+            return output, title, state, app
+        end
+        local states = { w = "working", i = "idle", m = "blocked", e = "error", r = "", d = "done" }
         local function send(key)
+            if simulated and states[key] then
+                simulated.state, simulated.app = states[key], key == "m" and "pi" or "codex"
+            end
             command("send-keys", "-t", first, "-l", key)
         end
         local source = "tmux-program-status"
@@ -192,16 +242,54 @@ local ok, err = xpcall(function()
         wait_status(first_buf, "idle", "screen", first_pid)
         send("d")
         wait_status(first_buf, "done", source, first_pid)
+        local detector = require("sess.agent.discovery")
+        local function completion(buf)
+            return assert(detector.explain(buf, "codex")).observation.completion
+        end
+        local alternate_endpoint = vim.fs.dirname(socket) .. "/./" .. vim.fs.basename(socket)
+        local duplicate_buf = attach("test", alternate_endpoint)
+        wait_status(duplicate_buf, "done", source, first_pid)
+        local first_completion, duplicate_completion =
+            completion(first_buf), completion(duplicate_buf)
+        assert(first_completion.run and first_completion.revision)
+        fixture.equal(first_completion.run, duplicate_completion.run)
+        fixture.equal(first_completion.revision, duplicate_completion.revision)
+        local old_epoch = first_completion.epoch
+        unavailable = true
+        wait_status(first_buf, "unknown", "unknown", first_pid)
+        unavailable = false
+        wait_status(first_buf, "done", source, first_pid)
+        assert(
+            completion(first_buf).epoch ~= old_epoch,
+            "a capture failure must reset the notification baseline"
+        )
+
+        -- A recycled server PID with identical pane metadata cannot inherit
+        -- the prior server's completion, even if the foreground run matches.
+        local generation = process.generation
+        local server = tonumber(command("display-message", "-p", "-t", first, "#{pid}"))
+        process.generation = function(pid)
+            local value = generation(pid)
+            return pid == server and value .. "-replacement" or value
+        end
+        local inherited = wait_status(first_buf, "idle", "screen", first_pid)
+        assert(vim.tbl_contains(inherited.diagnostics, "ignored inherited tmux program status"))
+        send("w")
+        wait_status(first_buf, "working", source, first_pid)
+        send("d")
+        wait_status(first_buf, "done", source, first_pid)
         send("x")
         assert(vim.wait(1000, function()
             return not process.foreground_agent(first_pid)
         end, 15))
         local _, replacement = launch(first, "Replacement")
         assert(replacement ~= first_run)
-        fixture.equal(
-            "done",
-            command("display-message", "-p", "-t", first, "#{pane_program_state}")
-        )
+        if native then
+            fixture.equal(
+                "done",
+                command("display-message", "-p", "-t", first, "#{pane_program_state}")
+            )
+        end
         wait_status(first_buf, "idle", "screen", first_pid)
         send("w")
         wait_status(first_buf, "working", source, first_pid)

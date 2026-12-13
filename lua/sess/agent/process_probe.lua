@@ -68,6 +68,10 @@ local function identify_token(value)
         end
     end
     local command = basename(path)
+    local opts = require("sess.api.opts")
+    if opts.agent_program(command) then
+        return command
+    end
     for _, extension in ipairs({ "%.cmd$", "%.exe$", "%.bat$", "%.js$", "%.mjs$", "%.cjs$" }) do
         command = command:gsub(extension, "")
     end
@@ -371,6 +375,11 @@ local function tty_process(pid)
         foreground = tonumber(parts[6]),
         start = parts[20],
     }
+end
+
+function M.generation(pid)
+    local info = tty_process(pid)
+    return info and (pid .. ":" .. info.start) or nil
 end
 
 -- A process name or a job's launch command alone cannot authorize a PTY

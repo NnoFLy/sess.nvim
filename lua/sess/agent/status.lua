@@ -277,7 +277,21 @@ local function codex_regions(bottom, current)
         end
     end
     local footer = { unpack(bottom, footer_start) }
-    return current, { bottom[activity_end] }, footer, found_prompt and footer or {}
+    return current, { bottom[activity_end] }, footer, found_prompt and footer or {}, found_prompt
+end
+
+local function pi_composer_visible(bottom)
+    local borders = 0
+    for _, line in ipairs(bottom) do
+        if starts_with_prompt(line) then
+            return true
+        end
+        line = vim.trim(line)
+        if #line >= 6 and line:gsub("─", "") == "" then
+            borders = borders + 1
+        end
+    end
+    return borders >= 2
 end
 
 local function screen_regions(screen, manifest)
@@ -326,9 +340,12 @@ local function screen_regions(screen, manifest)
     then
         current[#current + 1] = marker
     end
-    local activity, footer, composer_footer
+    local activity, footer, composer_footer, composer_visible
     if manifest == manifests.codex then
-        current, activity, footer, composer_footer = codex_regions(bottom, current)
+        current, activity, footer, composer_footer, composer_visible =
+            codex_regions(bottom, current)
+    elseif manifest == manifests.pi then
+        composer_visible = pi_composer_visible(bottom)
     end
     return {
         current_prompt = current,
@@ -341,7 +358,8 @@ local function screen_regions(screen, manifest)
         codex_activity = activity or {},
         codex_footer = footer or {},
         codex_composer_footer = composer_footer or {},
-    }
+    },
+        composer_visible
 end
 
 local function evidence_add(result, lines)
@@ -640,7 +658,7 @@ function M.observe(input)
         return result_base("unknown", "unknown", manifest_id, manifest, diagnostics)
     end
 
-    local available = screen_regions(screen, manifest)
+    local available, composer_visible = screen_regions(screen, manifest)
     for _, entry in ipairs(valid_rules(manifest, diagnostics)) do
         local rule = entry.rule
         local matched, evidence = evaluate(rule, available[rule.region], rule.case_sensitive == true, 0)
@@ -662,6 +680,7 @@ function M.observe(input)
             result.evidence = {}
             if rule.evidence ~= false then evidence_add(result.evidence, evidence) end
             result.skip_state_update = rule.skip_state_update == true
+            result.composer_visible = composer_visible
             return result
         end
     end

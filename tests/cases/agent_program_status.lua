@@ -2,14 +2,19 @@ if vim.uv.os_uname().sysname ~= "Linux" or vim.fn.executable("python3") ~= 1 the
     return
 end
 
-fixture.setup()
+assert(require("sess").setup({
+    store_path = fixture.root .. "/store",
+    smart_auto_load = "none",
+    auto_save = false,
+    agent_programs = { ["mapped-agent"] = "Example" },
+}))
 local api = require("sess.api")
 local process = require("sess.agent.process_probe")
 local sidebar = require("sess.ui.sidebar")
 local _, _, session = api.session.create(fixture.directory("project"))
 assert(api.session.load(session.id))
 
-local script = [[
+local script = [=[
 import os, select, sys, tty
 
 tty.setraw(0)
@@ -30,6 +35,8 @@ reports = {
     b"f": b"state=idle:msg=Cg",
     b"l": b"state=idle:msg=" + b"Y" * 4100,
     b"u": b"state=working:state=idle",
+    b"j": b"app=Example:state=working",
+    b"k": b"app=Example:state=done",
 }
 os.write(1, b"\x1b[2J\x1b[H" + "› Ready\r\n  Plan mode".encode())
 with open(sys.argv[2], "ab") as ack:
@@ -45,6 +52,8 @@ while True:
             log.write(response + b"\n")
     elif key in reports:
         os.write(1, osc + reports[key] + (b"\x07" if key == b"w" else st))
+    elif key == b"y":
+        os.execv(sys.executable, [sys.executable, sys.argv[3], *sys.argv[1:]])
     elif key == b"z":
         os.write(1, osc + reports[b"w"] + st + osc + reports[b"d"] + st)
     elif key == b"p":
@@ -55,7 +64,7 @@ while True:
         break
     with open(sys.argv[2], "ab") as ack:
         ack.write(key)
-]]
+]=]
 local path = fixture.root .. "/codex"
 local responses = fixture.root .. "/response"
 local acknowledgements = fixture.root .. "/ack"
@@ -78,10 +87,11 @@ local function send(input)
 end
 local function launch(executable)
     send(
-        ("python3 %s %s %s\n"):format(
+        ("python3 %s %s %s %s\n"):format(
             vim.fn.shellescape(executable),
             vim.fn.shellescape(responses),
-            vim.fn.shellescape(acknowledgements)
+            vim.fn.shellescape(acknowledgements),
+            vim.fn.shellescape(path)
         )
     )
 end
@@ -152,7 +162,7 @@ status("working", "terminal-osc")
 local listed, list_error, rows = api.agent.list(session.id)
 assert(listed, list_error)
 assert(rows[1].source == "terminal-osc" and rows[1].status_epoch == nil)
-for _, key in ipairs({ "m", "n", "f", "l", "w" }) do
+for _, key in ipairs({ "w", "w" }) do
     request(key)
     status("working", "terminal-osc")
 end
@@ -160,7 +170,31 @@ vim.wait(1100, function()
     return false
 end, 20)
 fixture.equal(1, refreshes)
+for _, key in ipairs({ "m", "f" }) do
+    request(key)
+    assert(vim.wait(1000, function()
+        local rejected = explain()
+        return rejected.status == "working"
+            and vim.tbl_contains(rejected.diagnostics, "malformed terminal program report")
+            and not vim.inspect(rejected):find("startup//trust", 1, true)
+    end, 20))
+    request("w")
+    assert(vim.wait(1000, function()
+        return not vim.tbl_contains(explain().diagnostics, "malformed terminal program report")
+    end, 20))
+end
+request("l")
 status("working", "terminal-osc")
+request("n")
+assert(vim.wait(1000, function()
+    local rejected = explain()
+    return rejected.status == "working"
+        and vim.tbl_contains(
+            rejected.diagnostics,
+            "terminal program report does not match the verified foreground run"
+        )
+end, 20))
+request("w")
 request("a")
 status("blocked", "terminal-osc")
 request("h")
@@ -185,7 +219,24 @@ status("idle", "screen")
 request("d")
 status("done", "terminal-osc")
 local detector = require("sess.agent.discovery")
-detector.acknowledge(buf)
+local function completion()
+    return assert(detector.explain(buf, "codex")).observation.completion
+end
+local reported = completion()
+assert(reported.run and reported.revision)
+request("a")
+status("blocked", "terminal-osc")
+fixture.equal(reported, completion())
+request("c")
+status("done", "terminal-osc")
+fixture.equal(reported, completion())
+local focused, focus_err, focused_agent = api.agent.focus(session.id, "terminal:" .. buf)
+assert(focused, focus_err)
+fixture.equal("done", focused_agent.status)
+vim.api.nvim_exec_autocmds("FocusGained", {})
+status("done", "terminal-osc")
+local dismissed, dismiss_err, changed = api.agent.acknowledge(session.id, "terminal:" .. buf)
+assert(dismissed and changed, dismiss_err)
 local alias = assert(detector.explain(buf, "claude")).observation
 assert(alias.state == "idle" and alias.source == "terminal-osc", vim.inspect(alias))
 status("idle", "terminal-osc")
@@ -214,6 +265,29 @@ request("q")
 local denied = vim.fn.readfile(responses, "b")[3]
 assert(vim.startswith(denied, "\27[?"), vim.inspect(denied))
 assert(not denied:find(reply, 1, true))
+
+local mapped = fixture.root .. "/mapped-agent"
+assert(vim.fn.writefile(vim.split(script, "\n", { plain = true }), mapped) == 0)
+vim.api.nvim_chan_send(job, "x")
+launch(mapped)
+request("w")
+assert(explain().source ~= "terminal-osc")
+request("j")
+local custom = status("working", "terminal-osc")
+fixture.equal("mapped-agent", custom.name)
+fixture.equal("mapped-agent", process.identify(mapped))
+assert(process.identify(mapped .. ".js") == nil)
+fixture.equal("codex", process.identify(path .. ".js"))
+request("r")
+status("unknown", "unknown")
+request("k")
+status("done", "terminal-osc")
+local _, mapped_run = process.foreground_agent(pid)
+request("y")
+local replacement = status("idle", "screen")
+fixture.equal("codex", replacement.name)
+local _, replacement_run = process.foreground_agent(pid)
+fixture.equal(mapped_run, replacement_run)
 
 local background = fixture.directory("background-agent") .. "/codex"
 assert(vim.fn.writefile({ "import time", "time.sleep(5)" }, background) == 0)

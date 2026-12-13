@@ -130,9 +130,19 @@ Choose what happens when you start Neovim without an explicit file or command:
 | `"all"` | Reopen the active sessions from the last successful managed exit, in their saved order. Saved sessions that weren't active stay closed. |
 | `"none"` | Leave session loading to you. |
 
-Sess can show when Codex, Claude Code, or Pi needs input or finishes, even if
-the sidebar is closed. Set `notifications.enabled = false` to turn off agent
-notifications. See `:help sess-notifications` for per-status settings.
+Sess shows agent activity even when the sidebar is closed. It prefers reports
+from the verified foreground process. On stock tmux 3.8, it estimates status
+from the live pane, even for hidden Sess terminals. A quiet Pi or Codex screen
+can still be waiting for work, so it does not count as completion, even if an
+approval briefly hid the composer. With `done`, the program reports that
+work ended, not that the turn succeeded.
+
+Sess sends at most one notice for a reported completion, even if several
+terminal views show the same tmux pane. Set `notifications.enabled = false`
+to turn off agent notifications. To recognize another OSC 7501 reporter, map
+its executable basename to its application name with
+`agent_programs = { ["my-agent"] = "my-app" }`.
+See `:help sess-agents` and `:help sess-notifications`.
 
 <details>
 <summary>Example setup with project paths, marks, and sidebar options</summary>

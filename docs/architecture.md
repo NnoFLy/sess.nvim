@@ -181,24 +181,30 @@ with runtime views for best-effort discovery in live terminal buffers.
 The classifier uses recent visible output. Codex title hints have lower
 confidence than visible controls, activity, and a recognized composer. Only
 screen-observed work followed by a new ready screen can infer a completion.
-Title hints are excluded from notification baselines.
+For Pi and Codex, the classifier reports whether the composer is visible.
+Discovery retains that evidence across approval overlays: activity can
+disappear without the work ending. Title hints don't establish a completion
+baseline.
 
 `agent/program_status.lua` listens for direct terminal OSC 7501 requests
 independently of UI visibility. Linux foreground process checks bind reports
-to the PTY job and the recognized process PID and start time. Discovery
-prefers that verified foreground identity over other agents in the process
-tree. The receiver validates bounded payloads and stores only status and record
-identity. A capability query receives a fixed reply on the originating PTY.
-The receiver publishes
-coalesced changes through the Sidebar's existing refresh path.
+to the PTY job, recognized reporter, and process PID and start time.
+Discovery prefers that verified foreground identity over other agents in
+the process tree. The receiver validates bounded payloads and stores status,
+record identity, and fixed diagnostic text, never raw report content. A
+capability query receives a fixed reply on the originating PTY. The receiver
+publishes coalesced changes through the Sidebar's existing refresh path.
 
 Discovery applies manual and fresh integration precedence, then native
 status and screen fallback. A visible high-confidence blocker can override
-a non-blocking native or lifecycle status. Run replacement and root clears
-reset transition history. The sidebar, Telescope session picker, and
-notification poller consume the resulting agent snapshot. The poller requests
-the run's transition marker in its uncached snapshot so it can clear its
-notification baseline.
+a non-blocking native or lifecycle status. Run replacement, source changes,
+and root clears reset transition history. The sidebar, tabline, pickers,
+and notification poller consume the same status decision as the explanation
+API. The poller requests an internal completion record in its uncached
+snapshot, so it can set the baseline even when a dialog hides a prior
+completion. It uses the verified run identity and native revision to avoid
+duplicate notices across views. Passive focus dismisses only screen-derived
+completion; the API can explicitly dismiss a displayed native completion.
 
 Discovery only reads runtime state. Focus is limited to the current session.
 Unload and delete remove registered agent records after editor, storage, and
@@ -211,12 +217,21 @@ enter detection at the Neovim job PID. When the process probe encounters a tmux
 client, the terminal adapter can resolve its active pane by matching the client
 PID on that server. Both paths retain the verified endpoint and take a
 bounded, read-only capture of the live pane grid. They recheck pane identity
-and share recent samples by server and pane. The sample's grid revision
-drives status caching, independently of terminal scrollback and history.
-Optional tmux program fields are compared with the verified foreground agent.
-The first sample establishes a run-local baseline for fields that can survive
-process exit. A failed capture leaves the baseline in place for the retry and
-provides no fresh sample. The local terminal buffer remains the focus target.
+and share recent samples across views of the same verified pane, even when
+clients use different socket paths. The sample's grid revision drives screen
+caching independently of buffer history.
+Optional tmux program fields must match the verified foreground run; the
+first sample only establishes a baseline for fields that can survive exit.
+A failed capture provides no usable native state and breaks the transition
+baseline, without accepting an inherited value on retry. Stock tmux needs
+neither an extra client nor a pipe for screen fallback. The local terminal
+buffer remains the focus target.
+
+The `agent_programs` mapping adds executable basenames to the process probe
+and expected application names to the native receiver. It changes neither
+report parsing nor how providers launch. Sess does not query Claude Code's
+live listing. Its schema and local side effects still need verification
+before adding a background observer.
 
 ### Storage
 

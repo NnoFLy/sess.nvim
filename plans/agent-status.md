@@ -46,3 +46,8 @@ Keep executable recognition separate from status parsing. Once two providers exe
 - Cover delayed and duplicate observations, two agents in one directory, PID reuse, pane replacement, stale tmux fields, an interrupted query, and a missing provider. Verify that a completion never carries over to a new run.
 - Check that the CLI receives exactly the user's arguments in both typed and direct commands. Keep the existing launch-transparency regression. No new tmux clients, altered pane size, or occupied pipe after observation.
 - Use fixtures for state transitions and real provider runs for compatibility claims. Keep unavailable checks open. Update README, Neovim help, and architecture docs; run the full suite and StyLua checks on changed Lua files.
+
+### Remaining provider validation
+
+- Claude Code was unavailable. No live-list query ships with this change. Before enabling one, capture real interactive JSON, verify what its PID, start time, CWD and profile identify, and measure cost and side effects under a trusted installation.
+- State-transition fixtures cover quiet editors, reports and dialog clears, stale fields, and source loss. They do not establish end-to-end Pi/Codex turn semantics. Keep live queued, retry, compaction, cancellation, failure, and success runs open. On stock tmux, native fields are simulated at the capture boundary for tests, not treated as a supported feed.

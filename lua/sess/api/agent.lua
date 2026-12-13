@@ -245,7 +245,6 @@ local function current_report(reports, source, incarnation)
     return nil
 end
 
-
 local function valid_buffer(bufnr)
     if type(bufnr) ~= "number" or bufnr % 1 ~= 0 then
         return false, "bufnr must be an integer"
@@ -430,6 +429,7 @@ local function all_agents(session_id, use_cache, include_status_epoch)
 
     local probe_options = {
         cache = use_cache == true,
+        include_evidence_notes = false,
         -- Active snapshots already validate terminal liveness above and use
         -- the API's short liveness cache. Avoid probing each terminal twice.
         target_validated = use_cache == true,
@@ -522,6 +522,7 @@ local function all_agents(session_id, use_cache, include_status_epoch)
                     or (selected_report and "lifecycle" or "none")
                 if include_status_epoch and observation then
                     agent.status_epoch = observation.status_epoch
+                    agent.completion = observation.completion
                 end
                 agent.stale = observation and observation.stale == true or false
                 if observation and observation.evidence then agent.evidence = vim.deepcopy(observation.evidence) end
@@ -686,7 +687,9 @@ end
 function M.report(target, agent_id, report)
     if scope.is_busy() then return false, "session transition already in progress" end
     local item, err, _, diagnostics = resolve(target)
-    if not item then return false, err, nil, diagnostics end
+    if not item then
+        return false, err, nil, diagnostics
+    end
     local agent = state.get_agents(item.id)[agent_id]
     if not agent then return false, "agent not found: " .. tostring(agent_id), nil, diagnostics end
     if not target_available(agent) then
@@ -743,7 +746,9 @@ end
 function M.release(target, agent_id, release)
     if scope.is_busy() then return false, "session transition already in progress" end
     local item, err, _, diagnostics = resolve(target)
-    if not item then return false, err, nil, diagnostics end
+    if not item then
+        return false, err, nil, diagnostics
+    end
     local agent = state.get_agents(item.id)[agent_id]
     if not agent then return false, "agent not found: " .. tostring(agent_id), nil, diagnostics end
     if not target_available(agent) then
@@ -858,8 +863,8 @@ local function focus(target, agent_id, preferred_win, reveal)
     end
 
     agent.target.winid = win_or_err
-    detector.acknowledge(agent.target.bufnr)
-    if agent.status == "done" and agent.source ~= "integration" then
+    detector.acknowledge(agent.target.bufnr, false)
+    if agent.status == "done" and (agent.source == "screen" or agent.source == "stale") then
         agent.status = "idle"
     end
     -- Focusing must not register derived status as an explicit override.
@@ -874,6 +879,29 @@ end
 
 function M.focus(target, agent_id)
     return focus(target, agent_id)
+end
+
+function M.acknowledge(target, agent_id)
+    if scope.is_busy() then
+        return false, "session transition already in progress"
+    end
+    local item, err, _, diagnostics = resolve(target)
+    if not item then
+        return false, err, nil, diagnostics
+    end
+    if type(agent_id) ~= "string" or vim.trim(agent_id) == "" then
+        return false, "agent id must be a non-empty string", nil, diagnostics
+    end
+    for _, agent in ipairs(all_agents(item.id)) do
+        if agent.id == agent_id then
+            local dismissed = agent.status == "done"
+                    and agent.source ~= "integration"
+                    and detector.acknowledge(agent.target.bufnr)
+                or false
+            return true, nil, dismissed, diagnostics
+        end
+    end
+    return false, "agent not found: " .. tostring(agent_id), nil, diagnostics
 end
 
 function M._focus_in_window(target, agent_id, win)

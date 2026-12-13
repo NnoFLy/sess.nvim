@@ -83,9 +83,9 @@ render(
     "• Working (2s • esc to interrupt)\r\n  └ Earlier detail\r\n• Here is the result"
         .. "\r\n  └ A detail in the response"
         .. composer,
-    "idle"
+    "unknown"
 )
-render("  └ A transcript detail\r\n    And another line." .. composer, "idle")
+render("  └ A transcript detail\r\n    And another line." .. composer, "unknown")
 vim.cmd("new")
 local background_win = vim.api.nvim_get_current_win()
 render(
@@ -102,11 +102,22 @@ render(
 render(
     "• Working (2s • esc to interrupt)\r\n• Here is the result\r\n⚠ Approaching a usage limit\r\n› "
         .. footer,
-    "done"
+    "unknown"
+)
+-- Neither the same composer nor draft edits prove the queued work settled.
+render("› " .. footer, "unknown")
+render("› An unrelated draft change" .. footer, "unknown")
+local _, _, quiet = api.agent.explain(session.id, agent_id)
+assert(
+    vim.tbl_contains(quiet.diagnostics, "screen cannot distinguish a quiet wait from completion")
 )
 render("› Allow command? [y/n]\r\n• The command finished", "unknown")
-render("› Explain how to press esc to cancel", "idle")
+render("› Explain how to press esc to cancel", "unknown")
 render("Answer these questions\r\n  enter to submit all", "blocked")
+render("› Explain how to press esc to cancel", "unknown")
+-- The rest of the Codex screen cases start with a fresh terminal job.
+vim.b[terminal].terminal_job_id = 100
+render("› Explain how to press esc to cancel", "idle")
 render(
     "Would you like to grant these permissions?\r\n  Press y to confirm or n to cancel or t to open thread",
     "blocked"
@@ -188,6 +199,9 @@ vim.b[terminal].terminal_job_id = 100
 render("› Explain this code" .. model, "idle")
 assert(api.agent.update(nil, "registered", { status = "done" }))
 render("Working...", "done")
+local dismissed, dismiss_err, changed = api.agent.acknowledge(nil, "registered")
+assert(dismissed, dismiss_err)
+fixture.equal(false, changed)
 assert(api.agent.unregister(nil, "registered"))
 vim.api.nvim_set_current_win(background_win)
 
@@ -233,7 +247,12 @@ render("❯ Do you want to proceed? [y/n]", "blocked")
 render("❯ Earlier prompt\r\nSome output", "unknown")
 
 name = "pi"
-render("── ⠋ Working ─────────────", "working")
-render("Ready for your next prompt", "idle")
-render("❯ Explain working...", "idle")
+local pi_editor =
+    "\r\n────────────────────────\r\n\r\n────────────────────────\r\n  model"
+render("── ⠋ Working ─────────────" .. pi_editor, "working")
+render(pi_editor, "unknown")
+render(pi_editor:gsub("model", "different model"), "unknown")
+render("── ⠙ Working ─────────────" .. pi_editor, "working")
+render("❯ Allow command? [y/n]", "blocked")
+render("❯ Explain working...", "unknown")
 vim.fn.job_info = original_job_info

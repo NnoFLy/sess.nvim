@@ -289,7 +289,82 @@ sample.status_epoch, sample.probe_failed = 2, nil
 scan()
 fixture.equal({}, messages)
 sample.status = "working"
+sample.completion = { epoch = 1, run = "test-run" }
+scan()
+sample.status, sample.completion.revision = "done", 4
+scan()
+scan()
+fixture.equal({ finished }, messages)
+
+-- Clearing a dialog can reveal the same completion again, not a second turn.
+sample.status = "blocked"
 scan()
 sample.status = "done"
 scan()
-fixture.equal({ finished }, messages)
+fixture.equal({ finished, blocked }, messages)
+
+-- Work and completion can both arrive between UI polls.
+sample.completion.revision = 6
+scan()
+fixture.equal({ finished, blocked, finished }, messages)
+
+-- A lost native source or replacement run starts a new baseline.
+sample.source, sample.completion = "screen", { epoch = 2 }
+scan()
+sample.source, sample.completion = "terminal-osc", { epoch = 3, run = "test-run", revision = 6 }
+scan()
+fixture.equal({ finished, blocked, finished }, messages)
+
+-- Losing native authority must not suppress a new screen approval.
+sample.source, sample.status, sample.completion = "screen", "blocked", { epoch = 4 }
+scan()
+fixture.equal({ finished, blocked, finished, blocked }, messages)
+
+-- Multiple views may have different local epochs but see the same pane run.
+messages = {}
+local view_buf = vim.api.nvim_create_buf(false, true)
+local view_status = "blocked"
+sample.status_epoch = 3
+sample.source, sample.status = "tmux-program-status", "blocked"
+sample.completion = { epoch = 5, run = "shared-pane", revision = 10 }
+local single_view_snapshot = api.agent.snapshot_active
+api.agent.snapshot_active = function(id, include_status_epoch)
+    local ok, err, rows, focused, diagnostics = single_view_snapshot(id, include_status_epoch)
+    if id == background.id then
+        rows[#rows + 1] = vim.tbl_extend("force", sample, {
+            id = "second-view",
+            name = "Build",
+            target = { bufnr = view_buf },
+            status = view_status,
+            status_epoch = 20,
+            completion = vim.tbl_extend("force", sample.completion, { epoch = 2 }),
+        })
+    end
+    return ok, err, rows, focused, diagnostics
+end
+configure()
+scan()
+sample.status, view_status = "done", "done"
+scan()
+fixture.equal({}, messages, "clearing a dialog must not announce an initial completion")
+
+sample.status, view_status, sample.completion.revision = "working", "working", nil
+scan()
+sample.status, view_status, sample.completion.revision = "done", "done", 11
+scan()
+fixture.equal({ finished }, messages, "both views of the same pane must share one notice")
+
+-- A second view revealing a newer completion on a later poll is still not
+-- a second completion. A genuinely new completion hidden by both views is.
+sample.status, view_status, sample.completion.revision = "done", "blocked", 12
+scan()
+view_status = "done"
+scan()
+fixture.equal({ finished, blocked, finished }, messages)
+sample.status, view_status, sample.completion.revision = "blocked", "blocked", 13
+scan()
+fixture.equal(4, #messages)
+sample.status, view_status = "done", "done"
+scan()
+fixture.equal(5, #messages)
+fixture.equal(finished, messages[5])

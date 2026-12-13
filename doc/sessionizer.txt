@@ -1127,21 +1127,38 @@ the last observed status while the transcript viewer is open. If the screen
 is inconclusive, title spinners and approval titles can help display status;
 these hints do not drive completion or notifications.
 
-If Sess observes work followed by a recognized prompt in the same agent run,
-it shows done when the terminal is in the background or Neovim is unfocused.
-Later prompt updates keep done until you focus the live terminal or
-successfully call `api.agent.focus()`. It then becomes idle even if the
-screen has not changed. A completion in the focused terminal shows as idle.
-This rule applies to screen detection, not explicit registered statuses or
-integration reports.
+Screen status is an estimate. A new ready prompt following observed work
+can show done in the same run. For Pi and Codex, if the composer was already
+visible during work, a spinner disappearing or the composer redrawing is not
+a completion signal, even if an approval briefly hid the composer. An
+ambiguous screen can stay unknown without a timeout. Focusing the live
+terminal dismisses a screen-derived completion. If completion happens while
+the terminal is focused, it shows as idle.
 
-On Linux, verified foreground runs of Codex, Claude Code and Pi can report
-OSC 7501 in direct terminals ("terminal-osc") or on capable tmux servers
-("tmux-program-status"). A tmux report becomes authoritative after Sess
-observes a change in the verified process run. A Codex startup dialog can
-override the direct terminal's root report while visible. Native idle stays
-idle, including after cancellation. A native error becomes unknown with a
-diagnostic. Sess discards report text and raw payloads.
+On Linux, Sess can read OSC 7501 program status from a verified foreground
+run in a direct terminal ("terminal-osc") or on a tmux server that exposes
+program status ("tmux-program-status"). Stock tmux 3.8 does not expose
+these fields; Sess samples the live pane without attaching an extra client
+or taking over pipe-pane. A tmux value becomes authoritative only after a
+fresh change in the verified run. A Codex startup dialog can show blocked
+without ending the parent activity; clearing it reveals the latest root
+report. Silence is not a transition. A reported idle stays idle; an error
+becomes unknown with a diagnostic. Reported done is program completion, not
+a turn outcome. It stays visible even when focused, until new activity, a
+source reset, the run ending, or an explicit api.agent.acknowledge() call.
+Sess discards report text and raw payloads. The explanation API can show
+why a report from a verified run was rejected without exposing the payload.
+
+Pi and Codex are recognized without extra configuration. Sess does not
+poll Claude Code's session listing. To recognize another OSC 7501 reporter,
+set agent_programs to a table mapping lowercase executable basenames to
+case-sensitive OSC application names. For example: >
+    agent_programs = { ["my-agent"] = "my-app" }
+<
+Use the full lowercase basename, including any extension. This mapping
+changes recognition only, not how Sess verifies or launches the process.
+The application must still match a verified foreground run. The default
+mapping is empty; built-in recognition still applies.
 
 Manual statuses and fresh integration reports take precedence over terminal
 detection. A high-confidence blocker on the current screen can override a
@@ -1161,9 +1178,13 @@ while a Neovim UI is attached, even with the sidebar closed. It records an
 agent's first reliable status without notifying you. After that it groups
 changes into one notice per enabled status each poll, with the agents and
 their sessions. Input requests appear before completions. A screen-derived
-completion can notify you until you focus the live terminal. Unknown or
-stale statuses and probe failures do not replace the last reliable status.
-A change that comes and goes between polls may not be reported.
+completion can notify you until you focus the live terminal. Sess does not
+announce native completions that already exist when it attaches, even if a
+dialog hides them. It announces each native completion in a verified run at
+most once across terminal views of the same pane.
+A change of run or loss of the native source resets the completion baseline.
+Unknown or stale statuses and probe failures do not replace the last reliable
+status in the same baseline. Changes between polls may not be reported.
 
 ==============================================================================
 Agents in persistent terminals                             *sess-agent-resume*
@@ -1446,7 +1467,14 @@ api.agent.focus(target, agent_id)
 api.agent.focused(target)
     Focus an agent in the current session, or query the remembered focused
     agent for a session. A missing or hidden focus target is a successful
-    operation with an unavailable-target diagnostic.
+    operation with an unavailable-target diagnostic. Focus dismisses
+    screen-derived completion, but not a native report.
+
+api.agent.acknowledge(target, agent_id)
+    Dismiss the agent's currently displayed terminal completion. The result
+    is true if dismissed, false if there was no terminal completion to
+    dismiss. This does not focus the terminal, send input, or change manual
+    statuses or integration reports.
 
 api.agent.explain(target, agent_id)
     Return a read-only explanation of the effective status, including its

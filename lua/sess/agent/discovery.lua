@@ -2,6 +2,7 @@ local state = require("sess.state")
 local default_process = require("sess.agent.process_probe")
 local default_terminal = require("sess.agent.terminal_probe")
 local default_status = require("sess.agent.status")
+local manifests = require("sess.agent.manifests")
 local program_status = require("sess.agent.program_status")
 local log = require("sess.log")
 local scope = require("sess.lifecycle.operation_scope")
@@ -197,6 +198,7 @@ local observation_fields = {
     manifest_version = true,
     evidence = true,
     skip_state_update = true,
+    composer_visible = true,
     diagnostics = true,
     stale = true,
     probe_failed = true,
@@ -266,6 +268,9 @@ local function validate_observation(value)
     end
     if value.skip_state_update ~= nil and type(value.skip_state_update) ~= "boolean" then
         return false, "status observation skip_state_update must be a boolean"
+    end
+    if value.composer_visible ~= nil and type(value.composer_visible) ~= "boolean" then
+        return false, "status observation composer_visible must be a boolean"
     end
     if value.probe_failed ~= nil and type(value.probe_failed) ~= "boolean" then
         return false, "status observation probe_failed must be a boolean"
@@ -382,7 +387,7 @@ function M.new(probes)
         end
     end
 
-    local function acknowledge(bufnr)
+    local function acknowledge(bufnr, explicit)
         local current = terminal_runs[bufnr]
         local previous = current and current.last_screen
         local completed = previous and previous.state == "done"
@@ -390,11 +395,15 @@ function M.new(probes)
             previous.state = "idle"
         end
         local cached = status_cache[bufnr]
-        if cached and cached.value.state == "done" then
+        if
+            cached
+            and cached.value.state == "done"
+            and (explicit or cached.value.source == "screen")
+        then
             cached.value.state = "idle"
             completed = true
         end
-        if current and current.native_state == "done" then
+        if explicit and current and current.native_state == "done" then
             completed = completed or not current.completion_seen
             current.completion_seen = true
         end
@@ -680,7 +689,17 @@ function M.new(probes)
     end
 
     local function screen_observation(name, screen, probe_diagnostics)
-        if #probe_diagnostics > 0 then return nil end
+        if #probe_diagnostics > 0 then
+            return nil
+        end
+        -- A configured OSC reporter need not have a screen manifest.
+        if
+            status == default_status
+            and not manifests[name]
+            and require("sess.api.opts").agent_program(name)
+        then
+            return nil
+        end
         local observe = status.observe
         if type(observe) == "function" then
             local ok, result = pcall(observe, { name = name, screen = screen })
@@ -704,8 +723,19 @@ function M.new(probes)
     end
 
     local function arbitrate(screen_result, probe_diagnostics, options, current, revision, native)
+        local integration, integration_fresh =
+            fresh_integration(options and options.integration, now_ms())
+        local lane = integration_fresh and "integration"
+            or (native and current.native_source or "screen")
+        if current.lane ~= lane then
+            current.lane_epoch = (current.lane_epoch or 0) + 1
+            current.lane = lane
+            if current.last_screen and current.last_screen.state == "done" then
+                current.last_screen = nil
+            end
+            current.work = nil
+        end
         local previous = current.last_screen
-        local integration, integration_fresh = fresh_integration(options and options.integration, now_ms())
         local result = screen_result and copy_observation(screen_result) or nil
         local observation_failed = #probe_diagnostics > 0 or (result and result.probe_failed == true) or false
         local diagnostics = {}
@@ -732,7 +762,11 @@ function M.new(probes)
             end
         end
         if authoritative then
-            current.work_revision = nil
+            if integration_fresh and native then
+                authoritative.note = "explicit integration supersedes "
+                    .. current.native_source
+                    .. " status"
+            end
             if
                 authoritative.authority == "lifecycle"
                 and authoritative.state ~= "blocked"
@@ -764,7 +798,7 @@ function M.new(probes)
         -- become the last-good observation or a successful cache entry.
         if observation_failed then
             result = nil
-            current.work_revision = nil
+            current.work = nil
         end
 
         if result and result.skip_state_update then
@@ -789,23 +823,41 @@ function M.new(probes)
             local actual_screen = result.source == "screen"
                 and result.rule_region ~= "osc_title"
                 and not result.stale
-            if
-                actual_screen
-                and result.state == "idle"
-                and previous
-                and previous.manifest_id == result.manifest_id
-                and (
-                    previous.state == "done"
-                    or (
-                        current.work_revision
-                        and revision ~= nil
-                        and revision ~= current.work_revision
+            local guarded = result.manifest_id == "pi" or result.manifest_id == "codex"
+            local work = current.work
+            if actual_screen and result.state == "idle" then
+                local retains_completion = previous
+                    and previous.state == "done"
+                    and previous.manifest_id == result.manifest_id
+                local completed_work = work
+                    and revision ~= nil
+                    and revision ~= work.revision
+                    and (not guarded or (result.composer_visible and not work.composer_visible))
+                if retains_completion or completed_work then
+                    result.state = "done"
+                end
+            end
+            if actual_screen and result.state == "working" then
+                current.work = {
+                    revision = revision,
+                    composer_visible = result.composer_visible or (work and work.composer_visible),
+                }
+            elseif guarded and work and result.state == "idle" then
+                result.state = "unknown"
+                result.note = "screen cannot distinguish a quiet wait from completion"
+            elseif
+                not (
+                    guarded
+                    and work
+                    and (
+                        result.state == "working"
+                        or (result.state == "blocked" and work.composer_visible)
                     )
                 )
             then
-                result.state = "done"
+                -- An approval can temporarily hide the editor without settling the work.
+                current.work = nil
             end
-            current.work_revision = actual_screen and result.state == "working" and revision or nil
             result.authority = result.authority or "derived"
             result.diagnostics = diagnostics
             if integration then
@@ -813,7 +865,12 @@ function M.new(probes)
             end
             return result
         end
-        current.work_revision = nil
+        -- An inconclusive screen during a guarded run is not proof of idleness.
+        if
+            observation_failed or not (current.classifier == "pi" or current.classifier == "codex")
+        then
+            current.work = nil
+        end
 
         if integration then
             diagnostics[#diagnostics + 1] = "integration status is stale; it was not retained"
@@ -870,11 +927,13 @@ function M.new(probes)
         -- completion acknowledgements belong to the verified process run.
         local agent = identity and identity.agent or name
         local current = terminal_runs[bufnr]
+        local generation = sample and sample.generation
         local same_run = current
             and current.job == job
             and current.pane == pane
             and current.run == run
             and current.agent == agent
+            and (not sample or current.generation == generation)
         -- No new sample is available to arbitrate. Keep the prior run history
         -- so recovery cannot turn an already acknowledged completion into a new one.
         if pane and not sample and same_run then
@@ -885,17 +944,33 @@ function M.new(probes)
             program = {
                 state = sample.trusted and sample.native or nil,
                 clears = sample.clears,
+                completion_revision = sample.completion_revision,
+                run_key = sample.run_key,
+                diagnostic = sample.native_diagnostic,
             }
         elseif not pane and terminal == default_terminal and process == default_process then
-            program = program_status.direct_status(bufnr, job, run)
+            local foreground = identity and identity.foreground
+            program = program_status.direct_status(bufnr, job, foreground, run)
+            if program then
+                program.run_key = table.concat({ "pty", bufnr, job, run, foreground }, "|")
+            elseif run and program_status.supports(foreground) then
+                program = { diagnostic = "no terminal program report for the verified run" }
+            end
         end
         local native = program and program.state
         local clears = program and program.clears or 0
         local completion_revision = program and program.completion_revision
         if not same_run or current.clears ~= clears then
             epoch = epoch + 1
-            current =
-                { job = job, pane = pane, run = run, agent = agent, clears = clears, epoch = epoch }
+            current = {
+                job = job,
+                pane = pane,
+                run = run,
+                agent = agent,
+                clears = clears,
+                generation = generation,
+                epoch = epoch,
+            }
             terminal_runs[bufnr] = current
             status_cache[bufnr] = nil
         end
@@ -914,6 +989,12 @@ function M.new(probes)
                 current.last_screen = nil
             end
         end
+        local native_diagnostic = program and program.diagnostic
+        if current.native_diagnostic ~= native_diagnostic then
+            current.native_diagnostic = native_diagnostic
+            status_cache[bufnr] = nil
+        end
+        current.native_run_key = program and program.run_key
         current.native_source = pane and "tmux-program-status" or "terminal-osc"
         return current
     end
@@ -924,7 +1005,7 @@ function M.new(probes)
         local sample, tick, tick_diagnostics, title
         local live_pane = pane and pane.endpoint and type(terminal.pane_sample) == "function"
         if live_pane then
-            local ok, value = call(terminal, "pane_sample", pane, run)
+            local ok, value = call(terminal, "pane_sample", pane, run, identity.foreground)
             sample = ok and value or nil
             tick = sample and sample.revision
             title = sample and sample.title
@@ -944,7 +1025,7 @@ function M.new(probes)
         if current.classifier ~= name then
             current.classifier = name
             current.last_screen = nil
-            current.work_revision = nil
+            current.work = nil
         end
         local cached = status_cache[bufnr]
         if use_cache
@@ -1001,8 +1082,19 @@ function M.new(probes)
         local native = (not live_pane or sample) and current.native_state or nil
         local value =
             arbitrate(screen_result, probe_diagnostics, options, current, revision, native)
+        local native_lane = current.lane == current.native_source
         value.status_epoch = current.epoch
-        if value.state == "done" and value.source ~= "integration" and is_focused(bufnr) then
+        value.completion = {
+            epoch = current.lane_epoch,
+            run = native_lane and current.native_run_key or nil,
+            -- Keep the underlying revision even if a dialog masks its state.
+            revision = native_lane and current.completion_revision or nil,
+        }
+        if
+            value.state == "done"
+            and (value.source == "screen" or value.source == "stale")
+            and is_focused(bufnr)
+        then
             acknowledge(bufnr)
             value.state = "idle"
         end
@@ -1104,12 +1196,22 @@ function M.new(probes)
 
         local observation, screen_summary, status_cached =
             classify(bufnr, name or agent, identity, options.cache ~= false, options)
+        observation = vim.deepcopy(observation)
+        if options.include_evidence_notes ~= false then
+            local current = terminal_runs[bufnr]
+            if current and current.native_diagnostic and not observation.probe_failed then
+                observation.diagnostics[#observation.diagnostics + 1] = current.native_diagnostic
+            end
+            if observation.note then
+                observation.diagnostics[#observation.diagnostics + 1] = observation.note
+            end
+        end
         local diagnostics = {}
         for _, message in ipairs(identity.diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
         for _, message in ipairs(observation.diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
         return {
             agent = agent,
-            observation = vim.deepcopy(observation),
+            observation = observation,
             identity = vim.deepcopy(identity.identity or {
                 source = "unknown",
                 command = name,
@@ -1174,8 +1276,8 @@ function M.new(probes)
 end
 
 local default = M.new()
-function M.acknowledge(bufnr)
-    if default.acknowledge(bufnr) then
+function M.acknowledge(bufnr, explicit)
+    if default.acknowledge(bufnr, explicit ~= false) then
         vim.schedule(function()
             local ok, err = pcall(vim.api.nvim_exec_autocmds, "User", {
                 pattern = "SessAgentCompletionSeen",
@@ -1185,7 +1287,9 @@ function M.acknowledge(bufnr)
                 log.warn("SessAgentCompletionSeen: " .. tostring(err))
             end
         end)
+        return true
     end
+    return false
 end
 M.identify = default.identify
 M.terminal_agent = default.terminal_agent
@@ -1201,7 +1305,7 @@ vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter", "FocusGained", "FocusLost"
         end
         local buf = vim.api.nvim_get_current_buf()
         if is_focused(buf) then
-            M.acknowledge(buf)
+            M.acknowledge(buf, false)
         end
     end,
 })

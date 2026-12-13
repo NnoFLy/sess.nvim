@@ -71,16 +71,20 @@ process.foreground_agent = function()
 end
 
 pane.title = "initial"
-assert(not probe.pane_sample(pane, run).trusted)
+local function sample()
+    return probe.pane_sample(pane, run, "codex")
+end
+
+assert(not sample().trusted)
 pane.title, live_status = "changed", "working"
-assert(probe.pane_sample(pane, run).trusted)
+assert(sample().trusted)
 pane.title, live_status = "failed", nil
-assert(probe.pane_sample(pane, run) == nil)
+assert(sample() == nil)
 pane.title = "changed"
-assert(probe.pane_sample(pane, run) == nil, "capture failure served an earlier grid")
+assert(sample() == nil, "capture failure served an earlier grid")
 live_status = "working"
-local recovered = probe.pane_sample(pane, run)
+local recovered = sample()
 assert(recovered.trusted and recovered.native == "working")
 run = "2:2"
-assert(not probe.pane_sample(pane, run).trusted)
+assert(not sample().trusted)
 tmux.capture_live, process.foreground_agent = capture_live, foreground_agent

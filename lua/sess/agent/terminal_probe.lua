@@ -358,15 +358,25 @@ end
 
 local pane_samples = {}
 local pane_revision = 0
+local pane_completion_revision = 0
 
-function M.pane_sample(pane, run)
-    local key = table.concat({ pane.flag, pane.endpoint, pane.server, pane.pane, pane.pid }, "|")
+function M.pane_sample(pane, run, agent)
+    local process = require("sess.agent.process_probe")
+    local server_generation = process.generation(pane.server)
+    local pane_generation = process.generation(pane.pid)
+    local generation =
+        table.concat({ server_generation or pane.server, pane_generation or pane.pid }, "|")
+    -- Socket aliases can reach the same server. Only a verified server and
+    -- pane generation can share status revisions across those aliases.
+    local key = server_generation and pane_generation and (generation .. "|" .. pane.pane)
+        or table.concat({ pane.flag, pane.endpoint, pane.pane, generation }, "|")
     local now = vim.uv.hrtime() / 1000000
     local sample = pane_samples[key]
     if
         sample
         and not sample.capture_failed
         and sample.run == run
+        and sample.agent == agent
         and now - sample.time < 250
         and (sample.title == pane.title or sample.request_title == pane.title)
     then
@@ -374,8 +384,14 @@ function M.pane_sample(pane, run)
     end
 
     local grid, title, status, name = require("sess.terminal.tmux").capture_live(pane)
-    local foreground, verified_run = require("sess.agent.process_probe").foreground_agent(pane.pid)
-    if not grid or verified_run ~= run then
+    local foreground, verified_run = process.foreground_agent(pane.pid)
+    if
+        not grid
+        or verified_run ~= run
+        or foreground ~= agent
+        or process.generation(pane.server) ~= server_generation
+        or process.generation(pane.pid) ~= pane_generation
+    then
         -- Retry capture on the next read while preserving the run's baseline.
         if sample then
             sample.capture_failed = true
@@ -403,21 +419,49 @@ function M.pane_sample(pane, run)
     if not pane_samples[key] and count >= 64 then
         pane_samples[oldest] = nil
     end
-    local status_value = require("sess.agent.program_status").tmux_status(status, name, foreground)
-    local same_run = sample and run and sample.run == run
+    local status_value, reason =
+        require("sess.agent.program_status").tmux_status(status, name, foreground)
+    local same_run = sample
+        and run
+        and sample.run == run
+        and sample.agent == agent
+        and server_generation
+        and pane_generation
     local clears = same_run and sample.clears or 0
     local changed = same_run and sample.native ~= status_value
     if changed and sample.native and not status_value then
         clears = clears + 1
     end
+    local trusted = status_value ~= nil and same_run and (changed or sample.trusted) or false
+    local native_diagnostic
+    if run then
+        native_diagnostic = reason
+        if not native_diagnostic and not trusted then
+            native_diagnostic = "ignored inherited tmux program status"
+        end
+    end
+    local completion_revision
+    if trusted and status_value == "done" then
+        if changed then
+            pane_completion_revision = pane_completion_revision + 1
+            completion_revision = pane_completion_revision
+        else
+            completion_revision = sample.completion_revision
+        end
+    end
     sample = {
         time = now,
+        generation = generation,
         run = run,
+        agent = agent,
+        run_key = trusted and table.concat({ "tmux", key, run, agent }, "|") or nil,
         grid = grid,
         title = title,
         request_title = pane.title,
         native = status_value,
-        trusted = same_run and (changed or sample.trusted) or false,
+        trusted = trusted,
+        completion_revision = completion_revision,
+        native_diagnostic = native_diagnostic,
         clears = clears,
         revision = revision,
     }
