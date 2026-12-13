@@ -57,6 +57,14 @@ end)
 ]])
     local content = assert(tmux.capture_history(record))
     assert(content:find("OLDEST_ROW", 1, true))
+    local snapshot, snapshot_err, captured = tmux.capture_scrollback(record, false)
+    assert(snapshot, snapshot_err)
+    assert(snapshot:find("OLDEST_ROW", 1, true))
+    assert(vim.list_contains(captured.rows, "SCROLL_READY"))
+    fixture.equal(
+        tonumber(server("display-message", "-p", "-t", record.pane, "#{cursor_x}")),
+        captured.x
+    )
 
     local invoke
     for _, mapping in ipairs(api.nvim_buf_get_keymap(live, "n")) do
@@ -89,6 +97,48 @@ end)
             end
         end
     end
+    local capture_position = assert(helper(invoke, "capture_position"))
+    local anchor =
+        { rows = { "abcdefgh", "界x", "", "" }, width = 8, row = 2, x = 1, y = 0, character = "" }
+    fixture.equal({ 1, 0 }, { capture_position({ "界x", "", "" }, anchor, 8) })
+    fixture.equal({ 1, 8 }, { capture_position({ "abcdefgh界x", "", "" }, anchor, 12) })
+    fixture.equal({}, { capture_position({ "abcdefgX界x", "", "" }, anchor, 12) })
+    anchor = { rows = { "abc defg", "a\tb" }, width = 10, row = 2, x = 5, character = "" }
+    fixture.equal({ 2, 5 }, { capture_position({ "abcdefg", "a       b" }, anchor, 12) })
+    fixture.equal({}, { capture_position({ "abcdefg", "a      b" }, anchor, 12) })
+    anchor = { rows = { "12345678\tZ" }, width = 10, row = 1, x = 9, y = 0, character = "Z" }
+    fixture.equal({ 1, 9 }, { capture_position({ "12345678 Z" }, anchor, 10) })
+    anchor = { rows = { "1️⃣X" }, width = 10, row = 1, x = 1, y = 0, character = "" }
+    fixture.equal({ 1, 0 }, { capture_position(anchor.rows, anchor, 10) })
+    local ambiwidth = vim.o.ambiwidth
+    vim.o.ambiwidth = "double"
+    anchor = { rows = { "·B" }, width = 10, row = 1, x = 1, y = 0, character = "B" }
+    fixture.equal({ 1, 2 }, { capture_position(anchor.rows, anchor, 10) })
+    anchor.rows, anchor.x = { "·BB" }, 2
+    fixture.equal({}, { capture_position(anchor.rows, anchor, 10) })
+    vim.o.ambiwidth = ambiwidth
+    anchor =
+        { rows = { "abcdefgh", "界x", "", "" }, width = 8, row = 3, x = 2, y = 1, character = " " }
+    fixture.equal({ 3, 0 }, { capture_position(anchor.rows, anchor, 8) })
+    fixture.equal({}, { capture_position({ "abcdefgh界x", "", "" }, anchor, 12) })
+
+    local restore_entry = assert(helper(invoke, "restore_entry"))
+    local scratch_entry = api.nvim_create_buf(false, true)
+    api.nvim_buf_set_lines(scratch_entry, 0, -1, false, { "abcdef", "123456" })
+    api.nvim_buf_call(scratch_entry, function()
+        local width = api.nvim_win_get_width(0)
+            - vim.fn.getwininfo(api.nvim_get_current_win())[1].textoff
+        vim.fn.winrestview({ curswant = 0 })
+        restore_entry(
+            api.nvim_get_current_win(),
+            scratch_entry,
+            { rows = { "abcdef", "123456" }, width = width, row = 1, x = 5, y = 0, character = "f" }
+        )
+        fixture.equal({ 1, 5 }, api.nvim_win_get_cursor(0))
+        vim.cmd.normal({ args = { "j" }, bang = true })
+        fixture.equal({ 2, 5 }, api.nvim_win_get_cursor(0))
+    end)
+    api.nvim_buf_delete(scratch_entry, { force = true })
     local anchor_for = assert(helper(invoke, "browsing_anchor"))
     local restore = assert(helper(invoke, "restore_browsing"))
     local scratch = api.nvim_create_buf(false, true)
@@ -227,11 +277,15 @@ end)
                 .. string.rep("FOLLOWING\r\n", 40)
         )
         local history = api.nvim_get_current_buf()
-        assert(vim.wait(1000, function()
-            return table
-                .concat(api.nvim_buf_get_lines(history, 0, -1, false), "")
-                :find("LAST", 1, true)
-        end))
+        assert(
+            vim.wait(1000, function()
+                return api.nvim_win_get_cursor(live_win)[1] == api.nvim_buf_line_count(history)
+                    and table
+                        .concat(api.nvim_buf_get_lines(history, 0, -1, false), "")
+                        :find("LAST", 1, true)
+            end),
+            "anchorless capture did not finish entering at the bottom"
+        )
         expect_options("history", effective, function(name)
             return vim.wo[live_win][name]
         end)

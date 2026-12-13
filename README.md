@@ -276,6 +276,11 @@ new panes.
 | Browse output without sending input | `Ctrl-\ Ctrl-N` in the running terminal, or **Open history** from `:Sess terms`. Press `i` in the live scrollback to return to input. |
 | End a workload but keep its output | **Stop** in `:Sess terms`. **Remove** discards the pane and its history. |
 
+When browsing from the live terminal with `Ctrl-\ Ctrl-N` or wheel-up, Sess
+starts at the captured cursor and keeps its screen row where possible.
+Wheel-up also scrolls; mouse-aware applications and tmux copy mode keep
+receiving wheel input.
+
 Closing a terminal view, switching sessions, or quitting Neovim leaves the
 workload running. New interactive shells are removed when they exit. Explicit
 commands and confirmed stops retain completed output in tmux.

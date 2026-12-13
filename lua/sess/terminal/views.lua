@@ -535,28 +535,42 @@ local function browsing_anchor(lines, saved)
     }
 end
 
-local function restore_browsing(buf, saved, anchor)
-    if anchor.ordinal then
-        local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-        local stream = {}
-        for _, line in ipairs(lines) do
-            stream[#stream + 1] = line:gsub("%s", "")
-        end
-        if table.concat(stream) == anchor.stream then
-            local offset = 0
-            for row, line in ipairs(lines) do
-                for column in line:gmatch("()%S") do
-                    offset = offset + 1
-                    if offset == anchor.ordinal then
-                        local screen_row = saved.lnum - saved.topline
-                        saved.lnum = row
-                        saved.col = column - 1
-                        saved.topline = math.max(1, row - screen_row)
-                        vim.fn.winrestview(saved)
-                        return
-                    end
+local function nonblank_position(lines, anchor)
+    if not anchor.ordinal then
+        return
+    end
+    local stream = {}
+    for i, line in ipairs(lines) do
+        stream[i] = line:gsub("%s", "")
+    end
+    if table.concat(stream) ~= anchor.stream then
+        return
+    end
+    local offset = 0
+    for row, line in ipairs(lines) do
+        local next_offset = offset + #stream[row]
+        if next_offset >= anchor.ordinal then
+            for column in line:gmatch("()%S") do
+                offset = offset + 1
+                if offset == anchor.ordinal then
+                    return row, column - 1
                 end
             end
+        end
+        offset = next_offset
+    end
+end
+
+local function restore_browsing(buf, saved, anchor)
+    if anchor.ordinal then
+        local row, col = nonblank_position(vim.api.nvim_buf_get_lines(buf, 0, -1, false), anchor)
+        if row then
+            local screen_row = saved.lnum - saved.topline
+            saved.lnum = row
+            saved.col = col
+            saved.topline = math.max(1, row - screen_row)
+            vim.fn.winrestview(saved)
+            return
         end
     end
     if anchor.last then
@@ -565,6 +579,195 @@ local function restore_browsing(buf, saved, anchor)
         saved.topline = math.max(1, saved.topline + delta)
     end
     vim.fn.winrestview(saved)
+end
+
+local function tab_stop(cell, width)
+    -- HT stops at the last cell if there is no further tab stop in the row.
+    return math.max(cell, math.min(cell + 8 - cell % 8, width - 1))
+end
+
+local function expand_tabs(line, width)
+    local pieces, tabs, start, cells, bytes = {}, {}, 1, 0, 0
+    for tab in line:gmatch("()\t") do
+        local text = line:sub(start, tab - 1)
+        cells = cells + vim.fn.strdisplaywidth(text)
+        local stop = tab_stop(cells, width)
+        local spaces = stop - cells
+        if spaces > 0 then
+            tabs[bytes + #text] = spaces
+        end
+        pieces[#pieces + 1] = text .. string.rep(" ", spaces)
+        cells = stop
+        bytes = bytes + #text + spaces
+        start = tab + 1
+    end
+    pieces[#pieces + 1] = line:sub(start)
+    return table.concat(pieces), tabs
+end
+
+local function cell_to_byte(line, tabs, anchor)
+    if line == "" then
+        return 0
+    end
+    local x, character, width = anchor.x, anchor.character, anchor.width
+    local lo, hi, col, last, match = 0, 0, 0, 0, nil
+    local function consider(byte)
+        if match ~= nil and match ~= byte then
+            return false
+        end
+        match = byte
+        return true
+    end
+    -- Neovim's widths (including user overrides) are not tmux grid widths.
+    -- Track possible tmux columns, then use the cell text from the same
+    -- snapshot to identify a unique byte. An empty cell string is padding.
+    while col < #line do
+        local spaces = tabs[col]
+        last = col
+        if spaces then
+            local first_stop, last_stop = tab_stop(lo, width), tab_stop(hi, width)
+            local padding = character == "" and x > lo and x < last_stop
+            local start = x >= lo
+                and x <= hi
+                and character == string.rep(" ", tab_stop(x, width) - x)
+                and character ~= ""
+            if padding or start then
+                if padding and first_stop ~= last_stop then
+                    return
+                end
+                local byte = start and col or col + spaces - (first_stop - x)
+                if byte < col or not consider(byte) then
+                    return
+                end
+            end
+            col = col + spaces
+            last = col - 1
+            lo, hi = first_stop, last_stop
+        else
+            local size = vim.fn.byteidx(line:sub(col + 1), 1)
+            local glyph = line:sub(col + 1, col + size)
+            local wide = size > 1
+            if
+                (
+                    (character == glyph and x >= lo and x <= hi)
+                    or (wide and character == "" and x > lo and x <= hi + 1)
+                ) and not consider(col)
+            then
+                return
+            end
+            lo, hi = lo + 1, math.min(width, hi + (wide and 2 or 1))
+            col = col + size
+        end
+    end
+    if x == width then
+        return last -- pending wrap
+    end
+    if x >= lo and character:match("^ *$") and not consider(last) then
+        return
+    end
+    return match
+end
+
+local function last_text_row(lines)
+    local row = #lines
+    while row > 0 and lines[row] == "" do
+        row = row - 1
+    end
+    return row
+end
+
+local function capture_position(lines, anchor, width)
+    local source, rendered, cursor_tabs = {}, {}, {}
+    for i, line in ipairs(anchor.rows) do
+        if line:find("\t", 1, true) then
+            local expanded, tabs = expand_tabs(line, anchor.width)
+            line = expanded
+            if i == anchor.row then
+                cursor_tabs = tabs
+            end
+        end
+        source[i] = line:gsub(" +$", "")
+    end
+    for i, line in ipairs(lines) do
+        rendered[i] = line:gsub(" +$", "")
+    end
+    local line = source[anchor.row]
+    local col = cell_to_byte(line, cursor_tabs, anchor)
+    if col == nil then
+        return
+    end
+    if width == anchor.width then
+        -- Earlier history may gain/lose rows when joined and rendered. Align
+        -- from the last text row and verify the whole visible pane instead.
+        local delta = last_text_row(rendered) - last_text_row(source)
+        local matches = true
+        for i = anchor.row - anchor.y, #source do
+            if source[i] ~= rendered[i + delta] then
+                matches = false
+                break
+            end
+        end
+        if matches then
+            return anchor.row + delta, col
+        end
+    end
+    if line == "" then
+        return -- empty rows do not have a text position to track through reflow
+    end
+    -- Preserve whitespace positions too if only the row breaks have changed.
+    if table.concat(source) == table.concat(rendered) then
+        local offset = col
+        for i = 1, anchor.row - 1 do
+            offset = offset + #source[i]
+        end
+        for row, text in ipairs(rendered) do
+            if offset < #text then
+                return row, offset
+            end
+            offset = offset - #text
+        end
+    end
+    -- Wrapping can change unrelated whitespace. For a cursor in a gap,
+    -- map its next nonblank byte and verify that the whole gap is intact.
+    local right = line:find("%S", col + 1)
+    if not right then
+        return
+    end
+    local row, next_col =
+        nonblank_position(rendered, browsing_anchor(source, { lnum = anchor.row, col = right - 1 }))
+    if not row or right == col + 1 then
+        return row, next_col
+    end
+    local left = col
+    while left > 0 and line:sub(left, left):match("%s") do
+        left = left - 1
+    end
+    local span = right - left
+    if
+        left > 0
+        and next_col >= span
+        and rendered[row]:sub(next_col + 1 - span, next_col + 1) == line:sub(left, right)
+    then
+        return row, next_col - (right - 1 - col)
+    end
+end
+
+local function restore_entry(win, buf, anchor)
+    if anchor then
+        local row, col =
+            capture_position(vim.api.nvim_buf_get_lines(buf, 0, -1, false), anchor, text_width(win))
+        if row then
+            local screen_row = math.min(anchor.y, vim.api.nvim_win_get_height(win) - 1)
+            vim.fn.winrestview({
+                lnum = row,
+                col = col,
+                curswant = vim.fn.virtcol({ row, col + 1 }, true)[1] - 1,
+                topline = math.max(1, row - screen_row),
+            })
+            return
+        end
+    end
+    vim.cmd.normal({ args = { "G" }, bang = true })
 end
 
 local function restore_capture_text(buf, lines)
@@ -595,7 +798,7 @@ local function window_display(win)
     end
 end
 
-local function browse_history(win, live, association, content, wheel, leave_terminal)
+local function browse_history(win, live, association, content, anchor, wheel, leave_terminal)
     local configure = window_display(win)
     local buf = vim.api.nvim_create_buf(false, true)
     local ok, err = pcall(function()
@@ -621,13 +824,15 @@ local function browse_history(win, live, association, content, wheel, leave_term
             ("[Sess scrollback %s:%d]"):format(association.record.id:sub(1, 8), buf)
         )
         content = content:gsub("\n$", "")
+        local entered = false
         render_capture(buf, content, function()
             if not shows(win, buf) then
                 return
             end
             vim.api.nvim_win_call(win, function()
-                vim.cmd.normal({ args = { "G" }, bang = true })
+                restore_entry(win, buf, anchor)
             end)
+            entered = true
             if
                 wheel
                 and vim.api.nvim_get_current_win() == win
@@ -641,7 +846,7 @@ local function browse_history(win, live, association, content, wheel, leave_term
         local attempt = 0
 
         local function reflow()
-            if scope.is_busy() or not shows(win, buf) or vim.bo[buf].modified then
+            if not entered or scope.is_busy() or not shows(win, buf) or vim.bo[buf].modified then
                 return
             end
             local resized = text_width(win)
@@ -795,7 +1000,7 @@ local function map_scrollback(buf, association)
         local win = vim.api.nvim_get_current_win()
         local mode = vim.api.nvim_get_mode().mode
         local revision = scope.revision()
-        local function finish(content, err)
+        local function finish(content, err, anchor)
             if
                 not shows(win, buf)
                 or vim.api.nvim_get_current_win() ~= win
@@ -807,7 +1012,8 @@ local function map_scrollback(buf, association)
             end
             if content and can_browse() then
                 local opened
-                opened, err = browse_history(win, buf, association, content, wheel, mode == "t")
+                opened, err =
+                    browse_history(win, buf, association, content, anchor, wheel, mode == "t")
                 if opened then
                     return
                 end
@@ -835,12 +1041,12 @@ local function map_scrollback(buf, association)
                     request.cancelled = true
                 end,
             })
-            tmux.capture_scrollback_async(association.record, function(content, err)
+            tmux.capture_scrollback_async(association.record, function(content, err, anchor)
                 pcall(vim.api.nvim_del_autocmd, cancel)
                 if pending[win] == request then
                     pending[win] = nil
                     if not request.cancelled then
-                        finish(content, err)
+                        finish(content, err, anchor)
                     end
                 end
             end)

@@ -1024,8 +1024,15 @@ may be trimmed at wrap boundaries), Sess restores the saved view within valid
 cursor bounds, keeping the cursor at the end if it was on the last row.
 If reflow fails, Sess keeps the previous text and browsing position and
 retries; terminal colors may be unavailable until reflow succeeds.
-Initial entry still starts at the end of the capture. These layout rules apply
-to browsing from a live terminal, not the standalone Open history action.
+Initial entry starts at the text under the captured pane cursor, on the same
+screen row where possible. If the cursor is past the end of the row, Sess
+uses the last character on that row. Sess uses the cursor from the same
+snapshot as the output, not the position of a pane that has printed more
+text since then. If the captured cell cannot be matched unambiguously to
+rendered text, the view starts at the end of the capture. Wheel-up applies
+its first scroll after positioning the view.
+These rules apply to browsing from a live terminal, not the standalone Open
+history action.
 The scrollback buffer does not fire |TermOpen| or |TermClose|. If the client
 has detached, returning to input reconnects to the workload. If reconnecting
 fails or the workload has exited, the capture stays visible. To map your

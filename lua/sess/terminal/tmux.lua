@@ -1069,9 +1069,18 @@ function M.capture(expected)
     return execute(expected, capture_action(expected))
 end
 
-local function snapshot_action(expected, wheel, tagged)
+local function snapshot_action(expected, wheel, tagged, limit)
     local prefix = tagged and "display-message -p capture; " or ""
     local full_screen = wheel and "display-message -p forward" or prefix .. capture_action(expected)
+    if tagged then
+        -- Keep coordinates and both representations in the same tmux queue.
+        -- The plain capture preserves physical rows; the styled one can reflow.
+        prefix = (
+            "display-message -p -t %s 'capture #{cursor_x} #{cursor_y} "
+            .. "#{pane_width} #{pane_height} #{history_size} #{cursor_character}'; "
+            .. "capture-pane -p -S %d -t %s ; "
+        ):format(expected.pane, -limit, expected.pane)
+    end
     return "if-shell -F -t "
         .. expected.pane
         .. " '#{||:#{alternate_on},#{||:#{pane_in_mode},#{mouse_any_flag}}}'"
@@ -1112,10 +1121,13 @@ local function scrollback_args(expected, wheel)
     then
         return nil, "invalid running persistent terminal identity"
     end
-    return guarded_args(expected, snapshot_action(expected, wheel, true), "running", socket)
+    local limit = opts.get().integrations.tmux.history_limit
+    local args, guard_err, marker =
+        guarded_args(expected, snapshot_action(expected, wheel, true, limit), "running", socket)
+    return args, guard_err, marker, limit
 end
 
-local function scrollback_output(expected, output, err, marker)
+local function scrollback_output(expected, output, err, marker, limit)
     if not output or output == "forward\n" then
         return nil, err
     end
@@ -1123,23 +1135,55 @@ local function scrollback_output(expected, output, err, marker)
         return nil, "persistent terminal changed or has completed: " .. expected.id
     end
     local content = output:match("^capture\n(.*)$")
-    if not content then
+    if content then
+        return content -- keyboard capture of an application or a pane in copy mode
+    end
+    local x, y, width, height, history, character, offset =
+        output:match("^capture (%d+) (%d+) (%d+) (%d+) (%d+) ([^\n]*)\n()")
+    if not offset then
         return nil, "tmux did not confirm the capture target"
     end
-    return content
+    x, y, width, height, history =
+        tonumber(x), tonumber(y), tonumber(width), tonumber(height), tonumber(history)
+    local rows = {}
+    -- Use the physical row count, not a delimiter that pane text could contain.
+    for i = 1, height + math.min(limit, history) do
+        local eol = output:find("\n", offset, true)
+        if not eol then
+            return nil, "tmux returned incomplete scrollback"
+        end
+        rows[i] = output:sub(offset, eol - 1)
+        offset = eol + 1
+    end
+    if offset > #output then
+        return nil, "tmux returned incomplete scrollback"
+    end
+    local anchor = width > 0
+            and x <= width
+            and y < height
+            and {
+                rows = rows,
+                row = #rows - height + y + 1,
+                x = x,
+                y = y,
+                character = character,
+                width = width,
+            }
+        or nil
+    return output:sub(offset), nil, anchor
 end
 
 function M.capture_scrollback(expected, wheel)
-    local args, err, marker = scrollback_args(expected, wheel)
+    local args, err, marker, limit = scrollback_args(expected, wheel)
     if not args then
         return nil, err
     end
     local output, run_err = invoke(args, { env = { LC_ALL = "C" } }, wheel and 100 or nil)
-    return scrollback_output(expected, output, run_err, marker)
+    return scrollback_output(expected, output, run_err, marker, limit)
 end
 
 function M.capture_scrollback_async(expected, callback)
-    local args, err, marker = scrollback_args(expected, false)
+    local args, err, marker, limit = scrollback_args(expected, false)
     if not args then
         callback(nil, err)
         return
@@ -1150,7 +1194,7 @@ function M.capture_scrollback_async(expected, callback)
             callback(nil, "tmux: " .. (message ~= "" and message or ("exit " .. result.code)))
             return
         end
-        callback(scrollback_output(expected, result.stdout, nil, marker))
+        callback(scrollback_output(expected, result.stdout, nil, marker, limit))
     end)
     local started, start_err =
         pcall(vim.system, args, { timeout = 3000, env = { LC_ALL = "C" } }, on_exit)

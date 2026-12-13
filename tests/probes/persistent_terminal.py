@@ -788,6 +788,126 @@ def scrollback(fixture):
         assert buffer(editor) == live
         assert not editor.eval(f"vim.api.nvim_buf_is_valid({history})")
 
+        # Print across a physical wrap, stop at a chosen cell, and leave the
+        # rows below it blank. A tab immediately after the wide glyph lets us
+        # exercise both a cell within the glyph and one within the tab gap.
+        pane_width = int(tmux("display-message", "-p", "#{pane_width}").strip())
+
+        def anchor_command(cell, pending="read release", prepare=""):
+            enter(editor)
+            editor.call(
+                "send",
+                prepare + rf"printf '\033[2J\033[6;1H%s界\tTABMARK\033[7;{cell + 1}H' "
+                + "x" * pane_width + "; " + pending,
+            )
+            until(lambda: tmux("display-message", "-p", "#{cursor_x},#{cursor_y}").strip(),
+                  lambda coords: coords == f"{cell},6")
+            assert "界\tTABMARK" in tmux("capture-pane", "-p").splitlines()[6]
+
+        def check_anchor(byte_column):
+            until(
+                lambda: editor.eval('{vim.fn.getline("."), vim.fn.col("."), vim.fn.winline()}'),
+                lambda cursor: cursor == ["界      TABMARK", byte_column, 7],
+            )
+
+        anchor_command(1)
+        keyboard_history(editor, live)
+        check_anchor(1)  # second display cell of 界, first byte of the character
+        keyboard_top = editor.eval("vim.fn.line('w0')")
+        enter(editor)
+        os.write(editor.master, b"\x1b[<64;6;5M")
+        until(lambda: buffer(editor), lambda current: current != live)
+        until(lambda: editor.eval("vim.fn.line('w0')"), lambda top: top == keyboard_top - 3)
+        enter(editor)
+        editor.send_keys("<CR>")
+
+        anchor_command(5)
+        keyboard_history(editor, live)
+        check_anchor(7)  # sixth cell: three glyph bytes followed by four spaces
+        enter(editor)
+        editor.send_keys("<CR>")
+
+        for text, cell, captured_row, rendered_row, byte_column in (
+            ("1️⃣X", 1, "1️⃣X", "1️⃣X", 1),
+            ("x" * (pane_width - 2) + r"\tZ", pane_width - 1,
+             "x" * (pane_width - 2) + "\tZ", "x" * (pane_width - 2) + " Z", pane_width),
+        ):
+            enter(editor)
+            editor.call("send", rf"printf '\033[2J\033[7;1H{text}\033[7;{cell + 1}H'; read release")
+            until(lambda: tmux("display-message", "-p", "#{cursor_x},#{cursor_y}").strip(),
+                  lambda coords: coords == f"{cell},6")
+            assert tmux("capture-pane", "-p").splitlines()[6] == captured_row
+            keyboard_history(editor, live)
+            until(lambda: editor.eval('{vim.fn.getline("."), vim.fn.col("."), vim.fn.winline()}'),
+                  lambda cursor: cursor == [rendered_row, byte_column, 7])
+            enter(editor)
+            editor.send_keys("<CR>")
+
+        anchor_command(
+            pane_width - 2,
+            pending=r'''read release; kill "$writer"; wait "$writer" 2>/dev/null; '''
+            r"printf '\033[13;1HNEWER OUTPUT'",
+            prepare=r"(i=0; while :; do i=$((i+1)); "
+            r'''printf '\0337\033[12;1HACTIVE %05d\0338' "$i"; sleep 0.05; done) & writer=$!; ''',
+        )
+        lines_with(editor, "ACTIVE ")
+        assert editor.eval("""(function()
+            local tmux = require("sess.terminal.tmux")
+            terminal_probe.capture = tmux.capture_scrollback_async
+            tmux.capture_scrollback_async = function(record, callback)
+                terminal_probe.capture(record, function(content, err, anchor)
+                    terminal_probe.deliver = function() callback(content, err, anchor) end
+                end)
+            end
+            terminal_probe.system = vim.system
+            terminal_probe.snapshot_requests = {}
+            vim.system = function(args, ...)
+                local request = table.concat(args, " ")
+                if request:find("capture-pane", 1, true) or request:find("cursor_x", 1, true)
+                    or request:find("cursor_y", 1, true) then
+                    table.insert(terminal_probe.snapshot_requests, request)
+                end
+                return terminal_probe.system(args, ...)
+            end
+            return true
+        end)()""")
+        editor.send_keys("<C-\\><C-N>")
+        until(lambda: editor.eval("terminal_probe.deliver ~= nil"))
+        requests = editor.eval("""(function()
+            vim.system = terminal_probe.system
+            return terminal_probe.snapshot_requests
+        end)()""")
+        assert len(requests) == 1, requests
+        assert all(part in requests[0] for part in (
+            "if-shell -F", "#{cursor_x}", "#{cursor_y}", "capture-pane -p -S",
+            "capture-pane -p -e -J", "SESS_TARGET_CHANGED_",
+        )), requests
+        assert buffer(editor) == live
+        tmux("send-keys", "Enter")
+        lines_with(editor, "NEWER OUTPUT")
+        editor.eval("(function() terminal_probe.deliver(); return true end)()")
+        snapshot = until(lambda: buffer(editor), lambda current: current != live)
+        check_anchor(len("界      TABMARK".encode()))  # clamp past end to the K
+        snapshot_lines = editor.call("history_lines", snapshot)
+        assert any("ACTIVE " in line for line in snapshot_lines)
+        assert not any("NEWER OUTPUT" in line for line in snapshot_lines)
+
+        # Resuming terminal input while an actual snapshot is pending must
+        # cancel it, even if the user goes back to Normal mode before delivery.
+        enter(editor)
+        editor.eval("(function() terminal_probe.deliver = nil; return true end)()")
+        editor.send_keys("<C-\\><C-N>")
+        until(lambda: editor.eval("terminal_probe.deliver ~= nil"))
+        enter(editor)
+        assert editor.eval(r"""(function()
+            vim.cmd.stopinsert()
+            vim.schedule(terminal_probe.deliver)
+            require("sess.terminal.tmux").capture_scrollback_async = terminal_probe.capture
+            return true
+        end)()""")
+        until(lambda: editor.eval("vim.fn.mode()") == "n")
+        assert buffer(editor) == live
+
         neighbor, row, col = editor.eval(r"""(function()
             local api = vim.api
             local buf = api.nvim_create_buf(false, true)
