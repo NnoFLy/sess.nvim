@@ -694,6 +694,19 @@ def scrollback(fixture):
         clients = tmux("list-clients", "-F", "#{client_pid}")
         editor.eval("(function() vim.o.mouse = 'a'; return true end)()")
         until(lambda: editor.eval("vim.fn.mode()") == "t")
+        editor.eval(r"""(function()
+            vim.o.number = true
+            vim.o.relativenumber = true
+            vim.o.signcolumn = "yes:2"
+            vim.o.foldcolumn = "2"
+            vim.wo.number = false
+            vim.wo.relativenumber = false
+            vim.wo.signcolumn = "no"
+            vim.wo.foldcolumn = "0"
+            vim.wo.winhighlight = "Normal:NormalFloat"
+            return true
+        end)()""")
+        live_text_width = editor.eval("vim.api.nvim_win_get_width(0) - vim.fn.getwininfo()[1].textoff")
         pane_width = int(tmux("display-message", "-p", "#{pane_width}").strip())
         wrapped_token = "WRAPλTOKEN"
         editor.call(
@@ -713,8 +726,15 @@ def scrollback(fixture):
         bottom = editor.eval("vim.fn.line('w0')")
         assert bottom > 1
         assert not any(wrapped_token in line for line in editor.call("history_lines", history))
+        assert editor.eval("vim.api.nvim_win_get_width(0) - vim.fn.getwininfo()[1].textoff") == live_text_width
+        assert editor.eval("vim.wo.winhighlight") == "Normal:NormalFloat"
+        assert not editor.eval("vim.wo.number") and not editor.eval("vim.wo.relativenumber")
+        assert editor.eval("vim.wo.signcolumn") == "no" and editor.eval("vim.wo.foldcolumn") == "0"
+        editor.send_keys("gg/WRAP READY<CR>")
+        until(lambda: editor.eval("vim.fn.getline('.')"), lambda line: "WRAP READY" in line)
         editor.set_size(pane_width + 25, 23)
         visible_output(editor, wrapped_token)
+        until(lambda: editor.eval("vim.fn.getline('.')"), lambda line: "WRAP READY" in line)
         assert buffer(editor) == history
         editor.send_keys(f"gg/{wrapped_token}<CR>yy")
         until(lambda: wrapped_token in editor.eval("vim.fn.getreg('\"')"))
@@ -822,15 +842,20 @@ def scrollback(fixture):
         session(editor, "save()")
         assert editor.eval(f"vim.api.nvim_buf_is_valid({history})") and buffer(editor) == history
 
-        editor.call("send", "printf 'FINAL MARKER\\n'; exit")
-        until(lambda: editor.eval(
-            f"require('sess.terminal.views').agent_workload({live}, vim.b[{live}].terminal_job_id) == false"
-        ))
+        # Ordinary interactive shells are removed on exit. Exercise unload
+        # retention while this shell is running; completed explicit commands
+        # have separate coverage in persistent_terminal_completion.lua.
+        marker = "SESS_UNLOAD_OUTPUT_7291"
+        editor.call("send", "printf '%s%s\\n' 'SESS_UNLOAD_' 'OUTPUT_7291'")
+        until(lambda: marker in tmux("capture-pane", "-p", "-S", "-").splitlines())
+        assert editor.eval(f"vim.fn.jobwait({{ vim.b[{live}].terminal_job_id }}, 0)[1]") == -1
         assert buffer(editor) == history
-        session(editor, "unload()")
+        session(editor, "unload(nil, { confirm = function(request) "
+                "assert(request.kind == 'persistent_terminals' and request.operation == 'unload'); "
+                "return 'stop' end })")
         for removed in (history, live):
             assert not editor.eval(f"vim.api.nvim_buf_is_valid({removed})")
-        assert "FINAL MARKER" in tmux("capture-pane", "-p", "-S", "-")
+        assert marker in tmux("capture-pane", "-p", "-S", "-").splitlines()
         print("scrollback: retained history, native motions, live input, mouse passthrough, save and unload passed")
     finally:
         run([*client, "kill-server"], fixture.env, check=False)

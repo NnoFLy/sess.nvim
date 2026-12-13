@@ -56,24 +56,25 @@ local files = {
 vim.fn.jobpid = function()
     return 1001
 end
-uv.fs_open = function(path, flags, mode)
+local function open_fixture(path, flags, mode)
     if files[path] then
         return path
     end
     return original_open(path, flags, mode)
 end
-uv.fs_read = function(fd, size, offset)
+local function read_fixture(fd, size, offset)
     if files[fd] then
         return files[fd]:sub(offset + 1, offset + size)
     end
     return original_read(fd, size, offset)
 end
-uv.fs_close = function(fd)
+local function close_fixture(fd)
     if files[fd] then
         return true
     end
     return original_close(fd)
 end
+uv.fs_open, uv.fs_read, uv.fs_close = open_fixture, read_fixture, close_fixture
 
 local ok, err, agents = api.agent.list(session.id)
 assert(ok, err)
@@ -92,15 +93,22 @@ assert(#agents == 1 and agents[1].name == "opencode", vim.inspect(agents))
 
 vim.fn.jobpid = original_jobpid
 uv.fs_open, uv.fs_read, uv.fs_close = original_open, original_read, original_close
+files = {}
 
 -- Discovery consumes structured snapshots, retains the last usable status on a
 -- failed probe, and invalidates it when the terminal job is replaced.
 local discovery = require("sess.agent.discovery")
 local tick, job, failed = 1, 201, false
 local mock_terminal = {
-    job_id = function() return job end,
-    name = function() return "codex" end,
-    changedtick = function() return tick end,
+    job_id = function()
+        return job
+    end,
+    name = function()
+        return "codex"
+    end,
+    changedtick = function()
+        return tick
+    end,
     snapshot = function()
         if failed then
             return { complete = false, changedtick = tick, error = "read failed" }
@@ -117,8 +125,12 @@ local mock_terminal = {
 }
 local mock_process = {
     identify = detector.identify,
-    job_agent = function() return "codex" end,
-    command_agent = function() return nil end,
+    job_agent = function()
+        return "codex"
+    end,
+    command_agent = function()
+        return nil
+    end,
 }
 local discovered = discovery.new({ process = mock_process, terminal = mock_terminal })
 local rows = discovered:list(session.id, { cache = true })
@@ -165,7 +177,12 @@ local skip_discovery = discovery.new({
     status = {
         observe = function()
             if skip then
-                return { state = "working", source = "screen", skip_state_update = true, diagnostics = {} }
+                return {
+                    state = "working",
+                    source = "screen",
+                    skip_state_update = true,
+                    diagnostics = {},
+                }
             end
             return { state = "idle", source = "screen", skip_state_update = false, diagnostics = {} }
         end,
@@ -187,7 +204,9 @@ local malformed_discovery = discovery.new({
     terminal = {
         job_id = mock_terminal.job_id,
         name = mock_terminal.name,
-        changedtick = function() return 1 end,
+        changedtick = function()
+            return 1
+        end,
         snapshot = function()
             return { complete = true, bottom_lines = "not a list", current_prompt_lines = {} }
         end,
@@ -213,7 +232,9 @@ local malformed_line_discovery = discovery.new({
     terminal = {
         job_id = mock_terminal.job_id,
         name = mock_terminal.name,
-        changedtick = function() return 1 end,
+        changedtick = function()
+            return 1
+        end,
         snapshot = function()
             return { complete = true, bottom_lines = { "safe", 42 }, current_prompt_lines = {} }
         end,
@@ -241,13 +262,17 @@ for field, value in pairs({
         terminal = {
             job_id = mock_terminal.job_id,
             name = mock_terminal.name,
-            changedtick = function() return 1 end,
+            changedtick = function()
+                return 1
+            end,
             snapshot = function()
                 return { [field] = value, complete = field == "complete" and value or true }
             end,
         },
     })
-    local listed, list_error = pcall(function() return malformed_snapshot:list(session.id) end)
+    local listed, list_error = pcall(function()
+        return malformed_snapshot:list(session.id)
+    end)
     assert(listed, field .. " raised: " .. tostring(list_error))
     rows = malformed_snapshot:list(session.id)
     assert(rows[1].status == "unknown", field .. ": " .. vim.inspect(rows))
@@ -258,7 +283,9 @@ local malformed_explain = discovery.new({
     terminal = {
         job_id = mock_terminal.job_id,
         name = mock_terminal.name,
-        changedtick = function() return 1 end,
+        changedtick = function()
+            return 1
+        end,
         snapshot = function()
             return { complete = true, recent_lines = "not a list" }
         end,
@@ -288,7 +315,9 @@ assert(process_probe.command_agent({ "npm", "--prefix", "codex", "run", "build" 
 assert(process_probe.command_agent({ "npx", "--package", "fixture", "codex" }) == "codex")
 assert(process_probe.command_agent({ "env", "-u", "CODEX", "codex" }) == "codex")
 local huge_argv = {}
-for index = 1, 65 do huge_argv[index] = "arg" end
+for index = 1, 65 do
+    huge_argv[index] = "arg"
+end
 local huge_agent, huge_diagnostic = process_probe.command_agent(huge_argv)
 assert(huge_agent == nil)
 assert(huge_diagnostic and huge_diagnostic:find("truncated", 1, true))
@@ -300,20 +329,29 @@ assert(long_diagnostic and long_diagnostic:find("too long", 1, true))
 -- reveal the agent command.
 local original_get_proc = vim.api.nvim_get_proc
 local original_get_proc_children = vim.api.nvim_get_proc_children
+local original_readlink = uv.fs_readlink
+uv.fs_readlink = function(path, ...)
+    if path == "/proc/1/exe" then
+        return "/usr/bin/node"
+    end
+    return original_readlink(path, ...)
+end
 vim.api.nvim_get_proc = function()
     return { name = "node", pid = 1 }
 end
-vim.api.nvim_get_proc_children = function() return {} end
-local current_readfile = vim.fn.readfile
-vim.fn.readfile = function(path, mode)
-    if files[path] then return files[path] end
-    return original_readfile(path, mode)
+vim.api.nvim_get_proc_children = function()
+    return {}
 end
-files["/proc/1/cmdline"] = { "/usr/bin/node\0/opt/bin/codex-cli\0" }
-assert(process_probe.tree_agent(1) == "codex")
-vim.fn.readfile = current_readfile
+files["/proc/1/cmdline"] = "/usr/bin/node\0/opt/bin/codex-cli\0"
+files["/proc/1/task/1/children"] = ""
+uv.fs_open, uv.fs_read, uv.fs_close = open_fixture, read_fixture, close_fixture
+local fallback_agent = process_probe.tree_agent(1)
+uv.fs_open, uv.fs_read, uv.fs_close = original_open, original_read, original_close
+files["/proc/1/cmdline"], files["/proc/1/task/1/children"] = nil, nil
+uv.fs_readlink = original_readlink
 vim.api.nvim_get_proc = original_get_proc
 vim.api.nvim_get_proc_children = original_get_proc_children
+assert(fallback_agent == "codex")
 
 local original_process, original_children = process_probe.process, process_probe.children
 local visited = 0
@@ -331,13 +369,17 @@ process_probe.process, process_probe.children = original_process, original_child
 local original_get_children = vim.api.nvim_get_proc_children
 vim.api.nvim_get_proc_children = function()
     local children = {}
-    for index = 1, 257 do children[index] = index end
+    for index = 1, 257 do
+        children[index] = index
+    end
     return children
 end
 local bounded_children, children_diagnostic = process_probe.children(1)
 assert(#bounded_children == 0)
 assert(children_diagnostic and children_diagnostic:find("truncated", 1, true))
-vim.api.nvim_get_proc_children = function() return { "malformed" } end
+vim.api.nvim_get_proc_children = function()
+    return { "malformed" }
+end
 local malformed_children, malformed_diagnostic = process_probe.children(1)
 assert(#malformed_children == 0)
 assert(malformed_diagnostic and malformed_diagnostic:find("malformed", 1, true))
@@ -347,11 +389,19 @@ vim.api.nvim_get_proc_children = original_get_children
 -- terminal changedtick has not moved.
 local retry_failed = true
 local retry_terminal = {
-    job_id = function() return 303 end,
-    name = function() return "codex" end,
-    changedtick = function() return 17 end,
+    job_id = function()
+        return 303
+    end,
+    name = function()
+        return "codex"
+    end,
+    changedtick = function()
+        return 17
+    end,
     snapshot = function()
-        if retry_failed then return { complete = false, changedtick = 17, error = "temporary" } end
+        if retry_failed then
+            return { complete = false, changedtick = 17, error = "temporary" }
+        end
         return {
             complete = true,
             changedtick = 17,
@@ -383,12 +433,20 @@ local flaky_identity = discovery.new({
             end
             return "codex"
         end,
-        command_agent = function() return nil end,
+        command_agent = function()
+            return nil
+        end,
     },
     terminal = {
-        job_id = function() return 404 end,
-        name = function() return nil end,
-        changedtick = function() return 1 end,
+        job_id = function()
+            return 404
+        end,
+        name = function()
+            return nil
+        end,
+        changedtick = function()
+            return 1
+        end,
         snapshot = function()
             return {
                 complete = true,

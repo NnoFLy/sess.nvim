@@ -354,21 +354,32 @@ local function existing_view(record)
     return nil, reconnect
 end
 
-local function render_capture(buf, content, ready, pager)
+local function render_capture(buf, content, ready, pager, configure)
     local eventignore = vim.o.eventignore
     if pager then
         vim.opt.eventignore:append({ "TermOpen", "TermClose" })
     end
     local channel
+    local rendered = false
     local ok, err = pcall(function()
         channel = vim.api.nvim_open_term(buf, {})
+        if configure then
+            -- Opening a terminal resets some window options. Restore them and
+            -- flush the layout before sending text so libvterm uses text width.
+            configure(buf)
+            vim.cmd.redraw()
+        end
         -- Allow for the visible pane and reflow when a capture came from a
         -- wider client than this editor. Tmux remains the bound on input.
         vim.bo[buf].scrollback = 100000
         if ready then
             local attached = vim.api.nvim_buf_attach(buf, false, {
                 on_lines = function()
-                    vim.schedule(ready)
+                    vim.schedule(function()
+                        if rendered then
+                            ready()
+                        end
+                    end)
                     return true
                 end,
             })
@@ -391,6 +402,7 @@ local function render_capture(buf, content, ready, pager)
     if not ok then
         error(err)
     end
+    rendered = true
 end
 
 local function shows(win, buf)
@@ -464,7 +476,127 @@ local function replay_wheel()
     vim.api.nvim_feedkeys(vim.keycode(wheel_up), "in", false)
 end
 
+-- Copy effective window-local values, not global defaults or terminal-mode
+-- scrolling controls. Buffer decorations (signs/extmarks) remain independent.
+local history_options = {
+    "number",
+    "relativenumber",
+    "numberwidth",
+    "signcolumn",
+    "foldcolumn",
+    "statuscolumn",
+    "wrap",
+    "linebreak",
+    "breakindent",
+    "breakindentopt",
+    "showbreak",
+    "smoothscroll",
+    "list",
+    "listchars",
+    "fillchars",
+    "conceallevel",
+    "concealcursor",
+    "winbar",
+    "winhighlight",
+    "cursorline",
+    "cursorlineopt",
+    "cursorcolumn",
+    "colorcolumn",
+}
+
+local function text_width(win)
+    return math.max(1, vim.api.nvim_win_get_width(win) - vim.fn.getwininfo(win)[1].textoff)
+end
+
+-- A closed renderer cannot reflow itself. Map a browsing character by its
+-- ordinal in the rendered non-whitespace stream, not by physical row number.
+-- Whitespace at wrap boundaries may be trimmed by libvterm; only anchor an
+-- actual non-whitespace byte and compare the whole stream before mapping.
+-- When mapping fails, keep the saved view, relative to the end only if
+-- the cursor was on the last row.
+local function browsing_anchor(lines, saved)
+    local stream, offset = {}, 0
+    local ordinal
+    for row, line in ipairs(lines) do
+        if row == saved.lnum then
+            local column = saved.col + 1
+            if line:sub(column, column):match("%S") then
+                ordinal = offset + #line:sub(1, column):gsub("%s", "")
+            end
+        end
+        local text = line:gsub("%s", "")
+        offset = offset + #text
+        stream[#stream + 1] = text
+    end
+    return {
+        stream = table.concat(stream),
+        ordinal = ordinal,
+        last = saved.lnum == #lines and #lines or nil,
+    }
+end
+
+local function restore_browsing(buf, saved, anchor)
+    if anchor.ordinal then
+        local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+        local stream = {}
+        for _, line in ipairs(lines) do
+            stream[#stream + 1] = line:gsub("%s", "")
+        end
+        if table.concat(stream) == anchor.stream then
+            local offset = 0
+            for row, line in ipairs(lines) do
+                for column in line:gmatch("()%S") do
+                    offset = offset + 1
+                    if offset == anchor.ordinal then
+                        local screen_row = saved.lnum - saved.topline
+                        saved.lnum = row
+                        saved.col = column - 1
+                        saved.topline = math.max(1, row - screen_row)
+                        vim.fn.winrestview(saved)
+                        return
+                    end
+                end
+            end
+        end
+    end
+    if anchor.last then
+        local delta = vim.api.nvim_buf_line_count(buf) - anchor.last
+        saved.lnum = saved.lnum + delta
+        saved.topline = math.max(1, saved.topline + delta)
+    end
+    vim.fn.winrestview(saved)
+end
+
+local function restore_capture_text(buf, lines)
+    local options = vim.bo[buf]
+    local modifiable = options.modifiable
+    options.modifiable = true
+    local ok, err = pcall(vim.api.nvim_buf_set_lines, buf, 0, -1, false, lines)
+    options.modifiable = modifiable
+    if not ok then
+        error(err)
+    end
+    options.modified = false
+end
+
+local function window_display(win)
+    local display = {}
+    for _, name in ipairs(history_options) do
+        display[name] = vim.wo[win][name]
+    end
+    return function(buf)
+        assert(shows(win, buf), "the terminal window changed before applying the history layout")
+        -- Scope writes to the displayed buffer. Writing via vim.wo[win]
+        -- alone also changes the defaults for new buffers for local options.
+        local local_options = vim.wo[win][0]
+        for name, value in pairs(display) do
+            local_options[name] = value
+        end
+    end
+end
+
 local function browse_history(win, live, association, content, wheel, leave_terminal)
+    local configure = window_display(win)
     local buf = vim.api.nvim_create_buf(false, true)
     local ok, err = pcall(function()
         remember_view(buf, {
@@ -483,12 +615,12 @@ local function browse_history(win, live, association, content, wheel, leave_term
             return shows(win, buf), "the terminal window changed before history was displayed"
         end)
         assert(swapped, swap_err)
+        configure(buf)
         vim.api.nvim_buf_set_name(
             buf,
             ("[Sess scrollback %s:%d]"):format(association.record.id:sub(1, 8), buf)
         )
         content = content:gsub("\n$", "")
-        local width = vim.api.nvim_win_get_width(win)
         render_capture(buf, content, function()
             if not shows(win, buf) then
                 return
@@ -503,46 +635,117 @@ local function browse_history(win, live, association, content, wheel, leave_term
             then
                 replay_wheel()
             end
-        end, true)
+        end, true, configure)
+        local width = text_width(win)
+        local warned_width
+        local attempt = 0
 
-        local resize = vim.api.nvim_create_autocmd("WinResized", {
-            callback = function()
-                if scope.is_busy() or not shows(win, buf) or vim.bo[buf].modified then
-                    return
-                end
-                local resized = vim.api.nvim_win_get_width(win)
-                if resized == width then
-                    return
-                end
-                local redrawn, redraw_err = pcall(vim.api.nvim_win_call, win, function()
-                    local saved = vim.fn.winsaveview()
-                    local last = vim.fn.line("w$") == vim.fn.line("$") and vim.fn.line("$")
-                    render_capture(buf, content, function()
-                        if shows(win, buf) then
-                            vim.api.nvim_win_call(win, function()
-                                if last then
-                                    local delta = vim.fn.line("$") - last
-                                    saved.lnum = math.max(1, saved.lnum + delta)
-                                    saved.topline = math.max(1, saved.topline + delta)
-                                end
-                                vim.fn.winrestview(saved)
-                            end)
+        local function reflow()
+            if scope.is_busy() or not shows(win, buf) or vim.bo[buf].modified then
+                return
+            end
+            local resized = text_width(win)
+            if resized ~= warned_width then
+                warned_width = nil
+            end
+            if resized == width then
+                return
+            end
+            attempt = attempt + 1
+            local current_attempt = attempt
+            local redrawn, redraw_err = pcall(vim.api.nvim_win_call, win, function()
+                local saved = vim.fn.winsaveview()
+                local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+                local anchor = browsing_anchor(lines, saved)
+                local tick = vim.api.nvim_buf_get_changedtick(buf)
+                local redisplay = window_display(win)
+                local rendered, render_err = pcall(render_capture, buf, content, function()
+                    if shows(win, buf) then
+                        vim.api.nvim_win_call(win, function()
+                            restore_browsing(buf, saved, anchor)
+                        end)
+                    end
+                end, true, redisplay)
+                if not rendered then
+                    -- Reopening the terminal can clear the existing capture
+                    -- even when no new output was sent. Put back its text and
+                    -- view so the next attempt can use the same anchor.
+                    if shows(win, buf) then
+                        local changed = vim.api.nvim_buf_get_changedtick(buf) ~= tick
+                        local function rollback()
+                            if changed then
+                                restore_capture_text(buf, lines)
+                            end
+                            redisplay(buf)
+                            vim.fn.winrestview(saved)
                         end
-                    end, true)
-                    width = resized
-                end)
-                if not redrawn then
-                    log.warn("persistent terminal scrollback: " .. tostring(redraw_err))
+                        local restored, restore_err = pcall(rollback)
+                        if not restored then
+                            error(
+                                tostring(render_err)
+                                    .. "; could not restore capture: "
+                                    .. tostring(restore_err)
+                            )
+                        end
+                        if changed then
+                            -- Neovim may still flush the closed renderer on
+                            -- its terminal refresh timer. Repair that update
+                            -- too, unless a newer reflow has taken ownership.
+                            vim.api.nvim_buf_attach(buf, false, {
+                                on_lines = function()
+                                    vim.schedule(function()
+                                        if
+                                            attempt == current_attempt
+                                            and shows(win, buf)
+                                            and not vim.bo[buf].modified
+                                        then
+                                            local repaired, repair_err =
+                                                pcall(vim.api.nvim_win_call, win, rollback)
+                                            if not repaired then
+                                                log.warn(
+                                                    "persistent terminal scrollback: could not restore capture: "
+                                                        .. tostring(repair_err)
+                                                )
+                                            end
+                                        end
+                                    end)
+                                    return true
+                                end,
+                            })
+                        end
+                    end
+                    error(render_err)
                 end
-            end,
-        })
-        vim.api.nvim_create_autocmd("BufWipeout", {
+                width = text_width(win)
+            end)
+            if redrawn then
+                warned_width = nil
+            elseif not warned_width then
+                warned_width = resized
+                log.warn("persistent terminal scrollback: " .. tostring(redraw_err))
+            end
+        end
+        -- Content-dependent gutters (signs/statuscolumn) can change textoff
+        -- without WinResized or any buffer event. Observe the actual layout,
+        -- guarded like resize handling, only while the owning view exists.
+        local observer = assert(vim.uv.new_timer())
+        local observers = { vim.api.nvim_create_autocmd("WinResized", { callback = reflow }) }
+        local function stop_observing()
+            observer:stop()
+            observer:close()
+            for _, id in ipairs(observers) do
+                pcall(vim.api.nvim_del_autocmd, id)
+            end
+        end
+        observers[#observers + 1] = vim.api.nvim_create_autocmd("BufWipeout", {
             buffer = buf,
-            once = true,
-            callback = function()
-                pcall(vim.api.nvim_del_autocmd, resize)
-            end,
+            callback = stop_observing,
         })
+        observers[#observers + 1] = vim.api.nvim_create_autocmd("WinClosed", {
+            pattern = tostring(win),
+            callback = stop_observing,
+        })
+        observer:start(100, 100, vim.schedule_wrap(reflow))
 
         local function resume()
             if scope.is_busy() then

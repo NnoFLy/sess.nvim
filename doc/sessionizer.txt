@@ -1010,8 +1010,23 @@ Scrollback supports Normal and Visual motions, search and yank. Use i, I,
 a, A, or |:startinsert| to return to live input. Scrolling to the bottom
 alone stays in Normal mode. Each visit captures the visible pane plus up to
 history_limit retained rows, including output from before reconnecting.
-Widening the window reflows wrapped shell lines in the fixed capture. The
-scrollback buffer does not fire |TermOpen| or |TermClose|. If the client
+The browsing window inherits the live terminal's effective gutter, wrapping,
+list-display, winbar, window-highlight and cursor-highlight options, rather
+than global defaults. This does not change the defaults for other buffers
+in the same window, the live buffer, or other windows. Signs and extmarks
+are not copied, so content-dependent gutters can still differ.
+Resizing or a content-dependent gutter change reflows the fixed capture at
+usable text width (window width minus gutters), preserving the non-whitespace
+character being browsed and its screen row where possible, rather than
+returning to the original live cursor. Gutter changes are observed periodically
+while browsing. If a text anchor cannot be mapped (including whitespace that
+may be trimmed at wrap boundaries), Sess restores the saved view within valid
+cursor bounds, keeping the cursor at the end if it was on the last row.
+If reflow fails, Sess keeps the previous text and browsing position and
+retries; terminal colors may be unavailable until reflow succeeds.
+Initial entry still starts at the end of the capture. These layout rules apply
+to browsing from a live terminal, not the standalone Open history action.
+The scrollback buffer does not fire |TermOpen| or |TermClose|. If the client
 has detached, returning to input reconnects to the workload. If reconnecting
 fails or the workload has exited, the capture stays visible. To map your
 own terminal shortcut to CTRL-\ CTRL-N with |vim.keymap.set()|, use
