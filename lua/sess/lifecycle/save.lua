@@ -63,8 +63,8 @@ function M.current(callbacks)
     return observer.finish("save", item, callbacks, diagnostics)
 end
 
-function M.outgoing(callbacks)
-    if not state.get_current_session() then
+function M.outgoing(callbacks, already_saved)
+    if already_saved or not state.get_current_session() then
         return true, nil, nil, {}
     end
 

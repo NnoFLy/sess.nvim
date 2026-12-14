@@ -51,14 +51,19 @@ Open another project with `:Sess load ./other-project`, then use `:Sess last` to
 switch back. Use an explicit path (`./`, `../`, `~/`, or `/`) for a directory
 that already exists. A bare name like `project` looks up a saved session.
 
-- `:Sess save` saves the workspace, not unsaved file edits.
+- `:Sess workspace ~/.config/nvim` restores that directory's workspace. If none
+  is saved, Sess opens the directory's own session. Run `:Sess workspace`
+  without a path to pick a saved workspace with Telescope.
+- `:Sess save` saves the current session's layout, not unsaved file edits.
 - `:Sess sidebar` shows active sessions, tabs, and agents. No Telescope needed.
 - `:Sess unload` closes the current session but keeps its saved snapshot.
 
 ### Safe switching
 
 Switching saves a snapshot of the outgoing session but keeps its buffers and
-jobs alive in Neovim. Unloading is different: Sess asks before discarding
+jobs alive in Neovim. `:Sess workspace {dir}` also saves the outgoing workspace's
+session list before switching; `:Sess load` only switches sessions within the
+current workspace. Unloading is different: Sess asks before discarding
 unsaved edits or stopping jobs. Sess reports corrupt or incompatible records
 without deleting them. Keep the session store private and load only snapshots
 you trust: they execute Vimscript. Run `:checkhealth sess` if setup or loading
@@ -74,8 +79,9 @@ run repository-configured filters.
 
 By default (`sidebar.mode = "tabs"`), expanded sessions show tabs and any
 agents not already on a tab row. Set `sidebar.mode = "agents"` to hide tab rows.
-On startup, Sess restores the sidebar's last saved visibility; it starts
-closed if there is no saved preference.
+Sess reopens the sidebar on startup only if it was saved as open and you're
+not launching Neovim with a file (existing or new). Starting with a file leaves
+that preference unchanged. You can still open it with `:Sess sidebar`.
 
 Press `<CR>` or double-click an agent row to focus its window, even in
 another tab. If the buffer is hidden, Sess opens it in a new tab without
@@ -140,8 +146,10 @@ For example, open `nvim ~/project-1`, run `:Sess load ~/project-2`, and quit
 with project-2 current. Starting Neovim in project-1 reopens both sessions,
 with project-2 current and project-1 available through `:Sess last`. Opening
 project-2 directly selects its own workspace, not project-1's. `:cd`, `:tcd`,
-`:lcd`, and session operations never change the anchor once captured. If
-init code changes directories, call `setup()` first to use the original cwd
+`:lcd`, and ordinary session operations don't change the anchor; only an explicit
+`:Sess workspace` switch does. Manual workspace switching also works with
+`auto_resume = false`. If init code changes directories, call `setup()` first to
+use the original cwd
 for bare launches. Sess doesn't search parent directories or infer a Git root.
 
 On a first launch, Sess loads the exact directory's saved session or creates

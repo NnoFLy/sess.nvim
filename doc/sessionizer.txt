@@ -128,8 +128,9 @@ separate group for yours.
 
 Startup                                                        *sess-startup*
 
-auto_resume = true (the default) enables directory workspace restore and
-publication. Set it to false to disable both. Manual session operations
+auto_resume = true (the default) selects a workspace at launch. With
+auto_resume = false, |:Sess-workspace| can still select a workspace and
+let Sess save it. Ordinary session operations
 and auto_save are independent. The former smart_auto_load option is rejected.
 
 A bare nvim or neovide uses the working directory captured when setup()
@@ -147,7 +148,7 @@ and --cmd opt out. An option operand such as a config, log or ShaDa path
 beginning with + is not a command. After --, arguments are literal targets;
 a final -- without a target is fine. A native session or |:restart| takes
 precedence. Late setup has no catch-up startup. An unanchored launch stays
-unanchored, even after manual session operations.
+unanchored unless you explicitly switch workspaces with |:Sess-workspace|.
 
 Sess needs a verified empty editor for a bare launch, or the exact directory
 placeholder for a directory launch. The latter can be the initial directory
@@ -168,7 +169,7 @@ inside project-1 or opening that directory explicitly selects the same record.
 Loading project-2 from that editor adds its session to project-1's workspace;
 launching Neovim in project-2 selects a separate record. The anchor stays
 fixed across cwd changes and session operations, even when its own session
-is unloaded.
+is unloaded. Only an explicit workspace switch changes the anchor.
 
 What loads ~
 
@@ -242,6 +243,19 @@ publication. The managed adapter can pass its captured snapshot settings
 as exit(options) without changing the workspace binding. It returns the attempted workspace record or nil if no record
 was attempted. It never uses the working directory at exit to select a record.
 
+Manual entry points: >
+    local ok, err, result, diagnostics = api.resume.switch(directory)
+    local ok, err, anchors, diagnostics = api.resume.list()
+<
+switch() implements |:Sess-workspace| with an existing directory. It holds
+one lifecycle guard throughout and returns the same result fields as
+startup(). If no member commits, the old workspace stays selected. Partial
+replay commits the usable members and returns false with diagnostics; the
+incomplete workspace is not published. list() returns sorted absolute
+anchors for valid saved records with existing directories, plus diagnostics
+for skipped records. It does not source session snapshots. Both require
+setup() and return diagnostics rather than logging.
+
 ==============================================================================
 Commands                                                     *sess-commands*
 
@@ -262,6 +276,26 @@ Commands                                                     *sess-commands*
     Switching leaves the outgoing session active, including unsaved edits
     and running jobs. Returning to it restores its live view. To close
     resources owned only by that session, use |:Sess-unload| instead.
+
+:Sess workspace [directory]                             *:Sess-workspace*
+    Switch to the workspace anchored at an existing directory, relative or
+    absolute. For example, :Sess workspace ~/.config/nvim restores that
+    workspace's sessions, order, and selections. A missing workspace uses
+    the exact directory's saved session or creates one after a clean lookup.
+    An intentionally empty workspace opens with no active sessions. A
+    corrupt workspace is reported, not overwritten. Selecting the currently
+    bound anchor is a no-op.
+
+    Before switching, Sess saves the outgoing current snapshot and publishes
+    the outgoing workspace when eligible. A save failure stops the switch.
+    Sessions outside the new active list keep their live views, buffers, and
+    jobs in Neovim; switching does not unload them or write unsaved file
+    edits. All workspaces share a session catalog and snapshots. On exit,
+    workspace membership is saved under the newly selected anchor when
+    eligible. See |sess-resume| for partial restore and publication behavior.
+
+    Omit the directory to pick a saved workspace with Telescope. Use the
+    directory form to open a new workspace or to switch without Telescope.
 
 :Sess save                                                   *:Sess-save*
     Save only the current session's snapshot. Takes no arguments, never
@@ -540,8 +574,10 @@ Settings ~
 
   enabled          Enable the command and restore saved visibility on startup.
                    Without a saved preference, the sidebar starts closed.
-                   For exclude_filetypes (gitcommit by default), Sess skips
-                   automatic opening without changing the saved preference.
+                   Sess skips automatic opening when Neovim starts with a
+                   file argument (including a new file), or when the current
+                   filetype is in exclude_filetypes (gitcommit by default).
+                   Skipping does not change the saved preference.
                    You can still open it by hand. A disabled sidebar leaves
                    sidebar.json untouched.
   position         "left" or "right".
@@ -1545,15 +1581,15 @@ Supported hooks: >
     })
 <
 The create, load, unload and delete calls accept per-call { hooks = {...} }
-overrides. before_transition runs for create, load, unload, restore and
-current-session deletion. Throw an error to abort. The context contains
+overrides. before_transition runs for create, load, unload, restore, workspace
+switches and current-session deletion. Throw an error to abort. The context is
 { operation, session, current }, where current is the outgoing session or
 nil. Sess rechecks preconditions after the hook. Editor changes made by a
 hook are not transactional.
 
 after_operation runs after a successful create, load, save, unload, delete,
-restore, rename, pin, mark or unmark. It sees committed state and gets copies
-of the context records. An error adds a diagnostic without undoing the
+restore, rename, pin, mark, unmark or a committed workspace switch. It sees
+committed state and gets copies. Errors add diagnostics without undoing the
 operation. The transition guard remains held through hooks and events, so
 recursive lifecycle and agent mutations (including focus) return an
 in-progress error. Read-only queries are still allowed.
@@ -1561,13 +1597,19 @@ in-progress error. Read-only queries are still allowed.
 User events                                                    *sess-events*
 
     SessCreated SessLoaded SessSaved SessUnloaded SessDeleted SessRestored
-    SessRenamed SessPinned SessMarked SessUnmarked
+    SessRenamed SessPinned SessMarked SessUnmarked SessWorkspaceSwitched
 
 Read event.data for { operation, session, current }. operation is lowercase:
-create/load/save/unload/delete/restore/rename/pin/mark/unmark. Mark events
-also contain mark and session_id; replacement adds previous_id. current may
+create/load/save/unload/delete/restore/rename/pin/mark/unmark/workspace.
+Mark events also contain mark and session_id; replacement adds previous_id. current may
 be nil, and unmarking a stale mark may have a nil session. Changing a payload
 does not change Sess's owned state.
+
+For operation = "workspace", before_transition gets the destination anchor
+and a nil session. Loading or creating members still runs the usual hooks
+and events. After replay, SessWorkspaceSwitched and after_operation get
+anchor, previous_anchor (nil if unbound), complete (false for a committed
+partial restore), and session (the final current session or nil).
 
 Sess commits state, runs after_operation, then emits the User event. An
 outgoing save emits SessSaved before the destination operation. Create emits

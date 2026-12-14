@@ -5,6 +5,9 @@ local load = require("sess.lifecycle.load")
 local create = require("sess.lifecycle.create")
 local save = require("sess.lifecycle.save")
 local editor = require("sess.editor")
+local rollback = require("sess.lifecycle.editor_rollback")
+local observer = require("sess.lifecycle.observer")
+local paths = require("sess.path")
 
 local M = {}
 
@@ -32,7 +35,7 @@ local function resumable(id)
     return item
 end
 
-local function first_launch(anchor, context, is_safe, diagnostics)
+local function open_anchor_session(anchor, context, is_safe, diagnostics, prepare_switch)
     local item, err, warnings = catalog.get_by_path(anchor)
     vim.list_extend(diagnostics, warnings or {})
     if err then
@@ -40,9 +43,14 @@ local function first_launch(anchor, context, is_safe, diagnostics)
     end
     -- An unusable catalog entry is not evidence that the directory is absent.
     if not item and #diagnostics > 0 then
-        return false, "cannot create startup session: catalog contains unusable records"
+        return false, "cannot create session for workspace: catalog contains unusable records"
     end
-    if not is_safe() then
+    if prepare_switch then
+        local ready, reason = prepare_switch()
+        if not ready then
+            return false, reason
+        end
+    elseif not is_safe() then
         return false, "startup editor changed before workspace restore"
     end
     local ok, response = editor.preserve_startup(function(bufhidden)
@@ -51,9 +59,10 @@ local function first_launch(anchor, context, is_safe, diagnostics)
         return {
             transition(item or anchor, nil, {
                 hooks = context.hooks,
-                check_startup_editor = function()
+                workspace_anchor = prepare_switch and anchor or nil,
+                check_startup_editor = is_safe and function()
                     return is_safe(bufhidden)
-                end,
+                end or nil,
             }),
         }
     end)
@@ -64,7 +73,7 @@ local function first_launch(anchor, context, is_safe, diagnostics)
     return response[1], response[2]
 end
 
-local function replay(record, context, is_safe, diagnostics)
+local function replay(record, context, is_safe, diagnostics, prepare_switch)
     local ranks, available, complete = {}, {}, true
     local function skipped(id, err)
         complete = false
@@ -103,21 +112,31 @@ local function replay(record, context, is_safe, diagnostics)
     if not selected then
         return false, "could not restore any workspace sessions"
     end
-    if not is_safe() then
+    if prepare_switch then
+        local ready, reason = prepare_switch()
+        if not ready then
+            return false, reason
+        end
+    elseif not is_safe() then
         return false, "startup editor changed before workspace restore"
     end
     local protected, protection_err = editor.preserve_startup(function(bufhidden)
         local function check_startup_editor()
             -- After the first commit, the active session owns the layout.
-            return state.has_managed_sessions() or is_safe(bufhidden)
+            return not is_safe or state.has_managed_sessions() or is_safe(bufhidden)
         end
         local function restore(item)
             if not check_startup_editor() then
                 skipped(item.id, "startup editor changed before workspace restore")
                 return false
             end
+            local workspace_anchor
+            if prepare_switch and state.get_workspace_anchor() ~= record.anchor then
+                workspace_anchor = record.anchor
+            end
             local called, ok, err, _, warnings = pcall(load.run, item, nil, {
                 hooks = context.hooks,
+                workspace_anchor = workspace_anchor,
                 check_startup_editor = check_startup_editor,
                 resume = {
                     previous = previous and previous.id ~= item.id and previous or nil,
@@ -136,7 +155,10 @@ local function replay(record, context, is_safe, diagnostics)
                 restore(available[id])
             end
         end
-        if not restore(selected) then
+        if
+            not restore(selected)
+            and (not prepare_switch or state.get_workspace_anchor() == record.anchor)
+        then
             -- The selected snapshot passed preflight but failed to load. Switch
             -- to the first successful member whose live view can be selected.
             for _, item in ipairs(state.get_active_sessions()) do
@@ -167,7 +189,7 @@ function M.startup(anchor, is_safe, context)
             return false, err
         end
         if not record then
-            return first_launch(anchor, context, is_safe, diagnostics)
+            return open_anchor_session(anchor, context, is_safe, diagnostics)
         end
         if #record.active_ids == 0 then
             return true
@@ -187,6 +209,84 @@ function M.startup(anchor, is_safe, context)
     return true, nil, result(), diagnostics
 end
 
+local function publish(diagnostics)
+    local anchor = state.get_writable_workspace_anchor()
+    if not anchor then
+        return true
+    end
+    local record = state.get_workspace_record(anchor)
+    local ok, err, warning = storage.write_workspace(anchor, record)
+    if warning then
+        diagnostics[#diagnostics + 1] = warning
+    end
+    return ok, err, record
+end
+
+function M.switch(directory, context)
+    local anchor = paths.identity(directory)
+    if not anchor or vim.fn.isdirectory(anchor) ~= 1 then
+        return false, "workspace requires an existing directory: " .. tostring(directory)
+    end
+    local outgoing_anchor = state.get_workspace_anchor()
+    if anchor == outgoing_anchor then
+        return true, nil, result(), {}
+    end
+
+    local read_ok, read_err, record = storage.read_workspace(anchor)
+    if not read_ok then
+        return false, read_err
+    end
+    local diagnostics = {}
+    local function prepare()
+        local ready, reason = observer.before("workspace", nil, context.hooks, { anchor = anchor })
+        if not ready then
+            return false, reason
+        end
+        local saved, save_err, _, warnings = save.outgoing(context.hooks)
+        vim.list_extend(diagnostics, warnings or {})
+        if not saved then
+            return false, save_err
+        end
+        if state.has_managed_sessions() then
+            local published, publish_err = publish(diagnostics)
+            if not published then
+                return false, "failed to save outgoing workspace: " .. tostring(publish_err)
+            end
+        end
+        return true
+    end
+
+    local ok, err
+    if not record then
+        ok, err = open_anchor_session(anchor, context, nil, diagnostics, prepare)
+    elseif #record.active_ids > 0 then
+        ok, err = replay(record, context, nil, diagnostics, prepare)
+    else
+        ok, err = prepare()
+        if ok then
+            ok, err = rollback.change(function()
+                editor.empty(anchor, { reuse_clean = true })
+            end)
+            if ok then
+                state.switch_workspace(anchor)
+            end
+        end
+    end
+    if state.get_workspace_anchor() == anchor then
+        if ok then
+            state.allow_workspace_publication()
+        else
+            err = tostring(err) .. "; workspace changes will not be remembered for " .. anchor
+        end
+        observer.finish("workspace", state.get_current_session(), context.hooks, diagnostics, {
+            anchor = anchor,
+            previous_anchor = outgoing_anchor,
+            complete = ok,
+        })
+    end
+    return ok, err, result(), diagnostics
+end
+
 function M.exit(options, hooks)
     local diagnostics = {}
     if not state.has_managed_sessions() then
@@ -203,15 +303,7 @@ function M.exit(options, hooks)
             return false, err, nil, diagnostics
         end
     end
-    local anchor = state.get_writable_workspace_anchor()
-    if not anchor then
-        return true, nil, nil, diagnostics
-    end
-    local record = state.get_workspace_record(anchor)
-    local ok, err, warning = storage.write_workspace(anchor, record)
-    if warning then
-        diagnostics[#diagnostics + 1] = warning
-    end
+    local ok, err, record = publish(diagnostics)
     return ok, err, record, diagnostics
 end
 

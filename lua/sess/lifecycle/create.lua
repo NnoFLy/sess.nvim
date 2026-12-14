@@ -1,5 +1,6 @@
 local catalog = require("sess.session")
 local editor = require("sess.editor")
+local state = require("sess.state")
 local observer = require("sess.lifecycle.observer")
 local save = require("sess.lifecycle.save")
 local rollback = require("sess.lifecycle.editor_rollback")
@@ -43,7 +44,8 @@ function M.run(cwd, options, context)
         return false, err
     end
 
-    local saved, save_err, current, diagnostics = save.outgoing(callbacks)
+    local saved, save_err, current, diagnostics =
+        save.outgoing(callbacks, context.workspace_anchor ~= nil)
     if not saved then
         return false, save_err
     end
@@ -84,6 +86,9 @@ function M.run(cwd, options, context)
         return false, change_err
     end
 
+    if context.workspace_anchor then
+        state.switch_workspace(context.workspace_anchor)
+    end
     commit.activate(created, current)
     vim.list_extend(diagnostics, create_diagnostics)
     return observer.finish("create", created, callbacks, diagnostics)

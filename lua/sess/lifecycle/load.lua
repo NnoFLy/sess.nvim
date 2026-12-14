@@ -43,6 +43,11 @@ function M.run(destination, options, context, tab_id)
         if tab_id then
             return false, "selected tab is no longer available"
         end
+        if context.workspace_anchor then
+            state.switch_workspace(context.workspace_anchor)
+            local resume = context.resume or {}
+            commit.activate(current, resume.previous, resume.ranks)
+        end
         return true, nil, current, reconcile(current, lookup_diagnostics or {})
     end
 
@@ -87,7 +92,8 @@ function M.run(destination, options, context, tab_id)
         end
     end
 
-    local saved, save_err, outgoing_item, diagnostics = save.outgoing(callbacks)
+    local saved, save_err, outgoing_item, diagnostics =
+        save.outgoing(callbacks, context.workspace_anchor ~= nil)
     if not saved then
         return false, save_err
     end
@@ -137,6 +143,9 @@ function M.run(destination, options, context, tab_id)
 
     vim.list_extend(diagnostics, restore_diagnostics or {})
     item = save.touch(item, diagnostics)
+    if context.workspace_anchor then
+        state.switch_workspace(context.workspace_anchor)
+    end
     if context.resume then
         -- Replaying saved layouts does not count as switching sessions.
         outgoing_item = context.resume.previous

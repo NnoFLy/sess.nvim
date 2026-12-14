@@ -129,6 +129,23 @@ assert(vim.api.nvim_win_get_width(win) < 55)
 )
 fixture.equal({ version = 1, open = true, width = 55 }, vim.json.decode(contents()))
 
+assert(vim.fn.writefile({ "Existing file" }, fixture.root .. "/notes.txt") == 0)
+local saved_before_files = contents()
+for _, file in ipairs({ "notes.txt", "new.txt" }) do
+    launch(
+        ([[
+assert(vim.fn.expand("%%:t") == %q)
+assert(not sidebar.is_open())
+]]):format(file),
+        nil,
+        nil,
+        nil,
+        { args = { file } }
+    )
+    fixture.equal(saved_before_files, contents())
+end
+launch([[assert(sidebar.is_open())]], nil, nil, nil, { args = { fixture.directory("project") } })
+
 local commit_message = fixture.root .. "/COMMIT_EDITMSG"
 assert(vim.fn.writefile({ "Commit message" }, commit_message) == 0)
 local commit_editor = { args = { commit_message } }

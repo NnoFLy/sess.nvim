@@ -71,6 +71,12 @@ local specs = {
         completion = "mark",
         reports_failure = true,
     },
+    workspace = {
+        handler = commands.workspace,
+        max_args = 1,
+        completion = "path",
+        reports_failure = true,
+    },
 }
 
 local function command_available(name)

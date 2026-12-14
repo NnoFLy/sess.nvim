@@ -2,16 +2,20 @@ local state = require("sess.state")
 
 local M = {}
 
-function M.before(operation, item, callbacks)
+function M.before(operation, item, callbacks, details)
     if not callbacks.before_transition then
         return true
     end
 
-    local ok, err = pcall(callbacks.before_transition, {
+    local payload = {
         operation = operation,
         session = vim.deepcopy(item),
         current = state.get_current_session(),
-    })
+    }
+    for key, value in pairs(details or {}) do
+        payload[key] = vim.deepcopy(value)
+    end
+    local ok, err = pcall(callbacks.before_transition, payload)
 
     return ok, not ok and ("before_transition failed: " .. tostring(err)) or nil
 end
@@ -27,6 +31,7 @@ local events = {
     restore = "SessRestored",
     mark = "SessMarked",
     unmark = "SessUnmarked",
+    workspace = "SessWorkspaceSwitched",
 }
 
 -- State is committed before observers run. Their failures are diagnostics, not

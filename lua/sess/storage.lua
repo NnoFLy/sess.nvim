@@ -1314,8 +1314,7 @@ local function workspace_path(anchor)
     return join(join(root_path, "workspaces"), vim.fn.sha256(anchor) .. ".json")
 end
 
-local function open_workspace_dir(path, create)
-    local directory = vim.fs.dirname(path)
+local function open_workspace_dir(directory, create)
     local location = descriptor_mode and descriptor_path(root_fd, "workspaces") or directory
     if not descriptor_mode then
         local trusted, err = trusted_fallback_dir(root_path, "storage directory")
@@ -1362,7 +1361,7 @@ function M.read_workspace(anchor)
     if not path then
         return false, err
     end
-    local directory, directory_err = open_workspace_dir(path, false)
+    local directory, directory_err = open_workspace_dir(vim.fs.dirname(path), false)
     if not directory then
         return directory_err == nil, directory_err
     end
@@ -1375,6 +1374,72 @@ function M.read_workspace(anchor)
         end
     end
     return ok, read_err, record
+end
+
+local function inspect_workspace_entry(parent, name, fd)
+    local path = join(parent, name)
+    local record, reason, code = read_json(path, WORKSPACE_MAX_BYTES, fd)
+    local diagnostic_prefix = "cannot list workspace " .. name .. ": "
+    if not record then
+        if reason and code ~= "ENOENT" then
+            return nil, diagnostic_prefix .. reason
+        end
+        return nil
+    end
+
+    local anchor = type(record) == "table" and record.anchor or nil
+    if workspace_path(anchor) ~= path then
+        return nil, diagnostic_prefix .. "invalid workspace anchor or record filename"
+    end
+    local valid, validation_err = validate_workspace(record, anchor)
+    if not valid then
+        return nil, diagnostic_prefix .. validation_err
+    end
+    if vim.fn.isdirectory(anchor) ~= 1 then
+        return nil, "workspace directory does not exist: " .. anchor
+    end
+    return anchor
+end
+
+---@return boolean, string?, string[]?, string[]?
+function M.list_workspaces()
+    assert_initialized()
+    local parent = join(root_path, "workspaces")
+    local directory, err = open_workspace_dir(parent, false)
+    if not directory then
+        return err == nil, err, {}
+    end
+    local fd = descriptor_mode and directory or nil
+    local scan, scan_err = vim.uv.fs_scandir(fd and descriptor_path(fd) or directory)
+    local anchors, diagnostics = {}, {}
+    if scan then
+        while true do
+            local name = vim.uv.fs_scandir_next(scan)
+            if not name then
+                break
+            end
+            local hash = name:match("^([0-9a-f]+)%.json$")
+            if hash and #hash == 64 then
+                local anchor, diagnostic = inspect_workspace_entry(parent, name, fd)
+                if anchor then
+                    anchors[#anchors + 1] = anchor
+                elseif diagnostic then
+                    diagnostics[#diagnostics + 1] = diagnostic
+                end
+            end
+        end
+    end
+    if fd then
+        local closed, close_err = close_descriptor(fd, "workspaces directory")
+        if not closed then
+            return false, append_error(scan_err, close_err)
+        end
+    end
+    if not scan then
+        return false, "failed to list workspaces: " .. tostring(scan_err)
+    end
+    table.sort(anchors)
+    return true, nil, anchors, diagnostics
 end
 
 ---@param record Sess.WorkspaceRecord
@@ -1396,7 +1461,7 @@ function M.write_workspace(anchor, record)
     if #content > WORKSPACE_MAX_BYTES then
         return false, "workspace record exceeds its storage limit (1 MiB)"
     end
-    local directory, directory_err = open_workspace_dir(path, true)
+    local directory, directory_err = open_workspace_dir(vim.fs.dirname(path), true)
     if not directory then
         return false, directory_err
     end

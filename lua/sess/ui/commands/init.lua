@@ -1,4 +1,5 @@
 local sidebar = require("sess.ui.sidebar")
+local workspace = require("sess.ui.workspace")
 
 return {
     cleanup = require("sess.ui.commands.cleanup"),
@@ -23,4 +24,11 @@ return {
     unload = require("sess.ui.commands.unload"),
     unmark = require("sess.ui.commands.unmark"),
     sidebar = require("sess.ui.commands.sidebar"),
+    workspace = function(ctx)
+        local directory = ctx.args[1]
+        if directory then
+            return workspace.switch(directory)
+        end
+        return workspace.pick()
+    end,
 }

@@ -1796,6 +1796,13 @@ function M.setup_preferences(group, exclude_filetypes)
     if not saved.open then
         return
     end
+    -- Check startup targets before session restoration can replace the layout.
+    -- A missing target is a new file, not a directory launch.
+    for _, target in ipairs(vim.fn.argv(-1, -1)) do
+        if vim.fn.isdirectory(target) == 0 then
+            return
+        end
+    end
     return function()
         if not state.options.enabled or state.open then
             return
@@ -2117,7 +2124,13 @@ vim.api.nvim_create_autocmd("User", {
 
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
-    pattern = { "SessCreated", "SessUnloaded", "SessDeleted", "SessRenamed" },
+    pattern = {
+        "SessCreated",
+        "SessUnloaded",
+        "SessDeleted",
+        "SessRenamed",
+        "SessWorkspaceSwitched",
+    },
     callback = function(event)
         local session = type(event.data) == "table" and event.data.session
         if

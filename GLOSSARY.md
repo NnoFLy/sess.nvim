@@ -37,5 +37,5 @@ Reopening the last reported conversation in a replacement pane after confirming 
 The remembered active sessions, their order, and the current and previous selections for one anchor in one session store. A workspace shares the saved session catalog and snapshots with other workspaces; it does not contain editor state itself.
 
 **Anchor**:
-The normalized launch directory that selects a workspace. It stays fixed even when the editor changes working directory or switches, loads, or unloads sessions.
+The normalized directory that identifies a workspace. Launching in a directory or explicitly switching workspaces can select an anchor; changing directories or loading individual sessions does not.
 _Avoid_: All saved sessions, whole-editor snapshot

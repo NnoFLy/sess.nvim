@@ -415,7 +415,7 @@ explicit directory uses Neovim's initial argument. The adapter rechecks the
 verified empty editor or directory placeholder before binding the fixed
 normalized anchor in runtime state, independently of session selection. Late
 setup, native restart, uncertain layouts, and `auto_resume = false` don't
-bind a workspace. Manual operations never rebind it.
+automatically bind a workspace. Ordinary session operations never rebind it.
 
 The lifecycle tries the anchored record before the exact-directory catalog
 lookup. A missing record allows load/create on a clean lookup; an empty record
@@ -425,6 +425,16 @@ then uses the normal load transaction under one operation guard. It continues
 after individual failures, commits members in recorded order, and selects
 from successfully restored members if the recorded current cannot be loaded.
 After-operation diagnostics are distinct from replay failures.
+
+An explicit workspace switch shares the lookup and replay code. It saves the
+outgoing current snapshot and publishes eligible outgoing membership before
+changing the editor. The first successful member transition (or a protected
+empty layout) commits the new anchor and replaces active membership; normal
+member observers then see the destination state. Per-session live views and
+agents survive this change. A partial replay keeps successful transitions but
+leaves the destination ineligible for publication. The command and Telescope
+picker both go through the guarded resume API; the picker lists validated
+anchors without loading their snapshots.
 
 Managed exit applies the ordinary current-snapshot policy regardless of
 workspace eligibility. A required save must succeed before publication;

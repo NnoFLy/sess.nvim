@@ -156,6 +156,19 @@ function M.bind_workspace(anchor)
     state.workspace = { anchor = anchor, restoring = true, writable = false }
 end
 
+function M.get_workspace_anchor()
+    return state.workspace and state.workspace.anchor or nil
+end
+
+function M.switch_workspace(anchor)
+    -- Membership is workspace-local; live views, buffers, and agents are shared.
+    state.active_sessions = {}
+    M.set_current_session(nil)
+    M.set_prev_session(nil)
+    state.managed_instance = false
+    state.workspace = { anchor = anchor, restoring = false, writable = false }
+end
+
 function M.begin_workspace_restore(anchor)
     local workspace = state.workspace
     if not workspace or not workspace.restoring or workspace.anchor ~= anchor then

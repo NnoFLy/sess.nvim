@@ -67,15 +67,18 @@
 ---@field snapshot_error string?
 
 ---@class Sess.Operation
----@field operation "create"|"load"|"save"|"unload"|"delete"|"rename"|"pin"|"restore"|"mark"|"unmark"
----@field session Sess.Session? Nil when clearing a stale mark.
+---@field operation "create"|"load"|"save"|"unload"|"delete"|"rename"|"pin"|"restore"|"mark"|"unmark"|"workspace"
+---@field session Sess.Session? May be nil on mark or workspace operations.
+---@field anchor string? Destination anchor on workspace switches.
+---@field previous_anchor string? Outgoing anchor after a workspace switch, if bound.
+---@field complete boolean? Whether the destination was fully restored after a workspace switch.
 ---@field mark Sess.Mark? Mark/unmark operations only.
 ---@field session_id Sess.SessionId? Mark owner, even when stale.
 ---@field previous_id Sess.SessionId? Previous owner on mark replacement.
 ---@field current Sess.Session? Current before a pre-hook, after a post-hook/event.
 
 ---@class Sess.Hooks
----@field before_transition fun(context: Sess.Operation)? May throw to prevent create/load/unload/restore/current-delete.
+---@field before_transition fun(context: Sess.Operation)? May throw to prevent create/load/unload/restore/workspace/current-delete.
 ---@field after_operation fun(context: Sess.Operation)? Errors become diagnostics after success.
 
 ---@class Sess.OperationOpts

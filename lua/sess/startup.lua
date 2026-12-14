@@ -292,7 +292,9 @@ function M.setup(group, enabled, callback, after_startup)
         group = group,
         once = true,
         callback = function()
-            local should_load = is_safe() and not state.has_managed_sessions()
+            local should_load = is_safe()
+                and not state.has_managed_sessions()
+                and not state.get_workspace_anchor()
             if not should_load then
                 stop_listening(token)
                 if not after_startup then
@@ -309,6 +311,7 @@ function M.setup(group, enabled, callback, after_startup)
                     and not attempted
                     and is_safe()
                     and not state.has_managed_sessions()
+                    and not state.get_workspace_anchor()
                 then
                     attempted = true
                     state.bind_workspace(launch.anchor)
