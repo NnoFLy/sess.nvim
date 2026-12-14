@@ -1,8 +1,10 @@
 local sidebar = require("sess.ui.sidebar")
 
 return {
+    cleanup = require("sess.ui.commands.cleanup"),
     create = require("sess.ui.commands.create"),
     delete = require("sess.ui.commands.delete"),
+    delete_all = require("sess.ui.commands.delete_all"),
     last = require("sess.ui.commands.last"),
     mark = require("sess.ui.commands.mark"),
     move = function(ctx)

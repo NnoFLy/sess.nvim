@@ -6,6 +6,7 @@ local commands = require("sess.ui.commands")
 local M = {}
 
 local specs = {
+    cleanup = { handler = commands.cleanup, max_args = 0, reports_failure = true },
     create = {
         handler = commands.create,
         max_args = 1,
@@ -18,6 +19,7 @@ local specs = {
         completion = "session",
         reports_failure = true,
     },
+    ["delete-all"] = { handler = commands.delete_all, max_args = 0, reports_failure = true },
     last = { handler = commands.last, max_args = 0, reports_failure = true },
     list = { handler = commands.list, max_args = 0, reports_failure = true },
     load = {

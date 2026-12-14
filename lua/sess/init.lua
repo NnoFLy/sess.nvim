@@ -16,11 +16,13 @@ return {
 
     -- The user-facing entry point reports failures even when returns are ignored.
     setup = function(opts)
-        local ok, err = require("sess.api").opts.setup(opts)
+        local ok, err, diagnostics = require("sess.api").opts.setup(opts)
+        local log = require("sess.log")
         if not ok then
-            require("sess.log").error("Setup failed: " .. err)
+            log.error("Setup failed: " .. err)
         end
+        log.diagnostics(diagnostics)
 
-        return ok, err
+        return ok, err, diagnostics
     end,
 }

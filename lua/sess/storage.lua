@@ -1902,7 +1902,7 @@ local function parse_trash_key(key)
 end
 
 ---@param key string
----@return Sess.TrashEntry?, string?
+---@return Sess.TrashEntry?, string?, uv.fs_stat.result?
 local function read_trash_entry(key)
     local path, path_err = trash_entry_path(key)
     if not path then
@@ -1932,7 +1932,9 @@ local function read_trash_entry(key)
         return nil, validation_err
     end
 
-    return { key = key, id = id, metadata = valid_metadata, deleted_at = deleted_at }
+    return { key = key, id = id, metadata = valid_metadata, deleted_at = deleted_at },
+        nil,
+        entry_stat
 end
 
 ---@return Sess.TrashEntry[], string?, string[]
@@ -1980,7 +1982,8 @@ function M.read_trash(key)
     if not trusted then
         return nil, trust_err
     end
-    return read_trash_entry(key)
+    local entry, err = read_trash_entry(key)
+    return entry, err
 end
 
 ---@param key string
@@ -2286,6 +2289,76 @@ function M.with_create_lock(callback)
     end
 
     return first, second, third, fourth
+end
+
+-- Use the same lock as soft deletion and restoration. Only validated trash
+-- records are eligible; unknown or corrupt files are not aged out.
+---@param retention_days integer|false Validated setup option.
+---@return boolean, string?, integer, string[]
+function M.cleanup_trash(retention_days)
+    if retention_days == false then
+        return true, nil, 0, {}
+    end
+    local cutoff = os.time() - retention_days * 86400
+    local removed, diagnostics = 0, {}
+    local ok, err, _, lock_diagnostic = M.with_create_lock(function()
+        local entries, scan_err, issues = M.list_trash()
+        diagnostics = issues
+        if scan_err then
+            return false, scan_err
+        end
+        -- list_trash sorts newest first.
+        local oldest = entries[#entries]
+        if not oldest or oldest.deleted_at > cutoff then
+            return true
+        end
+
+        local parent, parent_err = open_storage_dir(trash_path())
+        if not parent then
+            return false, parent_err
+        end
+        local directory = descriptor_mode and descriptor_path(parent) or parent
+        local called, purge_err = pcall(function()
+            for _, entry in ipairs(entries) do
+                if entry.deleted_at <= cutoff then
+                    local fresh, read_err, entry_stat = read_trash_entry(entry.key)
+                    local path = join(directory, entry.key)
+                    local path_stat = vim.uv.fs_lstat(path)
+                    if
+                        not entry_stat
+                        or not vim.deep_equal(fresh, entry)
+                        or not path_stat
+                        or path_stat.type ~= "directory"
+                        or path_stat.dev ~= entry_stat.dev
+                        or path_stat.ino ~= entry_stat.ino
+                    then
+                        diagnostics[#diagnostics + 1] = "skipping trash entry "
+                            .. entry.key
+                            .. ": "
+                            .. (read_err or "entry changed during cleanup")
+                    elseif vim.fn.delete(path, "rf") ~= 0 then
+                        return "failed to permanently delete trash entry: " .. entry.key
+                    else
+                        removed = removed + 1
+                    end
+                end
+            end
+        end)
+        if descriptor_mode then
+            local closed, close_err = close_descriptor(parent, "trash directory")
+            if not closed then
+                purge_err = append_error(purge_err, close_err)
+            end
+        end
+        if not called or purge_err then
+            return false, purge_err
+        end
+        return true
+    end)
+    if lock_diagnostic then
+        diagnostics[#diagnostics + 1] = lock_diagnostic
+    end
+    return ok, err, removed, diagnostics
 end
 
 ---@param id Sess.SessionId

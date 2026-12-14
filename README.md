@@ -199,6 +199,7 @@ require("sess").setup({
         },
     },
     exclude_filetypes = { "gitcommit" },
+    trash_retention_days = false, -- keep trash indefinitely, or set a number of days
     marks = {
         enabled = true,
         keymaps = {
@@ -242,14 +243,23 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess save` | Save the current session snapshot. |
 | `:Sess last` | Return to the previous or most recently used session. |
 | `:Sess unload [target]` | Close resources owned only by that session. |
+| `:Sess delete [target]` | Move a saved session to trash. |
+| `:Sess delete-all` | Confirm and move all saved sessions, including pinned ones, to trash. |
+| `:Sess restore [target]` | Recover a saved snapshot from trash. |
+| `:Sess cleanup` | Permanently remove expired sessions from trash. |
 | `:Sess sidebar` | Toggle the native sidebar. |
 | `:Sess list` | Open the Telescope session picker. |
 | `:Sess term [command]` | Start a tmux-backed terminal. |
 | `:Sess terms [all]` | List running terminals for this session, or across sessions with `all`. |
 
 Use `:Sess pin [target]` and `:Sess rename [target] [name]` to organize sessions.
-`:Sess delete [target]` moves a session to trash; `:Sess restore [target]` recovers
-its snapshot. See `:help sess-commands` for target defaults and confirmations.
+`:Sess delete-all` stops at the first cancellation or error and leaves sessions
+it already moved in trash. Sess asks before removing persistent terminals and
+their history, which cannot be restored. See `:help sess-commands` for details.
+
+By default, Sess keeps trash indefinitely. Set `trash_retention_days = 30` to
+permanently remove trash at least 30 days old, including existing trash. Sess
+checks when you call setup or run `:Sess cleanup`.
 
 <details>
 <summary>Example keymaps for saving, picking, and switching back</summary>

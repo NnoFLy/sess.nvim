@@ -8,6 +8,7 @@ local unload = require("sess.lifecycle.unload")
 local save = require("sess.lifecycle.save")
 local marks = require("sess.lifecycle.marks")
 local target = require("sess.lifecycle.target")
+local storage = require("sess.storage")
 
 local M = {}
 
@@ -82,15 +83,34 @@ M.save = function(...)
         return false, "sess.nvim is not initialized; call setup() first"
     end
     local context = default_context()
-    return scope.wrap(function() return save.save(context.hooks) end, true)()
+    return scope.wrap(function()
+        return save.save(context.hooks)
+    end, true)()
 end
 M.unload = invoke(unload.run, true, function(destination, options)
-    if type(destination) == "table" and destination.id == nil and destination.metadata == nil and options == nil then
+    if
+        type(destination) == "table"
+        and destination.id == nil
+        and destination.metadata == nil
+        and options == nil
+    then
         options = destination
     end
     return context_for(options, { confirm = true })
 end, 3)
 M.delete = invoke(mutations.delete, true, option_builder(2, { confirm = true }), 3)
+M.delete_all =
+    invoke(mutations.delete_all, true, option_builder(1, { confirm = true, confirm_all = true }), 2)
+M.cleanup_deleted = invoke(
+    function(context)
+        return storage.cleanup_trash(context.retention)
+    end,
+    true,
+    function()
+        return { retention = opts.get().trash_retention_days }
+    end,
+    1
+)
 M.restore = invoke(mutations.restore, true, option_builder(2), 3)
 M.rename = invoke(mutations.rename, true, default_context, 3)
 M.toggle_pin = invoke(mutations.toggle_pin, true, default_context, 2)
@@ -157,14 +177,14 @@ M.preview = query(function(target)
         return false, err, nil, diagnostics or {}
     end
 
-    local storage = require("sess.storage")
     local snapshot_status, snapshot_err = storage.inspect_snapshot(item.id)
-    return true, nil, {
+    local preview = {
         session = item,
         snapshot_status = snapshot_status,
         snapshot_available = snapshot_status == "available",
         snapshot_error = snapshot_err,
-    }, diagnostics or {}
+    }
+    return true, nil, preview, diagnostics or {}
 end)
 
 for name, catalog_query in pairs({

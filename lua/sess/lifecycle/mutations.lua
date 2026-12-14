@@ -49,7 +49,7 @@ function M.restore(destination, options, context)
     return observer.finish("restore", restored, callbacks, diagnostics)
 end
 
-function M.delete(destination, options, context)
+function M.delete(destination, options, context, expected_identity)
     local callbacks = context.hooks
     if options and options.confirm ~= nil and type(options.confirm) ~= "function" then
         return false, "delete confirm must be a function"
@@ -62,6 +62,9 @@ function M.delete(destination, options, context)
     local identity, identity_err = storage.session_identity(item.id)
     if not identity then
         return false, identity_err
+    end
+    if expected_identity and not vim.deep_equal(identity, expected_identity) then
+        return false, "session changed during bulk deletion: " .. item.id
     end
 
     local is_current = state.is_current_session(item.id)
@@ -156,6 +159,53 @@ function M.delete(destination, options, context)
     end
 
     return observer.finish("delete", item, callbacks, diagnostics)
+end
+
+function M.delete_all(options, context)
+    options = options or {}
+    if options.confirm ~= nil and type(options.confirm) ~= "function" then
+        return false, "delete confirm must be a function"
+    end
+    if options.confirm_all ~= nil and type(options.confirm_all) ~= "function" then
+        return false, "confirm_all must be a function"
+    end
+
+    local items, list_err, diagnostics = catalog.list()
+    if list_err or #items == 0 then
+        return not list_err, list_err, 0, diagnostics
+    end
+
+    local targets, current = {}, nil
+    for _, item in ipairs(items) do
+        local identity, identity_err = storage.session_identity(item.id)
+        if not identity then
+            return false, identity_err, 0, diagnostics
+        end
+        local entry = { item = item, identity = identity }
+        if state.is_current_session(item.id) then
+            current = entry
+        else
+            targets[#targets + 1] = entry
+        end
+    end
+    -- Keep the live editor in place until the other sessions are deleted.
+    if current then
+        targets[#targets + 1] = current
+    end
+
+    if options.confirm_all and options.confirm_all(#targets) ~= true then
+        return false, "delete cancelled", 0, diagnostics
+    end
+
+    for index, entry in ipairs(targets) do
+        local called, ok, err, _, issues =
+            pcall(M.delete, entry.item, options, context, entry.identity)
+        append_unique(diagnostics, issues)
+        if not called or not ok then
+            return false, called and err or tostring(ok), index - 1, diagnostics
+        end
+    end
+    return true, nil, #targets, diagnostics
 end
 
 function M.rename(destination, name, context)

@@ -13,6 +13,7 @@ local defaults = {
     log_level = "info",
     exclude_filetypes = { "gitcommit" },
     store_path = vim.fn.stdpath("data") .. "/sess.nvim",
+    trash_retention_days = false,
     hooks = {},
     integrations = {
         git = { enabled = true },
@@ -459,7 +460,15 @@ function M.setup(user_opts)
         return false, err
     end
 
-    local called, ok, storage_err = pcall(require("sess.storage").init, candidate.store_path)
+    local retention = candidate.trash_retention_days
+    if
+        retention ~= false and (type(retention) ~= "number" or retention < 1 or retention % 1 ~= 0)
+    then
+        return false, "trash_retention_days must be false or a positive integer"
+    end
+
+    local storage = require("sess.storage")
+    local called, ok, storage_err = pcall(storage.init, candidate.store_path)
     if not called then
         return false, tostring(ok)
     end
@@ -484,7 +493,19 @@ function M.setup(user_opts)
     end
     require("sess.autocmd").setup(candidate)
 
-    return true
+    if retention == false then
+        return true, nil, {}
+    end
+
+    local cleaned, cleanup_err, removed, diagnostics = storage.cleanup_trash(retention)
+    if not cleaned then
+        diagnostics[#diagnostics + 1] = ("Trash cleanup stopped after removing %d session(s): %s"):format(
+            removed,
+            cleanup_err
+        )
+    end
+
+    return true, nil, diagnostics
 end
 
 function M.is_setup()

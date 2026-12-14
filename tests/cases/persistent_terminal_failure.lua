@@ -103,6 +103,24 @@ local ok, err = xpcall(function()
     assert(loaded and warnings[1]:match("discovery failed"), load_err)
     vim.system = system
 
+    local count
+    deleted, delete_err, count = api.session.delete_all()
+    assert(
+        not deleted and delete_err:match("persistent terminal confirmation required"),
+        delete_err
+    )
+    fixture.equal(0, count)
+    deleted, delete_err, count = api.session.delete_all({
+        confirm = function(request)
+            fixture.equal("delete", request.operation)
+            fixture.equal(record.id, request.terminals[1].id)
+            return "cancel"
+        end,
+    })
+    assert(not deleted and delete_err == "delete cancelled", delete_err)
+    fixture.equal(0, count)
+    assert(api.session.get("owner") and tmux.resolve(record))
+
     local added
     deleted, delete_err = api.session.delete("owner", {
         confirm = function()

@@ -55,6 +55,7 @@ use the defaults below. Unknown options are rejected.
         exclude_filetypes = { "gitcommit" },
         log_level = "info", -- debug | info | warn | error
         store_path = vim.fn.stdpath("data") .. "/sess.nvim",
+        trash_retention_days = false,
         hooks = {},
         marks = {
             enabled = true,
@@ -108,6 +109,13 @@ use the defaults below. Unknown options are rejected.
 paths supplies directories and glob patterns to the picker. store_path is
 where Sess keeps its snapshots and records; keep it private. See
 |sess-persistence| for what a snapshot can execute.
+
+trash_retention_days defaults to false and keeps deleted sessions indefinitely.
+Set it to a positive integer to purge trash records after that many 24-hour
+periods, including records already in trash. Cleanup runs at setup and on
+|:Sess-cleanup|, not on a timer. Sess skips invalid or untrusted records and
+reports them as diagnostics. Cleanup failures at setup also produce diagnostics
+but do not prevent Sess from starting.
 
 auto_save controls whether Sess saves the current session snapshot on exit
 (default: true). Sess skips that save if the current buffer's filetype is in
@@ -303,6 +311,18 @@ Commands                                                     *sess-commands*
     Sess stops or removes them and their history. Ordinary buffers and jobs
     stay alive. Deleting the current session returns to the previous one if
     available and clears |:Sess-last|.
+
+:Sess delete-all                                            *:Sess-delete-all*
+    Confirm and move all readable saved sessions, including pinned sessions,
+    to trash. The current session is handled last. Persistent terminals
+    still require separate confirmation. The command stops at the first
+    cancellation or error and reports how many sessions it already moved;
+    it does not roll back earlier deletions.
+
+:Sess cleanup                                              *:Sess-cleanup*
+    Permanently remove expired trash records using trash_retention_days.
+    Does nothing when retention is disabled. Neither saved sessions nor
+    unexpired trash records are removed.
 
 :Sess restore [target]                                       *:Sess-restore*
     Restore a deleted session by name, ID or trash key. With no target,
@@ -1259,6 +1279,20 @@ api.session.delete(target?, opts?)               *sess-api.session.delete*
     session exists or the load fails, the editor stays detached. A load
     failure is a diagnostic on the successful removal.
 
+api.session.delete_all(opts?)                   *sess-api.session.delete_all*
+    Return (ok, err, count, diagnostics). The count includes all sessions
+    moved to trash before cancellation or failure. Take a snapshot of readable
+    saved sessions, including pinned sessions, then delete them one at a time,
+    leaving the current session until last. Skip corrupt records with diagnostics.
+    An empty catalog succeeds with count 0.
+
+    opts accepts hooks and the same terminal confirm callback as delete().
+    The optional confirm_all(count) callback runs once before deletion and
+    must return true to proceed; otherwise the call returns false and
+    "delete cancelled". Each successful deletion uses the normal delete
+    hooks and events. The batch stops at the first cancellation or failure
+    without undoing completed deletions.
+
 Persistent terminal confirmation                           *sess-term-confirm*
 
     For either operation, confirm(request) receives a deep copy of:
@@ -1267,8 +1301,9 @@ Persistent terminal confirmation                           *sess-term-confirm*
     Each terminal record has id, owner and running. For completed workloads
     it also has status (exit code) or signal. The other fields identify the
     tmux target. Return "stop" to approve the listed work. Any other answer
-    cancels the entire operation and returns false, "unload cancelled" or
-    "delete cancelled". Unload asks only about running workloads and keeps
+    cancels the unload or deletion and returns false, "unload cancelled" or
+    "delete cancelled". This stops a delete_all() batch without undoing any
+    earlier deletions. Unload asks only about running workloads and keeps
     history. Delete asks about all terminals and removes their history.
     The caller provides any UI.
 
@@ -1276,11 +1311,18 @@ api.session.list_deleted()                     *sess-api.session.list_deleted*
     Return (ok, err, records, diagnostics), skipping invalid and unsupported
     trash records. This does not change storage or editor state.
 
+api.session.cleanup_deleted()              *sess-api.session.cleanup_deleted*
+    Apply the configured trash retention policy. Return (ok, err, count,
+    diagnostics). The count includes all records permanently removed before
+    any error and is 0 when retention is disabled. Skip invalid or untrusted
+    trash records with diagnostics. Cleanup leaves the editor unchanged and
+    does not run session hooks or events.
+
 api.session.restore(target, opts?)               *sess-api.session.restore*
     Restore by deleted name, original ID or unique trash key. opts accepts
     hooks. Ambiguous targets and conflicts with existing IDs, names or project
-    paths fail. Valid older records remain recoverable. This does not load
-    the session or change runtime state. A successful result contains the
+    paths fail. Records remain recoverable until cleanup removes them.
+    This does not load the session or change runtime state. Success returns the
     restored session and diagnostics for unrelated skipped records.
 
 Rename, pin and marks ~
@@ -1416,8 +1458,9 @@ Picker items                                                  *sess-api.items*
     healthy sessions and configured directories. The UI reports diagnostics.
 
 Configuration API                                              *sess-api.opts*
-    api.opts.setup(opts) configures without logging and returns (ok, err).
-    require("sess").setup(opts) logs setup failures for interactive use.
+    api.opts.setup(opts) configures without logging and returns (ok, err,
+    diagnostics). require("sess").setup(opts) also logs failures and
+    diagnostics for interactive use.
     api.opts.get() returns a defensive copy; api.opts.is_setup() returns a
     boolean.
 

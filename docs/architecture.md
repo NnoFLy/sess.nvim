@@ -457,7 +457,16 @@ After confirmation, stop running workloads and remove the confirmed panes and
 their history before moving the session record to trash. A failure before that
 move keeps the session record and reports the terminal effects already applied.
 Restoration only recovers the Sess record and its editor snapshot. Current-state
-changes and existing lifecycle events follow the storage commit.
+changes and existing lifecycle events follow the storage commit. Bulk deletion
+runs the regular delete lifecycle for each record within one mutation scope.
+It confirms against a catalog snapshot, checks each directory's identity again,
+and stops at the first failure without rolling back earlier commits.
+
+Trash retention is opt-in. Setup and explicit cleanup use the deletion timestamp
+in each trash key and share the catalog lock with delete and restore. Cleanup
+purges only validated, expired records without changing the editor or notifying
+observers. Skipped entries and cleanup failures are reported separately from
+session setup and lifecycle results.
 
 ## Observer model
 
