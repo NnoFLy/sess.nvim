@@ -23,7 +23,7 @@ end
 local interval = 10
 assert(api.opts.setup({
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     sidebar = { enabled = false },
     tabline = { enabled = false },

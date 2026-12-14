@@ -8,7 +8,7 @@ Replace global resume behavior outright. Directory workspaces are the default, n
 
 ## Workspace contract
 
-A **workspace** is the resume state for one directory in one session store. Its **anchor** is the exact directory the user launched Neovim in or explicitly opened. Capture it before any session changes the working directory. Keep it fixed until exit, even after `:cd`, `:tcd`, `:lcd`, session switches, or unloading the session for the anchor itself.
+A **workspace** is the resume state for one directory in one session store. Its **anchor** is the exact directory the user explicitly opened, or the working directory at Sess setup for a bare launch. Neovim does not expose a separate launch cwd after init code changes it; configure Sess before such changes to anchor bare launches to the original cwd. Keep the captured anchor fixed until exit, even after `:cd`, `:tcd`, `:lcd`, session switches, or unloading the session for the anchor itself.
 
 Only the anchor selects a workspace. Opening project-2 directly resumes project-2's own workspace, even if project-1 remembers it as a member. `:Sess load ~/project-2` loads just that session into the current workspace. It never imports another workspace or changes the anchor.
 
@@ -18,7 +18,7 @@ Workspaces share the session catalog and the latest snapshot of each session. Th
 
 | Launch | Anchor |
 | --- | --- |
-| `nvim` or `neovide` without targets | Initial working directory |
+| `nvim` or `neovide` without targets | Working directory when Sess runs `setup()` |
 | `nvim .` or `nvim path/to/project` | Explicit directory resolved against the initial working directory |
 | File, new file, multiple targets, stdin, startup commands, native session, or uncertain layout | None |
 

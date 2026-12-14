@@ -238,7 +238,7 @@ function probe.setup_plugin(create)
     local api = require("sess.api")
     require("sess").setup({
         store_path = vim.env.SESS_PROBE_CWD .. "/store",
-        smart_auto_load = "none",
+        auto_resume = false,
         auto_save = true,
         sidebar = { enabled = false },
         tabline = { enabled = false },

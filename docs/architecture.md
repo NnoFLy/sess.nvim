@@ -235,7 +235,7 @@ before adding a background observer.
 
 ### Storage
 
-Storage owns the on-disk representation, including metadata, snapshots, session directories, deleted-session entries, the `marks.json` registry, the `resume.json` selection, and the `sidebar.json` preferences. It is responsible for:
+Storage owns the on-disk representation, including metadata, snapshots, session directories, deleted-session entries, the `marks.json` registry, the anchor-keyed `workspaces/` records, and the `sidebar.json` preferences. It is responsible for:
 
 - validating filesystem-derived identifiers;
 - creating private directories;
@@ -409,37 +409,34 @@ conversation recovery requires a separate picker action.
 
 ### Startup resume and exit
 
-The default `smart_auto_load = "auto"` chooses once between active-set
-restoration (bare launch), exact-directory restoration (one existing directory
-argument), and no startup mutation. The startup adapter owns argv, stdin and
-typed-input provenance, resolution against Neovim's original file arguments
-(`v:argf`), and recognition of untouched directory placeholders. It passes the
-normalized absolute target to an internal lifecycle entry point without
-changing cwd for lookup. Both a matched directory load and a creation on a
-clean miss require a verified layout at the deferred attempt and again after
-the before-transition hook, before the editor changes. Third-party explorer
-state is not a placeholder. Late setup never catches up. Explicit `none`, `current` (the
-old default), and `all` retain their existing startup behavior; `current`
-uses exact normalized cwd lookup and only creates in an empty editor.
+The startup adapter classifies argv and checks stdin, typed input, native
+state, and the editor layout. A bare launch captures the cwd at setup; an
+explicit directory uses Neovim's initial argument. The adapter rechecks the
+verified empty editor or directory placeholder before binding the fixed
+normalized anchor in runtime state, independently of session selection. Late
+setup, native restart, uncertain layouts, and `auto_resume = false` don't
+bind a workspace. Manual operations never rebind it.
 
-Active-set restoration reads the remembered selection, not every saved
-session. It restores survivors in recorded order with the recorded current
-(or deterministic first survivor) last. First launch without history, or
-empty or wholly unusable history, never falls back to creation. Structural
-snapshot inspection does not execute Vimscript; an ordinary load still
-sources a trusted-store snapshot and retains its existing rollback limits.
+The lifecycle tries the anchored record before the exact-directory catalog
+lookup. A missing record allows load/create on a clean lookup; an empty record
+is a no-op. Unreadable records and partial or failed restores leave the run
+ineligible for publication. Replay preflights IDs without sourcing snapshots,
+then uses the normal load transaction under one operation guard. It continues
+after individual failures, commits members in recorded order, and selects
+from successfully restored members if the recorded current cannot be loaded.
+After-operation diagnostics are distinct from replay failures.
 
-Every managed exit applies the same snapshot policy. A required save must
-succeed before publication. `auto_save = false` and excluded filetypes skip
-the snapshot save, not publication. In auto mode, only a bare launch may
-publish the record. Session membership, cwd and later setup do not change
-that permission. Explicit modes retain managed-exit publication. Instances
-that never managed a session write nothing. An authorized exit can publish
-the first workspace or an empty active set. The last successful whole-record
-write wins. Snapshots are shared and written separately from the selection
-record, which does not preserve historical snapshots. Persistence errors and
-diagnostics reach the adapter, exit logging is synchronous, and actual exit
-saves suppress UI observers.
+Managed exit applies the ordinary current-snapshot policy regardless of
+workspace eligibility. A required save must succeed before publication;
+`auto_save = false` and excluded filetypes skip only the snapshot save. A
+writable workspace publishes if the editor managed a session, including an
+empty membership after intentional unload. Storage validates the exact anchor
+and ID/selection invariants, opens the trusted workspace directory, and
+atomically replaces a single SHA-256-keyed record. Concurrent directories
+never replace one another's records; same-anchor last successful publication
+wins without merging. Snapshot saves are separate and shared. Legacy
+`resume.json` is ignored. Exit errors and diagnostics reach the adapter, and
+real exit saves suppress observers.
 
 ### Unload
 

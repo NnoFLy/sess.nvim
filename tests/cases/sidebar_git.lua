@@ -59,7 +59,7 @@ local setup, err = api.opts.setup({ integrations = { git = { enabled = "yes" } }
 assert(not setup and err:find("integrations.git.enabled", 1, true))
 assert(require("sess").setup({
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
 }))
 sidebar.configure({ width = 60, mode = "agents", refresh_interval = 60000 })
@@ -176,7 +176,7 @@ check(function()
     local root = vim.env.SESS_TEST_ROOT
     assert(require("sess").setup({
         store_path = root .. "/store",
-        smart_auto_load = "none",
+        auto_resume = false,
     }))
     local item = assert(require("sess.session").get("repo"))
     require("sess.state").add_active_session(item)
@@ -200,7 +200,7 @@ check(function()
     local root = vim.env.SESS_TEST_ROOT
     assert(require("sess").setup({
         store_path = root .. "/store",
-        smart_auto_load = "none",
+        auto_resume = false,
         integrations = { git = { enabled = false } },
     }))
     local probed = false

@@ -4,7 +4,7 @@ local function start(store, before, assertions)
 local root = vim.env.SESS_TEST_ROOT
 %s
 assert(require("sess").setup({ store_path = root .. "/%s", auto_save = false,
-    smart_auto_load = "current", tabline = { enabled = false } }))
+    tabline = { enabled = false } }))
 local api = require("sess.api")
 vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.defer_fn(function()
     check(function()
@@ -61,7 +61,7 @@ assert(failed.stderr:find("injected catalog failure", 1, true))
 -- Prepare ambiguous metadata on disk, then let genuine startup resolve it.
 fixture.startup([[
 local root = vim.env.SESS_TEST_ROOT
-assert(require("sess").setup({ store_path = root .. "/ambiguous", smart_auto_load = "none", auto_save = false }))
+assert(require("sess").setup({ store_path = root .. "/ambiguous", auto_resume = false, auto_save = false }))
 local api = require("sess.api")
 vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.schedule(function() check(function()
 assert(api.session.create(root, { id = "a" }))
@@ -84,8 +84,7 @@ assert(#select(3, api.session.list()) == 2)
 assert(ambiguous.stderr:find("ambiguous", 1, true))
 
 -- A matched session with a missing snapshot is an error, never a replacement.
-local record =
-    vim.json.decode(table.concat(vim.fn.readfile(fixture.root .. "/store/resume.json"), "\n"))
+local record = vim.json.decode(table.concat(vim.fn.readfile(fixture.workspace_path()), "\n"))
 local id = record.current_id
 assert(vim.uv.fs_unlink(fixture.root .. "/store/sessions/" .. id .. "/session.vim"))
 local unavailable = start(
@@ -120,10 +119,9 @@ vim.api.nvim_create_autocmd("User", { pattern = { "SessCreated", "SessLoaded" },
         string.format(
             [[
 local root = vim.env.SESS_TEST_ROOT
-local hooks
 %s
 assert(require("sess").setup({ store_path = root .. "/auto", auto_save = false,
-    tabline = { enabled = false }, hooks = hooks }))
+    tabline = { enabled = false } }))
 local api = require("sess.api")
 local function observe()
     check(function()
@@ -201,71 +199,6 @@ vim.fn.writefile({ api.state.current().id }, root .. "/customized-id")
 auto_start({ customized }, netrw_wipe, assert_directory(customized) .. [[
 assert(api.state.current().id == vim.fn.readfile(root .. "/customized-id")[1])
 ]], { cwd = launch, plugins = true })
-
--- A startup mode call cannot opt into the adapter's directory placeholder exemption.
-fixture.startup([[
-local root = vim.env.SESS_TEST_ROOT
-assert(require("sess").setup({ store_path = root .. "/direct", smart_auto_load = "none" }))
-vim.api.nvim_create_autocmd("VimEnter", { callback = function() check(function()
-    local api = require("sess.api")
-    vim.cmd.split()
-    assert(api.resume.startup("current", root .. "/launch"))
-    assert(api.state.current() == nil and #vim.api.nvim_list_wins() == 2)
-end) end })
-]])
-
--- Neither create nor load can replace work introduced by a before hook.
-for _, path in ipairs({ target, fixture.directory("hook-created split") }) do
-    local guarded = auto_start(
-        { path },
-        [[
-local hook_window
-hooks = { before_transition = function()
-    vim.cmd.split()
-    hook_window = vim.api.nvim_get_current_win()
-end }
-]],
-        [[
-assert(api.state.current() == nil)
-assert(hook_window and vim.api.nvim_win_is_valid(hook_window))
-assert(#vim.api.nvim_list_wins() == 2)
-assert(#select(3, api.session.list()) == 5)
-]],
-        { cwd = launch, expect_no_session = true }
-    )
-    assert(guarded.stderr:find("startup directory layout changed", 1, true), guarded.stderr)
-end
-
--- A rewritten argument list and the renamed buffer 1 cannot impersonate the launch target.
-auto_start(
-    { "../target space" },
-    [[
-vim.api.nvim_buf_set_name(0, root .. "/launch")
-vim.cmd.argdelete("*")
-vim.cmd.argadd(root .. "/launch")
-assert(vim.fn.argc(-1) == 1 and vim.api.nvim_get_current_buf() == 1)
-]],
-    [[assert(api.state.current() == nil)]],
-    { cwd = launch, expect_no_session = true }
-)
-
--- Moving away from the initial netrw entry counts as a changed layout.
-auto_start(
-    { netrw },
-    netrw_init
-        .. [[
-
-vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.schedule(function()
-    assert(vim.bo.filetype == "netrw" and vim.w.netrw_bannercnt > 1)
-    vim.api.nvim_win_set_cursor(0, { 1, 0 })
-end) end })
-]],
-    [[
-assert(api.state.current() == nil)
-assert(vim.bo.filetype == "netrw" and vim.api.nvim_win_get_cursor(0)[1] == 1)
-]],
-    { cwd = launch, plugins = true, expect_no_session = true }
-)
 
 -- A corrupt catalog miss is not permission to create a replacement context.
 local metadata = fixture.root

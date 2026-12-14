@@ -1,7 +1,7 @@
 local sess = require("sess")
 assert(sess.setup({
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     sidebar = { active_expand = "current", refresh_interval = 60000 },
     tabline = { enabled = false },
@@ -9,7 +9,6 @@ assert(sess.setup({
 
 local api = require("sess.api")
 local sidebar = require("sess.ui.sidebar")
-local storage = require("sess.storage")
 require("sess.ui.command").setup()
 
 assert(sess.next_session())
@@ -107,8 +106,6 @@ assert(not sidebar.is_open())
 key("<C-M-j>")
 fixture.equal("charlie", api.state.current().id)
 
-assert(api.resume.exit())
-local ok, err, resume = storage.read_resume()
-assert(ok, err)
-fixture.equal({ "alpha", "bravo", "charlie" }, resume.active_ids)
-fixture.equal("charlie", resume.current_id)
+local record = require("sess.state").get_workspace_record(fixture.root)
+fixture.equal({ "alpha", "bravo", "charlie" }, record.active_ids)
+fixture.equal("charlie", record.current_id)

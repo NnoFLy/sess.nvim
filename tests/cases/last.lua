@@ -15,7 +15,7 @@ for item, last_used_at in pairs({ [a.id] = 100, [b.id] = 200, [c.id] = 300 }) do
     assert(storage.write_metadata(item, metadata))
 end
 
--- A fresh process has a current session after smart auto-load but no in-memory
+-- A fresh process has a current session after directory startup but no in-memory
 -- previous session. :Sess last should use the persisted order in that case.
 state.set_prev_session(nil)
 vim.notify = function() end
@@ -37,8 +37,8 @@ fixture.equal(false, ok)
 fixture.equal("no previous session", err)
 vim.cmd("Sess last")
 fixture.equal(b.id, api.state.current().id)
-assert(api.resume.exit())
-assert(api.resume.startup("all"))
+local resumed, resume_err = api.resume.startup(fixture.root)
+assert(not resumed and resume_err:find("startup adapter", 1, true))
 fixture.equal(b.id, api.state.current().id)
 fixture.equal(nil, api.state.prev())
 ok, err = api.session.last()
@@ -51,14 +51,12 @@ fixture.equal(b.id, api.state.current().id)
 local setup = [[
 assert(require("sess").setup({
     store_path = vim.env.SESS_TEST_ROOT .. "/restart-store",
-    smart_auto_load = "all",
     auto_save = false,
 }))
 local api = require("sess.api")
 ]]
 fixture.startup(setup .. [[
-vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.schedule(function()
-    check(function()
+after_startup(function()
         for _, id in ipairs({ "a", "b", "c" }) do
             local path = vim.env.SESS_TEST_ROOT .. "/" .. id
             vim.fn.mkdir(path, "p")
@@ -67,8 +65,7 @@ vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.schedule(fun
         assert(api.session.load("b"))
         assert(api.session.load("a"))
         assert(api.state.prev().id == "b")
-    end)
-end) end })
+end)
 ]])
 
 fixture.startup(setup .. [[

@@ -43,16 +43,8 @@ function M.setup(opts)
             end
         end
     end
-    local start_directory = require("sess.lifecycle.operation_scope").wrap(
-        require("sess.lifecycle.resume").startup_directory,
-        true
-    )
-    require("sess.startup").setup(group, opts.smart_auto_load, function(mode, directory, recheck)
-        if directory then
-            report(start_directory(directory, opts.hooks, recheck))
-        else
-            report(require("sess.api.resume").startup(mode))
-        end
+    require("sess.startup").setup(group, opts.auto_resume, function(anchor, is_safe)
+        report(require("sess.api.resume").startup(anchor, is_safe))
     end, after_startup)
 
     vim.api.nvim_create_autocmd("VimLeavePre", {

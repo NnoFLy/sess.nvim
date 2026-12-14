@@ -7,13 +7,10 @@ vim.fn.writefile(
     vim.split(
         [[
 vim.opt.runtimepath:prepend(vim.env.SESS_TEST_REPO)
--- Model a supported embedded launch for auto; the test supplies its UI.
-vim.g.neovide = true
 local root = vim.env.SESS_TEST_ROOT
 local api = require("sess.api")
 assert(require("sess").setup({
     store_path = root .. "/store",
-    smart_auto_load = vim.env.SESS_TEST_STARTUP_MODE,
     sidebar = { enabled = false },
     tabline = { enabled = false },
 }))
@@ -21,8 +18,8 @@ assert(require("sess").setup({
 vim.api.nvim_create_autocmd("VimEnter", {
     callback = function()
         if vim.v.startreason == "normal" then
-            vim.schedule(function()
-                assert(api.session.create(root, { id = "first" }))
+            vim.defer_fn(function()
+                vim.fn.writefile({ assert(api.state.current()).id }, root .. "/first")
                 vim.fn.mkdir(root .. "/second", "p")
                 assert(api.session.create(root .. "/second", { id = "second" }))
                 vim.fn.writefile({ "last session" }, root .. "/second/file.txt")
@@ -32,7 +29,7 @@ vim.api.nvim_create_autocmd("VimEnter", {
                     vim.cmd.mksession(vim.fn.fnameescape(root .. "/external/second/session.vim"))
                 end
                 vim.cmd.restart()
-            end)
+            end, 100)
         else
             vim.defer_fn(function()
                 vim.fn.writefile({ vim.json.encode({
@@ -42,10 +39,9 @@ vim.api.nvim_create_autocmd("VimEnter", {
                     active = vim.tbl_map(function(item) return item.id end, api.state.active()),
                     line = vim.api.nvim_get_current_line(),
                 }) }, root .. "/result")
-                if vim.env.SESS_TEST_EXTERNAL_SESSION == "1" then
-                    local ok, err = api.session.load("first")
-                    if not ok then io.stderr:write(err); vim.cmd("cquit 1"); return end
-                end
+                local first = vim.fn.readfile(root .. "/first")[1]
+                local ok, err = api.session.load(first)
+                if not ok then io.stderr:write(err); vim.cmd("cquit 1"); return end
                 vim.cmd.qa()
             end, 100)
         end
@@ -58,7 +54,7 @@ vim.api.nvim_create_autocmd("VimEnter", {
     config
 )
 
-local function restart(name, mode, external)
+local function restart(name, external)
     local root = fixture.directory(name)
     local address = root .. "/restart.sock"
     local result = root .. "/result"
@@ -77,7 +73,6 @@ local function restart(name, mode, external)
         cwd = root,
         env = {
             SESS_TEST_ROOT = root,
-            SESS_TEST_STARTUP_MODE = mode,
             SESS_TEST_EXTERNAL_SESSION = external and "1" or "",
         },
     })
@@ -106,22 +101,18 @@ local function restart(name, mode, external)
     return restored
 end
 
-for _, mode in ipairs({ "all", "auto" }) do
-    local restored = restart(mode .. "-managed", mode)
-    fixture.equal({ "first", "second" }, restored.active)
-    fixture.equal("second", restored.current)
-
-    local native = restart(mode .. "-native", mode, true)
+for _, external in ipairs({ false, true }) do
+    local name = external and "external" or "native"
+    local native = restart(name, external)
     fixture.equal({}, native.active)
     fixture.equal(nil, native.current)
-    local native_root = fixture.root .. "/" .. mode .. "-native"
-    fixture.equal(native_root .. "/external/second/session.vim", native.session)
-    local history = vim.json.decode(vim.fn.readfile(native_root .. "/store/resume.json")[1])
-    if mode == "auto" then
-        fixture.equal({ "first", "second" }, history.active_ids)
-        fixture.equal("second", history.current_id)
-    else
-        fixture.equal({ "first" }, history.active_ids)
-        fixture.equal("first", history.current_id)
+    local root = fixture.root .. "/" .. name
+    if external then
+        fixture.equal(root .. "/external/second/session.vim", native.session)
     end
+    local history =
+        vim.json.decode(vim.fn.readfile(fixture.workspace_path(root, name .. "/store"))[1])
+    fixture.equal({ vim.fn.readfile(root .. "/first")[1], "second" }, history.active_ids)
+    fixture.equal("second", history.current_id)
+    fixture.equal(1, #vim.fn.readdir(root .. "/store/workspaces"))
 end

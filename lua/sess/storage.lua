@@ -187,11 +187,11 @@ local function open_descriptor(path, flags, mode, counts_toward_capacity)
     if full then
         return nil, capacity_err
     end
-    local fd, open_err = vim.uv.fs_open(path, flags, mode)
+    local fd, open_err, code = vim.uv.fs_open(path, flags, mode)
     if fd then
         track_descriptor(fd, nil, counts_toward_capacity)
     end
-    return fd, open_err
+    return fd, open_err, code
 end
 
 local function make_temporary(path)
@@ -213,15 +213,18 @@ local DESCRIPTOR_FLAGS = {
     Linux = {
         directory = 65536 + 131072, -- O_DIRECTORY | O_NOFOLLOW
         no_follow = 131072, -- O_NOFOLLOW
+        nonblock = 2048, -- O_NONBLOCK
     },
     Darwin = {
         directory = 1048576 + 256, -- O_DIRECTORY | O_NOFOLLOW
         no_follow = 256, -- O_NOFOLLOW
+        nonblock = 4, -- O_NONBLOCK
     },
     FreeBSD = {
         -- sys/fcntl.h: O_DIRECTORY=0x00020000, O_NOFOLLOW=0x00000100.
         directory = 131072 + 256,
         no_follow = 256,
+        nonblock = 4, -- O_NONBLOCK
     },
 }
 
@@ -232,6 +235,7 @@ local METADATA_FILE = "metadata.json"
 local SESSION_FILE = "session.vim"
 local CATALOG_FILE = "catalog.json"
 local CATALOG_VERSION = 1
+local WORKSPACE_MAX_BYTES = 1024 * 1024
 
 -- The catalog is the read-mostly index for session metadata. Keep it in memory
 -- after validation, while retaining metadata.json as the compatibility source
@@ -534,33 +538,41 @@ local function open_storage_dir(path)
     return current
 end
 
-local function read_file(path, max_size)
+-- A borrowed parent stays open across inspection and replacement.
+local function read_file(path, max_size, borrowed_parent)
     local fd
     local parent_fd
     local expected
-    local open_err
+    local open_err, code
     if descriptor_mode then
         if not file_open_flags then
             return nil, "secure no-follow file descriptors are unavailable for " .. path
         end
 
-        local parent, parent_err = open_storage_dir(vim.fs.dirname(path))
-        if not parent then
-            return nil, parent_err
+        parent_fd = borrowed_parent
+        if not parent_fd then
+            local parent_err
+            parent_fd, parent_err = open_storage_dir(vim.fs.dirname(path))
+            if not parent_fd then
+                return nil, parent_err
+            end
         end
-        parent_fd = parent
 
         -- The parent descriptor is stable and the no-follow flag rejects a
-        -- replaced leaf. Do not lstat and then reopen the attacker-controlled
-        -- pathname from the storage root.
-        fd, open_err =
+        -- replaced leaf. O_NONBLOCK prevents waiting on a replaced FIFO.
+        fd, open_err, code =
             open_descriptor(descriptor_path(parent_fd, vim.fs.basename(path)), file_open_flags, 0)
-        local parent_closed, parent_close_err = close_descriptor(parent_fd, "storage parent")
+        local parent_closed, parent_close_err = true, nil
+        if not borrowed_parent then
+            parent_closed, parent_close_err = close_descriptor(parent_fd, "storage parent")
+        end
         if parent_closed then
             parent_fd = nil
         end
         if not fd then
-            return nil, append_error(open_err, parent_closed and nil or parent_close_err)
+            return nil,
+                append_error(open_err, parent_closed and nil or parent_close_err),
+                parent_closed and code or nil
         end
         if not parent_closed then
             local fd_closed, fd_close_err = close_descriptor(fd, "file")
@@ -576,9 +588,9 @@ local function read_file(path, max_size)
             return nil, trust_err
         end
 
-        expected, open_err = vim.uv.fs_lstat(path)
+        expected, open_err, code = vim.uv.fs_lstat(path)
         if not expected then
-            return nil, open_err
+            return nil, open_err, code
         end
         if expected.type ~= "file" then
             return nil, "untrusted file path: " .. path
@@ -666,16 +678,27 @@ end
 
 ---@param path string
 ---@param content string
+---@param borrowed_parent integer? Trusted parent descriptor owned by the caller.
 ---@return boolean, string?
-local function write_file_atomic(path, content)
+local function write_file_atomic(path, content, borrowed_parent)
     if not descriptor_mode then
         return write_file_atomic_path(path, content)
     end
 
     local parent_path = vim.fs.dirname(path)
-    local parent_fd, parent_err = open_storage_dir(parent_path)
+    local parent_fd = borrowed_parent
     if not parent_fd then
-        return false, parent_err
+        local parent_err
+        parent_fd, parent_err = open_storage_dir(parent_path)
+        if not parent_fd then
+            return false, parent_err
+        end
+    end
+    local function close_parent()
+        if borrowed_parent then
+            return true
+        end
+        return close_descriptor(parent_fd, "storage parent")
     end
 
     local name = vim.fs.basename(path)
@@ -683,7 +706,7 @@ local function write_file_atomic(path, content)
     local temporary_pattern = anchored_parent .. "/." .. name .. ".tmp-XXXXXX"
     local fd, tmp_path = make_temporary(temporary_pattern)
     if not fd then
-        local parent_closed, parent_close_err = close_descriptor(parent_fd, "storage parent")
+        local parent_closed, parent_close_err = close_parent()
         if parent_closed then
             parent_fd = nil
         end
@@ -700,7 +723,7 @@ local function write_file_atomic(path, content)
         end
         local err = unlink_with_error(temporary, write_err or "failed to write temporary file")
         err = append_error(err, closed and nil or close_err)
-        local parent_closed, parent_close_err = close_descriptor(parent_fd, "storage parent")
+        local parent_closed, parent_close_err = close_parent()
         if parent_closed then
             parent_fd = nil
         end
@@ -717,7 +740,7 @@ local function write_file_atomic(path, content)
         local err = sync_err or (not synced and "failed to sync temporary file")
         err = append_error(err, closed and nil or close_err)
         err = unlink_with_error(temporary, err)
-        local parent_closed, parent_close_err = close_descriptor(parent_fd, "storage parent")
+        local parent_closed, parent_close_err = close_parent()
         if parent_closed then
             parent_fd = nil
         end
@@ -730,7 +753,7 @@ local function write_file_atomic(path, content)
     if not rename_ok then
         err = unlink_with_error(temporary, rename_err)
     end
-    local parent_closed, parent_close_err = close_descriptor(parent_fd, "storage parent")
+    local parent_closed, parent_close_err = close_parent()
     if parent_closed then
         parent_fd = nil
     end
@@ -747,11 +770,11 @@ end
 ---@param path string
 ---@param max_size integer?
 ---@return table?, string?
-local function read_json(path, max_size)
-    local content, err = read_file(path, max_size)
+local function read_json(path, max_size, borrowed_parent)
+    local content, err, code = read_file(path, max_size, borrowed_parent)
 
     if not content then
-        return nil, err
+        return nil, err, code
     end
 
     local ok, data = pcall(vim.json.decode, content)
@@ -1145,7 +1168,7 @@ local function establish_root_descriptor()
     end
 
     directory_open_flags = capabilities.directory
-    file_open_flags = O_RDONLY + capabilities.no_follow
+    file_open_flags = O_RDONLY + capabilities.no_follow + capabilities.nonblock
     -- The root descriptor is persistent rather than an operation-local handle;
     -- it still gets tracked so a failed close remains retryable, but it does
     -- not consume the transient descriptor capacity while the store is live.
@@ -1231,83 +1254,170 @@ function M.root()
     return root_path
 end
 
-local function validate_resume(record)
+local function validate_workspace(record, anchor)
     if type(record) ~= "table" or record.version ~= 1 then
-        return false, "unsupported resume record version"
+        return false, "unsupported workspace record version"
+    end
+    if record.anchor ~= anchor then
+        return false, "workspace record anchor does not match " .. anchor
     end
     for field in pairs(record) do
         if
             field ~= "version"
+            and field ~= "anchor"
             and field ~= "active_ids"
             and field ~= "current_id"
             and field ~= "previous_id"
         then
-            return false, "invalid resume record: unexpected field " .. tostring(field)
+            return false, "invalid workspace record: unexpected field " .. tostring(field)
         end
     end
     if type(record.active_ids) ~= "table" or not vim.islist(record.active_ids) then
-        return false, "invalid resume record: active_ids must be a list"
+        return false, "invalid workspace record: active_ids must be a list"
     end
     local seen = {}
     for _, id in ipairs(record.active_ids) do
         local valid, err = validate_id(id)
         if not valid then
-            return false, "invalid resume record: " .. err
+            return false, "invalid workspace record: " .. err
         end
         if seen[id] then
-            return false, "invalid resume record: duplicate session id " .. id
+            return false, "invalid workspace record: duplicate session id " .. id
         end
         seen[id] = true
     end
     if record.current_id ~= nil then
         local valid, err = validate_id(record.current_id)
         if not valid then
-            return false, "invalid resume record: " .. err
+            return false, "invalid workspace record: " .. err
         end
         if not seen[record.current_id] then
-            return false, "invalid resume record: current_id must be active"
+            return false, "invalid workspace record: current_id must be active"
         end
     end
     if record.previous_id ~= nil then
         local valid, err = validate_id(record.previous_id)
         if not valid then
-            return false, "invalid resume record: " .. err
+            return false, "invalid workspace record: " .. err
         end
         if record.previous_id == record.current_id then
-            return false, "invalid resume record: previous_id must differ from current_id"
+            return false, "invalid workspace record: previous_id must differ from current_id"
         end
     end
     return true
 end
 
--- Resume publication replaces the whole selection, never session snapshots.
----@return boolean, string?, Sess.ResumeRecord?
-function M.read_resume()
-    assert_initialized()
-    local trusted, trust_err = trusted_dir(root_path, "storage directory")
-    if not trusted then
-        return false, trust_err
+local function workspace_path(anchor)
+    if not path_utils.is_absolute(anchor) or path_utils.identity(anchor) ~= anchor then
+        return nil, "workspace anchor must be a normalized absolute directory"
     end
-    local path = join(root_path, "resume.json")
-    local stat, stat_err, code = vim.uv.fs_lstat(path)
-    if not stat then
-        if code == "ENOENT" then
-            return true, nil, nil
+    return join(join(root_path, "workspaces"), vim.fn.sha256(anchor) .. ".json")
+end
+
+local function open_workspace_dir(path, create)
+    local directory = vim.fs.dirname(path)
+    local location = descriptor_mode and descriptor_path(root_fd, "workspaces") or directory
+    if not descriptor_mode then
+        local trusted, err = trusted_fallback_dir(root_path, "storage directory")
+        if not trusted then
+            return nil, err
         end
-        return false, "failed to access resume record: " .. tostring(stat_err)
     end
-    if stat.type ~= "file" then
-        return false, "untrusted resume record path (expected a regular file): " .. path
+    local stat, err, code = vim.uv.fs_lstat(location)
+    if not stat and code == "ENOENT" then
+        if not create then
+            return nil, nil
+        end
+        local made, make_err, make_code = vim.uv.fs_mkdir(location, 448) -- 0700
+        if not made and make_code ~= "EEXIST" then
+            return nil, "failed to create workspaces directory: " .. tostring(make_err)
+        end
+    elseif not stat then
+        return nil, "failed to access workspaces directory: " .. tostring(err)
+    elseif stat.type ~= "directory" then
+        return nil, "untrusted workspaces directory: " .. directory
     end
-    local record, read_err = read_json(path)
+    return open_storage_dir(directory)
+end
+
+local function read_workspace(path, anchor, fd)
+    local record, err, code = read_json(path, WORKSPACE_MAX_BYTES, fd)
     if not record then
-        return false, read_err
+        if code == "ENOENT" then
+            return true
+        end
+        return false, "failed to read workspace record: " .. tostring(err)
     end
-    local valid, validation_err = validate_resume(record)
+    local valid, validation_err = validate_workspace(record, anchor)
     if not valid then
         return false, validation_err
     end
     return true, nil, record
+end
+
+---@return boolean, string?, Sess.WorkspaceRecord?
+function M.read_workspace(anchor)
+    assert_initialized()
+    local path, err = workspace_path(anchor)
+    if not path then
+        return false, err
+    end
+    local directory, directory_err = open_workspace_dir(path, false)
+    if not directory then
+        return directory_err == nil, directory_err
+    end
+    local fd = descriptor_mode and directory or nil
+    local ok, read_err, record = read_workspace(path, anchor, fd)
+    if fd then
+        local closed, close_err = close_descriptor(fd, "workspaces directory")
+        if not closed then
+            return false, append_error(read_err, close_err)
+        end
+    end
+    return ok, read_err, record
+end
+
+---@param record Sess.WorkspaceRecord
+---@return boolean, string?, string?
+function M.write_workspace(anchor, record)
+    assert_initialized()
+    local path, err = workspace_path(anchor)
+    if not path then
+        return false, err
+    end
+    local valid, validation_err = validate_workspace(record, anchor)
+    if not valid then
+        return false, validation_err
+    end
+    local encoded, content = pcall(vim.json.encode, record)
+    if not encoded then
+        return false, "failed to encode workspace record: " .. tostring(content)
+    end
+    if #content > WORKSPACE_MAX_BYTES then
+        return false, "workspace record exceeds its storage limit (1 MiB)"
+    end
+    local directory, directory_err = open_workspace_dir(path, true)
+    if not directory then
+        return false, directory_err
+    end
+    -- Keep inspection and replacement in the same no-follow directory. A
+    -- malformed record is not permission to repair it, even at publication.
+    local fd = descriptor_mode and directory or nil
+    local ok, write_err = read_workspace(path, anchor, fd)
+    if ok then
+        ok, write_err = write_file_atomic(path, content, fd)
+    end
+    if fd then
+        local closed, close_err = close_descriptor(fd, "workspaces directory")
+        if not closed then
+            if ok then
+                -- The rename has already committed; only cleanup failed.
+                return true, nil, close_err
+            end
+            write_err = append_error(write_err, close_err)
+        end
+    end
+    return ok, write_err
 end
 
 -- Callers must pass a fixed root record name, not a user-supplied path.
@@ -1346,23 +1456,6 @@ local function write_root_record(name, record, max_size)
         return false, unlink_with_error(temporary, rename_err)
     end
     return true
-end
-
----@param record Sess.ResumeRecord
----@return boolean, string?
-function M.write_resume(record)
-    assert_initialized()
-    local valid, validation_err = validate_resume(record)
-    if not valid then
-        return false, validation_err
-    end
-    -- Inspect an existing document before publication; malformed history is
-    -- evidence to report, not permission to silently repair it.
-    local ok, err = M.read_resume()
-    if not ok then
-        return false, err
-    end
-    return write_root_record("resume.json", record)
 end
 
 local function valid_sidebar_width(width)

@@ -1,18 +1,14 @@
 local root = fixture.root
-local path = root .. "/store/resume.json"
+local path = fixture.workspace_path()
 local function after(code)
-    return [[
-vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.defer_fn(function() check(function()
-]] .. code .. [[
-end) end, 200) end })
-]]
+    return "after_startup(function()\n" .. code .. "\nend)"
 end
 local setup = [[
 local root = vim.env.SESS_TEST_ROOT
 local api = require("sess.api")
 ]]
 fixture.startup(setup .. [[
-assert(require("sess").setup({ store_path = root .. "/store", smart_auto_load = "none", auto_save = false }))
+assert(require("sess").setup({ store_path = root .. "/store", auto_resume = false, auto_save = false }))
 ]] .. after([[
 for _, id in ipairs({ "a", "b", "c", "d" }) do
     local dir = root .. "/" .. id
@@ -23,24 +19,38 @@ for _, id in ipairs({ "a", "b", "c", "d" }) do
     assert(api.session.save())
 end
 ]]))
+assert(vim.fn.mkdir(vim.fs.dirname(path), "p") == 1)
 local function publish()
-    vim.fn.writefile({ '{"version":1,"active_ids":["a","b","c","d"],"current_id":"d"}' }, path)
+    local bytes = vim.json.encode({
+        version = 1,
+        anchor = root,
+        active_ids = { "a", "b", "c", "d" },
+        current_id = "d",
+        previous_id = "c",
+    })
+    bytes = bytes .. " "
+    vim.fn.writefile({ bytes }, path)
+    return bytes
 end
 local function restore(hooks, assertions, events)
-    publish()
-    return fixture.startup(setup .. string.format(
+    local bytes = publish()
+    local output = fixture.startup(setup .. string.format(
         [[
 local seen = {}
-assert(require("sess").setup({ store_path = root .. "/store", smart_auto_load = "all", auto_save = false,
+assert(require("sess").setup({ store_path = root .. "/store", auto_save = false,
     tabline = { enabled = false }, hooks = %s }))
 ]],
         hooks
     ) .. (events or "") .. after(assertions))
+    if output.stderr:find("workspace changes will not be remembered", 1, true) then
+        fixture.equal({ bytes }, vim.fn.readfile(path))
+    end
+    return output
 end
 local partial = [[
-assert(api.state.current().id == "a")
-assert(vim.deep_equal({ "a" }, vim.tbl_map(function(s) return s.id end, api.state.active())))
-assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "context a")
+assert(api.state.current().id == "d")
+assert(vim.deep_equal({ "a", "c", "d" }, vim.tbl_map(function(s) return s.id end, api.state.active())))
+assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "context d")
 ]]
 local before = restore(
     [[{
@@ -57,10 +67,11 @@ local before = restore(
     partial
 )
 assert(before.stderr:find("before veto", 1, true))
+assert(before.stderr:find("workspace changes will not be remembered", 1, true))
 assert(before.stderr:find("committed load warning", 1, true))
 
 -- A snapshot can pass preflight but fail execution. Earlier commits stay active;
--- failing transition rolls back its reversible layout, stops before C/D, and
+-- failing transition rolls back its reversible layout, continues with C/D, and
 -- retains diagnostics from the ordinary outgoing save preceding execution.
 local snapshot = root .. "/store/sessions/b/session.vim"
 local old = vim.fn.readfile(snapshot)
@@ -78,7 +89,37 @@ local execution = restore(
 )
 assert(execution.stderr:find("execution failure", 1, true), execution.stderr)
 assert(execution.stderr:find("outgoing save warning", 1, true), execution.stderr)
+assert(execution.stderr:find("workspace changes will not be remembered", 1, true))
 vim.fn.writefile(old, snapshot)
+
+-- If the recorded current fails execution, choose the first successful member.
+-- The fallback is a committed live-view selection with the recorded previous.
+local fallback = restore(
+    [[{
+    before_transition = function(event)
+        if event.session.id == "d" then error("selected veto") end
+    end,
+    after_operation = function(event)
+        if event.operation == "load" then
+            assert(api.state.current().id == event.current.id)
+            if event.current.id == "a" then
+                assert(require("sess.state").get_prev_session().id == "c")
+            end
+        end
+    end,
+}]],
+    [[
+assert(api.state.current().id == "a")
+assert(vim.deep_equal({ "a", "b", "c" }, vim.tbl_map(function(s) return s.id end, api.state.active())))
+assert(vim.api.nvim_get_current_line() == "context a")
+assert(require("sess.state").get_prev_session().id == "c")
+assert(api.session.last())
+assert(api.state.current().id == "c")
+]]
+)
+assert(fallback.stderr:find("selected veto", 1, true))
+assert(fallback.stderr:find("workspace changes will not be remembered", 1, true))
+assert(not fallback.stderr:find("after_operation failed", 1, true), fallback.stderr)
 
 -- After hooks/subscribers run after commits, cannot recurse, and do not halt
 -- restoration. Ordinary outgoing transition saves continue to be observed.
@@ -115,3 +156,7 @@ end })
 )
 assert(complete.stderr:find("after warning", 1, true))
 assert(complete.stderr:find("subscriber warning", 1, true))
+assert(not complete.stderr:find("workspace changes will not be remembered", 1, true))
+local published = vim.fn.readfile(path)[1]
+fixture.equal("d", vim.json.decode(published).current_id)
+assert(not published:match("%s$"), "observer warnings blocked publication")

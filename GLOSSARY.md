@@ -33,6 +33,9 @@ An identifier reported by a provider and used by its CLI to reopen the conversat
 **Agent conversation recovery**:
 Reopening the last reported conversation in a replacement pane after confirming tmux and the old workload are gone. Recovery starts through Resume in `:Sess terms recover` or automatically, if enabled, when the owning session loads after a verified reboot.
 
-**Resume state**:
-The remembered active-session set, its order, and the current-session selection from a previous editor instance. It describes which contexts to resume, rather than containing their editor state.
+**Workspace**:
+The remembered active sessions, their order, and the current and previous selections for one anchor in one session store. A workspace shares the saved session catalog and snapshots with other workspaces; it does not contain editor state itself.
+
+**Anchor**:
+The normalized launch directory that selects a workspace. It stays fixed even when the editor changes working directory or switches, loads, or unloads sessions.
 _Avoid_: All saved sessions, whole-editor snapshot

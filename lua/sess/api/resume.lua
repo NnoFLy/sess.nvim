@@ -4,37 +4,26 @@ local resume = require("sess.lifecycle.resume")
 
 local M = {}
 
--- Startup eligibility belongs to the event/editor adapter. These entry points
--- orchestrate ordinary lifecycle operations under a single observer guard.
----@param mode "auto"|"none"|"current"|"all"?
+-- Only the startup adapter binds an anchor. Keep replay and exit publication
+-- under the same observer guard as ordinary operations.
+---@param anchor string Validated directory from the startup adapter.
+---@param is_safe fun(bufhidden: (fun(buf: integer): string)?): boolean Rechecks the launch editor before replay.
 ---@return boolean, string?, Sess.ResumeResult?, string[]?
-function M.startup(mode)
+function M.startup(anchor, is_safe)
     if not opts.is_setup() then
         return false, "sess.nvim is not initialized; call setup() first"
     end
-    local configured = opts.get()
-    if mode == nil then
-        mode = configured.smart_auto_load
-    end
-    -- Auto is a launch policy, not a replayable lifecycle operation.
-    return scope.wrap(resume.startup, true)(
-        mode == "auto" and "none" or mode,
-        { hooks = configured.hooks }
-    )
+    return scope.wrap(resume.startup, true)(anchor, is_safe, { hooks = opts.get().hooks })
 end
 
----@param options Sess.Opts? Captured setup policy for the managed exit adapter.
----@return boolean, string?, Sess.ResumeRecord?, string[]?
+---@param options Sess.Opts? Snapshot policy captured by the managed exit adapter.
+---@return boolean, string?, Sess.WorkspaceRecord?, string[]?
 function M.exit(options)
     if not opts.is_setup() then
         return false, "sess.nvim is not initialized; call setup() first"
     end
     local configured = opts.get()
-    return scope.wrap(resume.exit, true)(
-        options or configured,
-        { hooks = configured.hooks },
-        require("sess.startup").may_publish_global()
-    )
+    return scope.wrap(resume.exit, true)(options or configured, configured.hooks)
 end
 
 return M

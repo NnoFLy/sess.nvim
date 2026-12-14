@@ -53,11 +53,8 @@ function M.run(cwd, options, context)
         return false, err
     end
 
-    if context.check_transition then
-        local eligible, eligibility_err = context.check_transition(item)
-        if not eligible then
-            return false, eligibility_err, nil, diagnostics
-        end
+    if context.check_startup_editor and not context.check_startup_editor() then
+        return false, "startup editor changed before workspace restore", nil, diagnostics
     end
 
     local created

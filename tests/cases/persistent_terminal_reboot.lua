@@ -15,7 +15,7 @@ local ledger = store .. "/agent-recovery.json"
 vim.o.shell = "/bin/sh"
 assert(require("sess").setup({
     store_path = store,
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     integrations = { tmux = { server_name = "reboot" } },
 }))
@@ -94,7 +94,7 @@ check(function()
     vim.o.shell = "/bin/sh"
     assert(require("sess").setup({
         store_path = %q,
-        smart_auto_load = "none",
+        auto_resume = false,
         auto_save = false,
         integrations = { tmux = { server_name = "reboot" } },
     }))

@@ -230,7 +230,7 @@ local ok, err = xpcall(function()
     fixture.startup([[
 check(function()
     assert(require("sess").setup({
-        store_path = vim.env.SESS_TEST_ROOT .. "/store", smart_auto_load = "none", auto_save = false,
+        store_path = vim.env.SESS_TEST_ROOT .. "/store", auto_resume = false, auto_save = false,
     }))
     local ok, err, _, diagnostics = require("sess.api").session.load("owner")
     assert(ok, err)
@@ -264,7 +264,7 @@ end)
     fixture.startup(([[
 check(function()
     assert(require("sess").setup({
-        store_path = vim.env.SESS_TEST_ROOT .. "/store", smart_auto_load = "none", auto_save = false,
+        store_path = vim.env.SESS_TEST_ROOT .. "/store", auto_resume = false, auto_save = false,
     }))
     local ok, err, _, diagnostics = require("sess.api").session.load("owner")
     assert(ok, err)

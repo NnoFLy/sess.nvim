@@ -4,7 +4,7 @@ end
 
 assert(require("sess").setup({
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     integrations = { tmux = { history_limit = 2200 } },
 }))
@@ -44,7 +44,7 @@ local ok, err = xpcall(function()
 check(function()
     assert(require("sess").setup({
         store_path = vim.env.SESS_TEST_ROOT .. "/store",
-        smart_auto_load = "none",
+        auto_resume = false,
         auto_save = false,
         integrations = { tmux = { history_limit = 25 } },
     }))

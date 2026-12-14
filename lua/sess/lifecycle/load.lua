@@ -104,11 +104,8 @@ function M.run(destination, options, context, tab_id)
         return false, validation_err, nil, diagnostics
     end
 
-    if context.check_transition then
-        local eligible, eligibility_err = context.check_transition(item)
-        if not eligible then
-            return false, eligibility_err, nil, diagnostics
-        end
+    if context.check_startup_editor and not context.check_startup_editor() then
+        return false, "startup editor changed before workspace restore", nil, diagnostics
     end
 
     local terminal_focus
@@ -147,7 +144,7 @@ function M.run(destination, options, context, tab_id)
             state.set_prev_session(nil)
         end
     end
-    commit.activate(item, outgoing_item)
+    commit.activate(item, outgoing_item, context.resume and context.resume.ranks)
     local ok, recovery_err = pcall(agent_resume.resume_after_reboot, item.id, diagnostics)
     if not ok then
         diagnostics[#diagnostics + 1] = "agent recovery: " .. tostring(recovery_err)

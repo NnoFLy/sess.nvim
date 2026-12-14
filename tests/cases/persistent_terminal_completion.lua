@@ -11,7 +11,7 @@ for _, invalid in ipairs({ "sess-tui", { ["sess-tui"] = true }, { "" }, { 42 } }
 end
 assert(opts.setup({
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     integrations = { tmux = { auto_close_commands = { "sess-tui" } } },
 }))

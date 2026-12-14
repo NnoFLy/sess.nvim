@@ -1,12 +1,12 @@
-local function launch(body, sidebar_options, store, startup_mode, editor)
+local function launch(body, sidebar_options, store, auto_resume, editor)
     editor = editor or {}
     local config = string.format(
         [[
 local store = vim.env.SESS_TEST_ROOT .. %q
-local startup_mode = %q
+local auto_resume = %s
 assert(require("sess").setup({
     store_path = store,
-    smart_auto_load = startup_mode,
+    auto_resume = auto_resume,
     auto_save = false,
     exclude_filetypes = %s,
     sidebar = %s,
@@ -18,7 +18,7 @@ vim.api.nvim_create_autocmd("VimEnter", {
     callback = function()
         local deadline = vim.uv.hrtime() + 2e9
         local function run()
-            if startup_mode ~= "none" and not sidebar.is_open() and vim.uv.hrtime() < deadline then
+            if auto_resume ~= false and not sidebar.is_open() and vim.uv.hrtime() < deadline then
                 vim.defer_fn(run, 10)
                 return
             end
@@ -31,7 +31,7 @@ vim.api.nvim_create_autocmd("VimEnter", {
 })
 ]],
         store or "/store",
-        startup_mode or "none",
+        tostring(auto_resume == true),
         vim.inspect(editor.exclude_filetypes),
         sidebar_options or "{}",
         body
@@ -66,7 +66,7 @@ assert(row:find("> 1:", 1, true))
 ]],
     nil,
     nil,
-    "current"
+    true
 )
 launch([[
 assert(sidebar.is_open())

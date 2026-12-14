@@ -39,7 +39,7 @@ use the defaults below. Unknown options are rejected.
 >
     require("sess").setup({
         paths = {}, -- picker directories/glob patterns
-        smart_auto_load = "auto", -- auto | current | all | none
+        auto_resume = true,
         auto_save = true,
         integrations = {
             git = { enabled = true },
@@ -120,177 +120,119 @@ separate group for yours.
 
 Startup                                                        *sess-startup*
 
-smart_auto_load accepts these strings. Omit it or use nil for "auto".
-Booleans and other values are errors.
+auto_resume = true (the default) enables directory workspace restore and
+publication. Set it to false to disable both. Manual session operations
+and auto_save are independent. The former smart_auto_load option is rejected.
 
-  auto      A bare nvim or neovide reopens the remembered active set (see
-            |sess-resume|). With no history, the editor stays as it is. A
-            single existing directory argument, e.g. nvim . or nvim ../app,
-            opens just that directory's session or creates one on a clean
-            catalog miss and a verified directory placeholder. Relative
-            targets refer to the launch directory, not a later working
-            directory. Files (including missing files), multiple targets,
-            embedded clients other than Neovide, and other explicit or
-            ambiguous launches are left to Neovim.
-  current   Keep the old default: on an implicit launch, look for a session
-            for the exact startup working directory. Sess
-            normalizes the path and uses its real path when available. It
-            does not search parent directories. If a healthy lookup finds
-            nothing, Sess creates a session only in an empty editor. With
-            existing editor state, a clean miss leaves it alone. Ambiguous
-            matches, lookup errors, corruption that prevents a uniqueness
-            check, and failed loads do not trigger creation.
-  all       Reopen the last managed instance's active sessions, not every
-            saved session. See |sess-resume|.
-  none      Skip automatic loads and creation. Sess still records the active
-            set on a managed exit.
+A bare nvim or neovide uses the working directory captured when setup()
+installs the startup adapter. Call setup() before any init code that changes
+the working directory if bare launches should use the original cwd. A single
+existing directory argument (for
+example nvim . or nvim ../app) uses the directory resolved against Neovim's
+initial argument, not a later working directory. Sess normalizes the anchor
+and uses its real path when available. It does not search parent directories,
+infer a Git root, or look up a workspace by its members.
 
-When automatic startup runs ~
+Call setup() before |VimEnter|. Files (including new files), multiple targets,
+stdin (including |StdinReadPre|), -S scripts or sessions, -c commands, +cmd,
+and --cmd opt out. An option operand such as a config, log or ShaDa path
+beginning with + is not a command. After --, arguments are literal targets;
+a final -- without a target is fine. A native session or |:restart| takes
+precedence. Late setup has no catch-up startup. An unanchored launch stays
+unanchored, even after manual session operations.
 
-Call setup() before |VimEnter|. Stdin (including |StdinReadPre|), -S scripts
-or sessions, -c commands, +cmd, and --cmd opt out. In explicit "current"
-and "all" modes, a directory argument also opts out. An option operand
-such as a config, log or ShaDa path beginning with + is not a command.
-After --, arguments are literal targets; a final -- without a target is
-fine. A native session or an already-started Sess session takes precedence.
-With active-set restoration, |:restart| can resume when its carried-over
-v:this_session points to a Sess snapshot in the configured store.
+Sess needs a verified empty editor for a bare launch, or the exact directory
+placeholder for a directory launch. The latter can be the initial directory
+buffer or a recognized stock directory browser view. Editor-owned UI2
+surfaces are ignored. If a custom explorer opens a window or buffer or the
+editor contains user work, Sess neither loads nor creates a session.
 
-Sess rechecks eligibility and session membership before its one deferred
-attempt. Typing between setup and that attempt cancels it. Sess uses the
-input that |vim.on_key()| reports as typed, so |nvim_input()| and |feedkeys()|
-with the 't' flag count too. Programmatic edits and non-typed feedkeys do
-not count. Sess removes the listener when it cancels, runs, or is
-reconfigured. A newer managed registration invalidates older queued work.
-There is no retry or catch-up after late setup.
-
-What happens to open buffers ~
-
-For an "auto" directory launch, Sess needs one ordinary window showing a
-verified, untouched view of the exact target. This can be Neovim's initial
-empty directory buffer or a recognized stock directory browser view. Netrw's
-startup listing may use either 'bufhidden' value "delete" or "wipe". If an
-explorer or other plugin adds buffers, windows, or state that Sess cannot
-verify, Sess neither loads nor creates a session. Sess checks the layout
-again after the before-transition hook, before replacing it. You can still
-load a session manually.
-
-For active-set restoration or explicit "current" with a saved match,
-buffers and windows opened by other plugins do not prevent restoration.
-That includes unsaved or scratch buffers,
-terminals, splits, tabs, floats, local working directories and view changes.
-The restored layout replaces the startup layout. Buffers left out of it
-keep their contents, IDs and running jobs, but become unlisted. List them
-with :ls! (see |:ls|) and reopen them with :buffer N. Sess does not keep a
-separate startup session or automatically save those buffers. If the restored
-layout refers to the same file, it can reuse the existing buffer with its
-unsaved text. If you display a buffer yourself, it can become part of the
-current session's live view.
-
-Creation in explicit "current" is stricter: the editor must have one
-ordinary window and tab, no
-local working directories, and only empty, unnamed, unmodified normal
-buffers. Any additional hidden buffers must be unlisted. Sess ignores
-editor-owned UI2 presentation for this check and handles UI2 source-window
-repair internally, including on source failure. There is no plugin allowlist.
-
-During a restore, Sess disables autowrite and protects buffers subject to
-'bufhidden' values of wipe, delete or unload, including buffers created while
-queued callbacks run. Missing or unusable history leaves the editor alone.
-If a load fails, Sess tries to put back the original live layout. It cannot
-undo arbitrary effects of sourced Vimscript or autocommands. For example, a
-BufLeave callback that sets 'bufhidden' back to wipe can still destroy a
-buffer. Sess cannot undo writes or bring back a stopped job.
+Sess checks the launch and editor layout again before taking over. Typing
+before the deferred startup cancels it. Sess uses the input that
+|vim.on_key()| reports as typed; non-typed feedkeys don't count, but
+programmatic edits can still make a layout unsafe. There is no retry.
 
 ==============================================================================
 Reopening sessions                                             *sess-resume*
 
-A bare launch in "auto", or an implicit launch in "all", reopens the
-remembered active set. In "auto" only a bare launch can write resume.json.
-Its first workspace can be established by manually opening sessions. A
-file or directory launch never gains ownership by changing directories or
-creating, loading, switching, or unloading sessions manually. Explicit
-"current", "all", and "none" retain their managed-exit publication policy.
-An instance that never managed a session leaves the file alone. Unloading
-every session records an empty set when the instance owns publication.
+A workspace belongs to one anchor directory in one session store. Launching
+inside project-1 or opening that directory explicitly selects the same record.
+Loading project-2 from that editor adds its session to project-1's workspace;
+launching Neovim in project-2 selects a separate record. The anchor stays
+fixed across cwd changes and session operations, even when its own session
+is unloaded.
 
 What loads ~
 
-Sess checks each saved session's metadata, directory and snapshot before
-loading it. Missing or unusable sessions are skipped with diagnostics. Sess
-does not create replacements. It loads the remaining sessions in saved order,
-except that the recorded current session loads last. If that session is absent
-or unusable, the first usable session loads last instead. This selects the
-current session without changing the saved order of the active set. A usable,
-different previous selection is also restored for |:Sess-last|. Older records
-may not contain it.
+Sess checks the workspace before looking for a single session. If the record
+is missing, Sess loads the exact directory's saved session or creates one
+after a clean catalog miss and a safety recheck. An intentionally empty
+record leaves the editor alone. An unreadable, malformed, incompatible or
+wrong-anchor record is reported without repair or fallback.
 
-If no session can be loaded, the startup layout stays put. A missing or
-intentionally empty record is a successful no-op. Sess reports malformed,
-incompatible or unsafe records without repairing or deleting them, and does
-not fall back to loading a session for the startup directory.
+Sess resolves recorded IDs through the catalog and checks each member's
+metadata, directory and snapshot. It loads the recorded current session
+last (or the first usable session if current is absent or unusable), while
+keeping active membership in recorded order. Failed members are reported;
+other successful loads stay committed. If the selected load fails during
+execution, Sess tries to select the first successfully restored member. A
+different, usable previous session is restored for |:Sess-last|, including
+when that previous session is saved but inactive.
 
-Each load follows the ordinary lifecycle, including before hooks, outgoing
-saves, commit, after hooks and User events. Sess holds one mutation guard for
-the whole restore and revalidates each target at execution. If a before hook,
-load, editor transition or required write fails, Sess stops there. Earlier
-loads stay committed, in saved order, and the failed transition attempts to
-restore reversible editor state. After hooks and event subscribers see the
-committed state. Their errors are diagnostics and do not stop the restore.
-See |sess-hooks| and |sess-persistence|.
+Each transition uses the ordinary lifecycle and one shared mutation guard,
+including before hooks, outgoing saves, commit, after hooks and User events.
+Failures roll back reversible editor changes where possible, not arbitrary
+snapshot or autocommand effects. Sess protects buffer lifetimes and disables
+autowrite during replay. After hooks and event subscribers see committed
+state; their warnings do not make a restore incomplete. A failed lookup or
+incomplete restore prevents exit publication for that run, with a message
+that workspace changes will not be remembered. See |sess-hooks|.
 
 What an exit saves ~
 
-All launches share snapshots. On managed exit, Sess checks whether to save
-the current snapshot even if it cannot write the active set. Any required
-save must succeed before Sess writes the active set. Excluded filetypes and
-auto_save = false skip the snapshot save without changing whether Sess can
-write the active set. Sess does not force saves of inactive snapshots. Exit
-saves do not run hooks or User events. Sess reports errors
-and diagnostics synchronously before Neovim exits. Metadata warnings can
-accompany a successful save, but a failed required save or failed write of
-the record leaves the previous resume.json in place.
+An anchored instance that successfully checked/restored its workspace and
+managed a session can publish on exit. Never managing a session leaves the
+record alone; deliberately unloading every session publishes an empty list.
+A required snapshot save must succeed before publishing, also on launches
+that cannot publish. Excluded filetypes and auto_save = false skip the
+snapshot save, not workspace publication. Actual exit saves suppress hooks
+and User events. Errors and diagnostics are reported before Neovim exits.
 
-Each store has one version-1 resume.json. It contains ordered active_ids,
-an optional current_id from that set, and an optional previous_id that can
-refer to an inactive saved session. Sess validates the IDs and resolves them
-through the catalog. The record contains no executable code, snapshot paths
-or snapshot contents. The last successful authorized publication atomically
-replaces it; instances do not merge membership. Snapshot writes are separate.
-Keeping the old record does not roll back snapshots that were already saved
-by this or another instance.
+Each store keeps one data-only version-1 record per anchor at
+workspaces/<sha256(normalized-anchor)>.json. It contains the anchor, ordered
+unique active_ids, an optional current_id from that set, and an optional
+previous_id that can refer to an inactive session. Records are limited to
+1 MiB. Sess atomically replaces only that anchor's record. Different anchors
+do not replace one another's records. For the same anchor, the last
+successful publication wins; Sess doesn't merge membership. On a failed
+write the old record is preserved,
+but any snapshots already saved stay saved. Legacy resume.json is ignored,
+never rewritten or migrated. Existing saved sessions remain available.
 
-Resume uses the latest ordinary snapshots, not historical versions. It does
-not bring back live processes, runtime agents or ordinary Neovim jobs. The
-editor layout is limited by Neovim's session support and 'sessionoptions'.
-The data-only resume record does not make the sourced snapshots safe to load
-from an untrusted store.
+Workspaces share the catalog and latest snapshots, not historical versions.
+They don't isolate concurrent snapshot edits, recreate ordinary Neovim jobs
+or copy running terminal jobs. Neovim's 'sessionoptions' limits the editor
+layout restored. The workspace record is data-only; session snapshots are
+sourced Vimscript and must still come from a trusted store.
 
 Resume API ~
 
-Automation API used by the startup and exit adapters: >
+Entry points used by the managed autocommand adapter: >
     local api = require("sess.api")
-    local ok, err, result, diagnostics = api.resume.startup(mode)
+    local ok, err, result, diagnostics = api.resume.startup(anchor, is_safe)
     local ok, err, record, diagnostics = api.resume.exit()
 <
-Both calls require setup() and hold the lifecycle guard through observers.
-Neither logs on its own. Boundary or setup errors and unexpected exceptions
-may return only (false, err).
+Both require setup() and hold the lifecycle guard through observers. They
+return diagnostics rather than logging; setup or guard errors may return only
+(false, err). startup() is for the startup adapter: it requires the anchor
+bound for this launch and an editor safety recheck. It is not a manual
+replay or rebinding operation. Its result has restored_ids in recorded order
+and current_id, including committed partial results on failure.
 
-startup(mode) defaults to smart_auto_load. Direct calls with "auto" are
-no-ops: automatic launch selection runs only through the startup adapter.
-Direct calls with an explicit mode don't check launch intent or typed input.
-The direct call
-still protects displaced buffers and creates on an unmatched "current"
-lookup only in an empty editor. The result contains restored_ids in recorded
-order, current_id, and failed_id on an execution-time failure. A failure can
-return partial committed results and diagnostics. Missing or empty history
-succeeds with no restored IDs.
-
-exit() follows the autosave and filetype settings. It returns the attempted
-record, or nil if publication is not allowed, no session was ever managed,
-or a required save failed. The managed adapter can pass its captured save
-settings as exit(options); that does not change launch ownership.
+exit() follows the configured snapshot-save policy independently of
+publication. The managed adapter can pass its captured snapshot settings
+as exit(options) without changing the workspace binding. It returns the attempted workspace record or nil if no record
+was attempted. It never uses the working directory at exit to select a record.
 
 ==============================================================================
 Commands                                                     *sess-commands*
@@ -318,8 +260,8 @@ Commands                                                     *sess-commands*
     creates a session, and does not write modified files to disk.
 
 :Sess last                                                   *:Sess-last*
-    Go back to the previous session. In "all" mode this can be the selection
-    remembered on exit. If there is no previous selection, use the most
+    Go back to the previous session. This can be the selection remembered
+    by the restored workspace. If there is no previous selection, use the most
     recently used saved session other than the current one. After unloading
     or deleting the current session, Sess reports "no previous session"
     until you switch again or restart Neovim.
@@ -604,7 +546,7 @@ Bind |:Sess-sidebar| to toggle the sidebar from a keymap. Mouse clicks
 follow Neovim's 'mouse' setting; Sess does not change it.
 
 A clean exit saves changed width and visibility in sidebar.json under
-store_path, independently of auto_save and smart_auto_load. Sess reports and
+store_path, independently of auto_save and auto_resume. Sess reports and
 skips invalid settings records.
 
 Tab labels use a custom name, the agent name and status if present, or the

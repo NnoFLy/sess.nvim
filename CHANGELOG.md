@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- **Changed default:** `smart_auto_load = "auto"` resumes the remembered active
-  sessions for `nvim`, opens the exact project session for `nvim .` or another
-  single directory, and leaves file and other explicit launches to Neovim.
-  Snapshots are shared, but only bare launches can update the remembered active
-  set in this mode. Set `smart_auto_load = "current"` to keep the previous
-  default and its managed-exit behavior.
+- **Breaking:** `auto_resume = true` now restores workspaces by directory.
+  Bare launches use the working directory at `setup()`; a single directory
+  argument uses the directory opened. Workspaces remember active sessions,
+  their order, and current and previous selections, while sharing the latest
+  session snapshots. A first launch loads or creates the directory's session
+  only in a verified startup layout; an intentionally empty workspace stays
+  empty, and a failed restore does not overwrite workspace history.
+- `smart_auto_load` was removed. Use `auto_resume = false` to disable automatic
+  workspace restore and publication without changing manual commands or
+  `auto_save`. Legacy `resume.json` is left untouched and ignored; saved
+  sessions are still available.

@@ -360,9 +360,8 @@ function M.view_tab_editing_window(tab)
     return layout[2]
 end
 
--- Creation is intentionally stricter than restoration: never turn meaningful
--- unmanaged startup state into an implicitly created session.
-function M.is_empty_startup()
+-- Bare directory launches may only take over a verified empty editor.
+function M.is_empty_startup(bufhidden)
     if #vim.api.nvim_list_tabpages() ~= 1 then
         return false
     end
@@ -380,6 +379,16 @@ function M.is_empty_startup()
         return false
     end
     local current = vim.api.nvim_get_current_buf()
+    local options = vim.bo[current]
+    if
+        not options.buflisted
+        or not options.modifiable
+        or options.readonly
+        or options.filetype ~= ""
+        or bufhidden(current) ~= ""
+    then
+        return false
+    end
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
         if
             not M.is_ui2_buffer(buf)
@@ -432,7 +441,13 @@ local function preserve_buffers(fn, keep_split_options)
             vim.o.hidden, vim.o.autowrite, vim.o.autowriteall = true, false, false
         end
 
-        return { fn() }
+        -- Startup rechecks the layout against buffer options before protection.
+        return {
+            fn(function(buf)
+                local value = vim.bo[buf].bufhidden
+                return value == "hide" and hidden[buf] or value
+            end),
+        }
     end, debug.traceback)
 
     table.remove(buffer_protectors)

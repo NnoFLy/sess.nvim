@@ -5,7 +5,7 @@ local ok, err = opts.setup({ terminal_icons = "false" })
 assert(not ok and err == "terminal_icons must be boolean")
 assert(require("sess").setup({
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     terminal_icons = false,
     tabline = { show_agent_status = false },

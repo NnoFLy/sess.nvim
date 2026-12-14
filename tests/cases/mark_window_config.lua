@@ -47,7 +47,7 @@ fixture.equal({ prefix = "<C-q>", set_mark = "<C-q>", edit_marks = "<C-e>" }, de
 
 assert(opts.setup({
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     keymap = { prefix = "gm" },
     mark_window = {

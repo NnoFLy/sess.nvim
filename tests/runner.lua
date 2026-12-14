@@ -12,7 +12,7 @@ _G.fixture = {
     setup = function(store_name)
         assert(require("sess").setup({
             store_path = root .. "/" .. (store_name or "store"),
-            smart_auto_load = "none",
+            auto_resume = false,
             auto_save = false,
         }))
     end,
@@ -35,6 +35,18 @@ _G.check = function(fn)
         vim.cmd("qa!")
     end
 end
+_G.after_startup = function(fn)
+    local function ready()
+        if require("sess.lifecycle.operation_scope").is_busy() then
+            vim.defer_fn(ready, 10)
+        else
+            check(fn)
+        end
+    end
+    vim.api.nvim_create_autocmd("VimEnter", { once = true, callback = function()
+        vim.defer_fn(ready, 40)
+    end })
+end
 ]]
         vim.fn.writefile(vim.split(prelude .. code, "\n", { plain = true }), config)
         local command = { vim.v.progpath, "--headless", "-u", config, "-i", "NONE", "-n" }
@@ -49,6 +61,15 @@ end
             "startup failed: " .. (result.stderr or "") .. (result.stdout or "")
         )
         return result
+    end,
+    workspace_path = function(anchor, store_name)
+        local identity = assert(require("sess.path").identity(anchor or root))
+        return root
+            .. "/"
+            .. (store_name or "store")
+            .. "/workspaces/"
+            .. vim.fn.sha256(identity)
+            .. ".json"
     end,
     directory = function(name)
         local path = root .. "/" .. name

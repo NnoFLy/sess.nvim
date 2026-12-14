@@ -29,7 +29,7 @@ end
 local store = fixture.root .. "/sidebar"
 local ok, err = sess.setup({
     store_path = store,
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     sidebar = {
         enabled = true,

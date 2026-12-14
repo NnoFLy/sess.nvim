@@ -8,7 +8,7 @@ local configured
 
 local defaults = {
     paths = {},
-    smart_auto_load = "auto",
+    auto_resume = true,
     auto_save = true,
     log_level = "info",
     exclude_filetypes = { "gitcommit" },
@@ -352,6 +352,10 @@ function M.setup(user_opts)
     end
 
     user_opts = user_opts or {}
+    if user_opts.smart_auto_load ~= nil then
+        return false,
+            "smart_auto_load was removed; use auto_resume = false to disable workspace resume"
+    end
     for name in pairs(user_opts) do
         if defaults[name] == nil and name ~= "keymap" then
             return false, "unknown option: " .. tostring(name)
@@ -446,13 +450,8 @@ function M.setup(user_opts)
         return false, integrations_err
     end
 
-    if
-        candidate.smart_auto_load ~= "auto"
-        and candidate.smart_auto_load ~= "none"
-        and candidate.smart_auto_load ~= "current"
-        and candidate.smart_auto_load ~= "all"
-    then
-        return false, "smart_auto_load must be auto, none, current or all"
+    if type(candidate.auto_resume) ~= "boolean" then
+        return false, "auto_resume must be boolean"
     end
 
     local valid, err = M.validate_hooks(candidate.hooks)
