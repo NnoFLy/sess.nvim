@@ -1,6 +1,6 @@
 local options = {
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     sidebar = { active_expand = "current", refresh_interval = 60000, cursor_follow = "tab" },
     tabline = { enabled = false },

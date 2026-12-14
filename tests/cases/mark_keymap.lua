@@ -3,7 +3,7 @@ local sess = require("sess")
 
 assert(sess.setup({
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     keymap = { edit_marks = "<C-e>" },
     marks = { keymaps = { prefix = "gm", set_mark = "s", edit_marks = "e" } },
@@ -60,7 +60,7 @@ check(function()
     vim.keymap.set("n", "<C-q>", "<Nop>")
     assert(api.opts.setup({
         store_path = vim.fn.getcwd() .. "/disabled",
-        smart_auto_load = "none",
+        auto_resume = false,
         marks = { enabled = false },
     }))
     assert(api.opts.get().marks.enabled == false)

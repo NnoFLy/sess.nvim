@@ -235,7 +235,7 @@ before adding a background observer.
 
 ### Storage
 
-Storage owns the on-disk representation, including metadata, snapshots, session directories, deleted-session entries, the `marks.json` registry, the `resume.json` selection, and the `sidebar.json` preferences. It is responsible for:
+Storage owns the on-disk representation, including metadata, snapshots, session directories, deleted-session entries, the `marks.json` registry, the anchor-keyed `workspaces/` records, and the `sidebar.json` preferences. It is responsible for:
 
 - validating filesystem-derived identifiers;
 - creating private directories;
@@ -409,11 +409,34 @@ conversation recovery requires a separate picker action.
 
 ### Startup resume and exit
 
-`smart_auto_load` is `none`, `current` (default), or `all`. Current uses exact normalized cwd lookup and only creates after a successful unmatched lookup. All reads the remembered active set, not every saved session. It restores survivors in recorded order with the recorded current (or deterministic first survivor) last. Missing, empty, or wholly unusable history never falls back to creation. Structural snapshot inspection in preflight does not execute Vimscript; ordinary loads still source trusted-store snapshots and retain their existing safety/rollback limits.
+The startup adapter classifies argv and checks stdin, typed input, native
+state, and the editor layout. A bare launch captures the cwd at setup; an
+explicit directory uses Neovim's initial argument. The adapter rechecks the
+verified empty editor or directory placeholder before binding the fixed
+normalized anchor in runtime state, independently of session selection. Late
+setup, native restart, uncertain layouts, and `auto_resume = false` don't
+bind a workspace. Manual operations never rebind it.
 
-Startup registrations are installed before VimEnter, check argument/stdin provenance and pristine editor state, and compare that state again before deferred mutation. Late setup never catches up. Runtime selection and editor state remain independent of the UI adapters.
+The lifecycle tries the anchored record before the exact-directory catalog
+lookup. A missing record allows load/create on a clean lookup; an empty record
+is a no-op. Unreadable records and partial or failed restores leave the run
+ineligible for publication. Replay preflights IDs without sourcing snapshots,
+then uses the normal load transaction under one operation guard. It continues
+after individual failures, commits members in recorded order, and selects
+from successfully restored members if the recorded current cannot be loaded.
+After-operation diagnostics are distinct from replay failures.
 
-Normal exit publishes only managed instances, including intentionally empty membership. Required current-session autosave precedes publication; auto_save=false and excluded filetypes skip content saving without disabling bookkeeping. Never-managed instances do not touch history. The last successful whole-record publication wins. Snapshot writes and selection publication are not a multi-file transaction or historical snapshot isolation. Persistence errors and diagnostics reach the adapter; exit logging uses synchronous echo rather than deferrable notification rendering. Actual exit saves suppress UI observers even when the exit code is zero.
+Managed exit applies the ordinary current-snapshot policy regardless of
+workspace eligibility. A required save must succeed before publication;
+`auto_save = false` and excluded filetypes skip only the snapshot save. A
+writable workspace publishes if the editor managed a session, including an
+empty membership after intentional unload. Storage validates the exact anchor
+and ID/selection invariants, opens the trusted workspace directory, and
+atomically replaces a single SHA-256-keyed record. Concurrent directories
+never replace one another's records; same-anchor last successful publication
+wins without merging. Snapshot saves are separate and shared. Legacy
+`resume.json` is ignored. Exit errors and diagnostics reach the adapter, and
+real exit saves suppress observers.
 
 ### Unload
 

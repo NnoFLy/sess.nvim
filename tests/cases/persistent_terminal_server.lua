@@ -54,7 +54,7 @@ check(function()
     assert(require("sess").setup({
         integrations = { tmux = { server = "named", history_limit = 0 } },
         store_path = vim.env.SESS_TEST_ROOT .. "/store",
-        smart_auto_load = "none",
+        auto_resume = false,
     }))
     local records, err, warnings = backend.discover("owner", true)
     assert(records, err)
@@ -128,7 +128,7 @@ end)
 check(function()
     assert(require("sess").setup({
         store_path = vim.env.SESS_TEST_ROOT .. "/another-store",
-        smart_auto_load = "none",
+        auto_resume = false,
     }))
     local records, err, warnings = require("sess.terminal.tmux").discover("owner", true)
     assert(records, err)

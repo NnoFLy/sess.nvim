@@ -1,148 +1,109 @@
-local function launch(options, body)
-    return fixture.startup([[
+local root = fixture.root
+local path = fixture.workspace_path()
+local function launch(options, body, args, prelude)
+    return fixture.startup((prelude or "") .. [[
 local root = vim.env.SESS_TEST_ROOT
-local messages = {}
-assert(require("sess").setup({
-    store_path = root .. "/store", smart_auto_load = "none", tabline = { enabled = false },
+assert(require("sess").setup({ store_path = root .. "/store", tabline = { enabled = false },
 ]] .. options .. [[
 }))
 local api = require("sess.api")
-vim.api.nvim_create_autocmd("VimEnter", { callback = function() vim.schedule(function()
-    check(function()
+after_startup(function()
 ]] .. body .. [[
-    end)
-end) end })
-]])
+end)
+]], args)
 end
-
-local path = fixture.root .. "/store/resume.json"
 local function bytes()
-    return table.concat(vim.fn.readfile(path), "\n")
+    return table.concat(vim.fn.readfile(path, "b"), "\n")
 end
 local function record()
     return vim.json.decode(bytes())
 end
 launch(
-    "auto_save = true,",
+    "auto_resume = false,",
     [[
-local dir = root .. "/a"
-vim.fn.mkdir(dir, "p")
-assert(api.session.create(dir, { id = "a" }))
-vim.fn.writefile({ "saved contents" }, dir .. "/file.txt")
-vim.cmd.edit(dir .. "/file.txt")
+assert(api.session.create(root, { id = "a" }))
+vim.fn.mkdir(root .. "/other", "p")
+assert(api.session.create(root .. "/other", { id = "b" }))
+]]
+)
+launch(
+    "",
+    [[
+assert(api.state.current().id == "a")
+vim.fn.writefile({ "saved contents" }, root .. "/file.txt")
+vim.cmd.edit(root .. "/file.txt")
 ]]
 )
 fixture.equal({ "a" }, record().active_ids)
-local previous = bytes()
-
--- Required save failure preserves history and must be visible during real exit.
-local failure = launch(
-    "auto_save = true,",
-    [[
-assert(api.session.load("a"))
+local prior = bytes()
+local function inject(pattern, err)
+    return ([=[
 local rename = vim.uv.fs_rename
 vim.uv.fs_rename = function(from, to)
-    if to:match("session.vim$") then return nil, "injected exit save failure" end
+    if to:match(%q) then return nil, %q end
     return rename(from, to)
 end
-]]
-)
-fixture.equal(previous, bytes())
-assert(failure.stderr:find("injected exit save failure", 1, true), failure.stderr)
-
-local write_failure = launch(
-    "auto_save = false,",
-    [[
-assert(api.session.load("a"))
-local rename = vim.uv.fs_rename
-vim.uv.fs_rename = function(from, to)
-    if to:match("resume.json$") then return nil, "injected resume write failure" end
-    return rename(from, to)
+]=]):format(pattern, err)
 end
-]]
-)
-fixture.equal(previous, bytes())
-assert(write_failure.stderr:find("injected resume write failure", 1, true), write_failure.stderr)
 
--- A never-managed one-off edit leaves the record byte-for-byte untouched.
-launch(
-    "auto_save = true,",
-    [[
-vim.api.nvim_buf_set_lines(0, 0, -1, false, { "unrelated" })
+-- A required save and a workspace write fail at different stages, both leaving
+-- the old record in place. A failed workspace write does not undo the snapshot.
+local saved_path = root .. "/store/sessions/b/session.vim"
+local function contains_saved()
+    return table.concat(vim.fn.readfile(saved_path), "\n"):find("changed%.txt") ~= nil
+end
+local prepare = [[
+assert(api.session.load("b"))
+vim.fn.writefile({ "new context" }, root .. "/changed.txt")
+vim.cmd.edit(root .. "/changed.txt")
 ]]
+local failed_save = launch("", prepare .. inject("session%.vim$", "injected exit save failure"))
+fixture.equal(prior, bytes())
+assert(failed_save.stderr:find("injected exit save failure", 1, true))
+assert(not contains_saved())
+local failed_write = launch(
+    "",
+    prepare .. inject(vim.fn.sha256(root) .. "%.json$", "injected workspace write failure")
 )
-fixture.equal(previous, bytes())
+fixture.equal(prior, bytes())
+assert(failed_write.stderr:find("injected workspace write failure", 1, true))
+assert(contains_saved())
 
--- Bookkeeping does not force snapshots when autosave is disabled or excluded.
-for _, options in ipairs({
-    "auto_save = false,",
-    'auto_save = true, exclude_filetypes = { "skip" },',
-}) do
+-- Disabled/filtered autosave still publishes membership but not a snapshot.
+for _, options in ipairs({ "auto_save = false,", 'exclude_filetypes = { "skip" },' }) do
+    vim.fn.writefile({ prior }, path, "b")
     launch(
         options,
         [[
-assert(api.session.load("a"))
-local dir = root .. "/unsaved"
-vim.fn.mkdir(dir, "p")
-vim.fn.writefile({ "unsaved editor context" }, dir .. "/other.txt")
-vim.cmd.edit(dir .. "/other.txt")
+assert(api.session.load("b"))
+vim.fn.writefile({ "not saved" }, root .. "/not-saved.txt")
+vim.cmd.edit(root .. "/not-saved.txt")
 vim.bo.filetype = "skip"
 ]]
     )
-    fixture.equal({ "a" }, record().active_ids)
-    launch(
-        "auto_save = false,",
-        [[
-assert(api.session.load("a"))
-assert(vim.api.nvim_buf_get_name(0):match("/a/file.txt$"))
-]]
-    )
+    fixture.equal({ "a", "b" }, record().active_ids)
+    assert(contains_saved())
+    assert(not table.concat(vim.fn.readfile(saved_path), "\n"):find("not%-saved%.txt"))
 end
 
--- Intentionally unloading the last session publishes an empty set.
-launch(
-    "auto_save = false,",
-    [[
-assert(api.session.load("a"))
-assert(api.session.unload())
-]]
-)
-fixture.equal({}, record().active_ids)
-assert(record().current_id == nil)
-
--- A committed snapshot with a metadata warning still publishes and exposes the
--- warning on real exit. UI observers must not run for a successful code-0 exit.
+-- A committed snapshot's metadata warning still publishes; UI observers are
+-- suppressed during exit even though manual and startup observers still run.
+vim.fn.writefile({ prior }, path, "b")
 local warning = launch(
-    "auto_save = true, hooks = { after_operation = function(event) if event.operation == 'save' then error('exit observer must not run') end end },",
-    [[
-assert(api.session.load("a"))
-local rename = vim.uv.fs_rename
-vim.uv.fs_rename = function(from, to)
-    if to:match("metadata.json$") then return nil, "exit metadata warning" end
-    return rename(from, to)
-end
-]]
+    [[hooks = { after_operation = function(event)
+    if event.operation == "save" and vim.v.exiting ~= vim.NIL then error("exit observer must not run") end
+end },]],
+    prepare .. inject("metadata%.json$", "exit metadata warning")
 )
-fixture.equal({ "a" }, record().active_ids)
+fixture.equal({ "a", "b" }, record().active_ids)
 assert(warning.stderr:find("exit metadata warning", 1, true), warning.stderr)
 assert(not warning.stderr:find("exit observer must not run", 1, true), warning.stderr)
 
-local before_warning_failure = bytes()
-local warning_failure = launch(
-    "auto_save = true,",
-    [[
-assert(api.session.load("a"))
-local rename = vim.uv.fs_rename
-vim.uv.fs_rename = function(from, to)
-    if to:match("metadata.json$") then return nil, "retained exit warning" end
-    if to:match("resume.json$") then return nil, "publication failed after save" end
-    return rename(from, to)
-end
-]]
-)
-fixture.equal(before_warning_failure, bytes())
-assert(warning_failure.stderr:find("retained exit warning", 1, true), warning_failure.stderr)
-assert(
-    warning_failure.stderr:find("publication failed after save", 1, true),
-    warning_failure.stderr
-)
+-- Empty records with no managed commits are not even replaced; a later manual
+-- session in the same anchored run is remembered normally.
+local empty = vim.json.encode({ version = 1, anchor = root, active_ids = {} }) .. " "
+vim.fn.writefile({ empty }, path, "b")
+launch("", [[assert(api.state.current() == nil)]])
+fixture.equal(empty, bytes())
+launch("auto_save = false,", [[assert(api.session.load("b"))]])
+fixture.equal({ "b" }, record().active_ids)

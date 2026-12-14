@@ -9,7 +9,7 @@ vim.o.shell = "/bin/sh"
 vim.o.shellcmdflag = "-c"
 assert(require("sess").setup({
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     integrations = { tmux = { server = "agent-commands", agent_resume = true } },
 }))

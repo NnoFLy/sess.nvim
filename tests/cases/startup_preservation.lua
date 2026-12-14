@@ -1,14 +1,11 @@
 -- Startup buffers are recoverable editor objects, not an outgoing session.
-local function setup(mode)
-    return string.format(
-        [[
+local function setup(enabled)
+    return ([[
 assert(require("sess").setup({
-    store_path = vim.env.SESS_TEST_ROOT .. "/store", smart_auto_load = %q,
+    store_path = vim.env.SESS_TEST_ROOT .. "/store", auto_resume = %s,
     auto_save = false, tabline = { enabled = false },
 }))
-]],
-        mode
-    )
+]]):format(tostring(enabled ~= false))
 end
 local function observe(assertions)
     return [[
@@ -20,7 +17,7 @@ end })
 ]]
 end
 
-fixture.startup(setup("none") .. observe([[
+fixture.startup(setup(false) .. observe([[
 local root = vim.env.SESS_TEST_ROOT
 local api = require("sess.api")
 vim.fn.mkdir(root .. "/other", "p")
@@ -73,18 +70,6 @@ vim.api.nvim_open_win(floating, true, {
     relative = "editor", row = 1, col = 1, width = 12, height = 3,
 })
 vim.cmd("tabnew")
--- The hide adapter drains callbacks after tab teardown. A new wipe-on-hide
--- plugin buffer created during that drain must survive the remaining teardown.
-vim.api.nvim_create_autocmd("TabClosed", { once = true, callback = function()
-    vim.schedule(function()
-        vim.cmd("split")
-        local callback_buffer = vim.api.nvim_create_buf(false, true)
-        vim.api.nvim_win_set_buf(0, callback_buffer)
-        vim.bo[callback_buffer].bufhidden = "wipe"
-        vim.api.nvim_buf_set_lines(callback_buffer, 0, -1, false, { "callback UI" })
-        remember(callback_buffer, "callback UI")
-    end)
-end })
 vim.o.hidden = false
 ]]
 
@@ -103,88 +88,136 @@ assert(vim.fn.readfile(root .. "/unsaved.txt")[1] == "on disk")
 assert(not vim.o.hidden and vim.o.autowrite and vim.o.autowriteall)
 ]]
 
-local function startup(mode, assertions, before, success)
-    vim.fn.writefile(
-        { '{"version":1,"active_ids":["startup","other"],"current_id":"startup"}' },
-        fixture.root .. "/store/resume.json"
-    )
-    local completion = success
-            and [[
-vim.api.nvim_create_autocmd("User", { pattern = "SessLoaded", callback = function(event)
-    if event.data.current.id == "startup" then vim.schedule(function() check(function()
-]] .. assertions .. [[
-    end) end) end
-end })
-]]
-        or observe(assertions)
-    return fixture.startup(preparation .. setup(mode) .. (before or "") .. completion)
-end
-
-for _, mode in ipairs({ "current", "all" }) do
-    startup(mode, preserved .. [[
-local api = require("sess.api")
-assert(api.state.current().id == "startup")
-assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "restored context")
-for buf in pairs(original) do
-    assert(not vim.bo[buf].buflisted and #vim.fn.win_findbuf(buf) == 0)
-end
-assert(api.session.save())
-for _, view in pairs(require("sess.state").get_views()) do
-    for buf in pairs(original) do assert(not view.buffers[buf], "adopted startup buffer") end
-end
-local snapshot = table.concat(vim.fn.readfile(root .. "/store/sessions/startup/session.vim"), "\n")
-assert(not snapshot:find("unsaved.txt", 1, true))
-assert(api.session.unload()) -- no confirmation needed for unrelated modified buffers/jobs
-]] .. preserved .. [[
--- Recovery is explicit; no extra session/context was created to hold these.
-vim.cmd.buffer(named)
-assert(vim.api.nvim_get_current_buf() == named)
-assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "unsaved named")
-]], nil, true)
-end
-
--- With no match, current mode must not create a session from plugin/work state.
-startup("current", preserved .. [[
-assert(require("sess.api").state.current() == nil)
-assert(#select(3, require("sess.api").session.list()) == 2)
-assert(vim.bo[named].buflisted)
-]], [[vim.fn.mkdir(root .. "/unmatched", "p"); vim.cmd.cd(root .. "/unmatched")]], false)
-
--- Missing/corrupt history leaves both layout and listing untouched.
-for _, history in ipairs({ "", "broken" }) do
-    startup(
-        "all",
-        preserved
-            .. [[
-assert(require("sess.api").state.current() == nil)
-assert(vim.bo[named].buflisted)
-assert(#vim.api.nvim_list_tabpages() == 2)
-assert(transient_calls == 0, "no-op startup recreated plugin UI")
-]],
-        [[
+local path = fixture.workspace_path()
+assert(vim.fn.mkdir(vim.fs.dirname(path), "p") == 1)
+local bytes = vim.json.encode({
+    version = 1,
+    anchor = fixture.root,
+    active_ids = { "startup", "other" },
+    current_id = "startup",
+})
+-- Unsafe startup is a no-op regardless of missing, valid or corrupt history.
+for _, history in ipairs({ false, bytes, "broken" }) do
+    vim.fn.delete(path)
+    if history then
+        vim.fn.writefile({ history }, path)
+    end
+    fixture.startup(preparation .. setup() .. [[
 local transient_calls = 0
 assert(require("sess.editor").register_transient_owner({
     suspend = function() transient_calls = transient_calls + 1 end,
     resume = function() transient_calls = transient_calls + 1 end,
 }))
-]]
-            .. (
-                history == "" and [[vim.fn.delete(root .. "/store/resume.json")]]
-                or [[vim.fn.writefile({ "broken" }, root .. "/store/resume.json")]]
-            ),
-        false
-    )
-end
-
--- Source failure rolls back the original live editor, not merely an empty view.
-vim.fn.writefile(
-    { "throw 'startup source failure'" },
-    fixture.root .. "/store/sessions/startup/session.vim",
-    "a"
-)
-local failed = startup("current", preserved .. [[
+]] .. observe(preserved .. [[
 assert(require("sess.api").state.current() == nil)
 assert(vim.bo[named].buflisted)
 assert(#vim.api.nvim_list_tabpages() == 2)
-]], nil, false)
-assert(failed.stderr:find("startup source failure", 1, true))
+assert(transient_calls == 0, "no-op startup recreated plugin UI")
+assert(vim.fn.jobstop(job) == 1)
+]]))
+    if history then
+        fixture.equal({ history }, vim.fn.readfile(path))
+    else
+        assert(vim.fn.filereadable(path) == 0)
+    end
+end
+vim.fn.writefile({ bytes }, path)
+
+-- Auto directory launches must leave an unsafe layout alone even if a saved
+-- match exists. Simulate a browser that finishes after early VimEnter and
+-- places its prompt over the original argument window.
+for _, target in ipairs({ ".", fixture.directory("fresh-project") }) do
+    fixture.startup(setup() .. [[
+local browser, prompt
+vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+    vim.schedule(function()
+        browser = vim.api.nvim_create_buf(false, true)
+        vim.bo[browser].bufhidden = "wipe"
+        vim.api.nvim_buf_set_lines(browser, 0, -1, false, { "explorer state" })
+        prompt = vim.api.nvim_open_win(browser, true, {
+            relative = "editor", row = 1, col = 1, width = 16, height = 3,
+        })
+    end)
+end })
+]] .. observe([[
+local api = require("sess.api")
+assert(api.state.current() == nil)
+assert(#select(3, api.session.list()) == 2)
+assert(vim.api.nvim_win_is_valid(prompt))
+assert(vim.api.nvim_get_current_buf() == browser)
+assert(vim.api.nvim_get_current_line() == "explorer state")
+]]), { target })
+end
+
+-- A directory-looking buffer with unrelated non-file state isn't a stock
+-- placeholder. In particular, leave a running terminal job untouched.
+fixture.startup(setup() .. [[
+local terminal, job
+vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+    vim.cmd("new")
+    terminal = vim.api.nvim_get_current_buf()
+    job = vim.fn.jobstart({ "sh", "-c", "sleep 60" }, { term = true })
+    assert(job > 0)
+end })
+]] .. observe([[
+assert(require("sess.api").state.current() == nil)
+assert(#vim.api.nvim_list_wins() == 2)
+assert(vim.api.nvim_get_current_buf() == terminal)
+assert(vim.fn.jobwait({ job }, 0)[1] == -1)
+assert(vim.fn.jobstop(job) == 1)
+]]), { "." })
+fixture.startup(setup() .. [[
+vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "modified directory" })
+end })
+]] .. observe([[
+assert(require("sess.api").state.current() == nil)
+assert(vim.bo.modified and vim.api.nvim_get_current_line() == "modified directory")
+]]), { "." })
+
+-- A before hook can introduce an unsafe layout after startup preflight. Leave
+-- it alone for both first-launch creation and replay, and never publish later.
+local fresh = fixture.root .. "/fresh-project"
+for _, launch in ipairs({ { ".", fixture.root }, { fresh, fresh } }) do
+    local target, anchor = unpack(launch)
+    local hooked = fixture.startup([[
+local root = vim.env.SESS_TEST_ROOT
+local split
+assert(require("sess").setup({
+    store_path = root .. "/store", auto_save = false, tabline = { enabled = false },
+    hooks = { before_transition = function()
+        if split then return end
+        vim.cmd("new")
+        split = vim.api.nvim_get_current_win()
+        vim.bo.buftype = "nofile"
+        vim.api.nvim_buf_set_lines(0, 0, -1, false, { "hook explorer" })
+        vim.bo.modified = false
+    end },
+}))
+]] .. observe([[
+local api = require("sess.api")
+assert(split and vim.api.nvim_win_is_valid(split))
+assert(vim.api.nvim_get_current_line() == "hook explorer")
+assert(not api.state.current())
+assert(#select(3, api.session.list()) == 2)
+vim.api.nvim_win_close(split, false)
+assert(api.session.load("other"))
+]]), { target })
+    assert(hooked.stderr:find("workspace changes will not be remembered", 1, true))
+    if anchor == fixture.root then
+        fixture.equal({ bytes }, vim.fn.readfile(path))
+    else
+        assert(vim.fn.filereadable(fixture.workspace_path(anchor)) == 0)
+    end
+end
+
+-- Harmless typed input before the deferred transition vetoes restoration even
+-- when it leaves the original placeholder's contents and cursor unchanged.
+fixture.startup(setup() .. [[
+vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+    vim.schedule(function() vim.api.nvim_feedkeys("l", "ntx", false) end)
+end })
+]] .. observe([[
+assert(require("sess.api").state.current() == nil)
+assert(vim.bo.filetype == "directory" and not vim.bo.modified)
+]]), { "." })

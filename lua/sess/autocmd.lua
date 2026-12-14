@@ -43,8 +43,8 @@ function M.setup(opts)
             end
         end
     end
-    require("sess.startup").setup(group, opts.smart_auto_load, function(mode)
-        report(require("sess.api.resume").startup(mode))
+    require("sess.startup").setup(group, opts.auto_resume, function(anchor, is_safe)
+        report(require("sess.api.resume").startup(anchor, is_safe))
     end, after_startup)
 
     vim.api.nvim_create_autocmd("VimLeavePre", {

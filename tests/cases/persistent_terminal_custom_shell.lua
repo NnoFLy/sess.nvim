@@ -42,7 +42,7 @@ check(function()
     local root = vim.env.SESS_TEST_ROOT
     assert(require("sess").setup({
         store_path = root .. "/store",
-        smart_auto_load = "none",
+        auto_resume = false,
         auto_save = false,
         integrations = { tmux = {
             server = "custom-shell",

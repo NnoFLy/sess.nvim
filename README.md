@@ -122,13 +122,37 @@ Call setup once. The defaults work without any options:
 require("sess").setup()
 ```
 
-Choose what happens when you start Neovim without an explicit file or command:
+With `auto_resume = true` (the default), Sess remembers a **workspace** for
+each launch directory in the configured store:
 
-| `smart_auto_load` | On startup |
+| Launch | Workspace anchor |
 | --- | --- |
-| `"current"` (default) | Load the session for the current directory. If none exists, create one only when the editor is empty. |
-| `"all"` | Reopen the active sessions from the last successful managed exit, in their saved order. Saved sessions that weren't active stay closed. |
-| `"none"` | Leave session loading to you. |
+| `nvim` or `neovide` without targets | The working directory when Sess runs `setup()`. |
+| `nvim .` or `nvim ../project` | The single directory you opened, resolved against the initial working directory. |
+| File or new file, multiple targets, stdin, startup commands, native session, or uncertain layout | None. |
+
+For example, open `nvim ~/project-1`, run `:Sess load ~/project-2`, and quit
+with project-2 current. Starting Neovim in project-1 reopens both sessions,
+with project-2 current and project-1 available through `:Sess last`. Opening
+project-2 directly selects its own workspace, not project-1's. `:cd`, `:tcd`,
+`:lcd`, and session operations never change the anchor once captured. If
+init code changes directories, call `setup()` first to use the original cwd
+for bare launches. Sess doesn't search parent directories or infer a Git root.
+
+On a first launch, Sess loads the exact directory's saved session or creates
+one after a clean catalog lookup. It only takes over an empty editor or a
+verified directory placeholder, never a custom explorer or user buffer.
+Unloading all sessions remembers an empty workspace, so the next launch
+leaves the editor alone. Missing or failing members are reported; any
+successful loads stay active, but an incomplete restore doesn't replace the
+workspace at exit.
+
+Workspaces remember membership, order, and current and previous selections.
+They share the same saved sessions and latest snapshots; they don't isolate
+concurrent edits or copy terminal jobs. Set `auto_resume = false` to disable
+automatic workspace restore and publication. Manual session operations and
+`auto_save` still work. `smart_auto_load` was removed, and legacy `resume.json`
+files are left unchanged and ignored. See `:help sess-startup`.
 
 Sess shows agent activity even when the sidebar is closed. It prefers reports
 from the verified foreground process. On stock tmux 3.8, it estimates status
@@ -154,7 +178,7 @@ require("sess").setup({
         "~/code/personal/project",
         "~/code/work/*",
     },
-    smart_auto_load = "current", -- current | all | none
+    auto_resume = true,
     auto_save = true,
     integrations = {
         git = { enabled = true },
@@ -162,7 +186,7 @@ require("sess").setup({
             server = nil,
             history_limit = 2000,
             interactive_commands = false,
-            auto_close_commands = {}, -- e.g. { "codex", "pi", "gitu" }
+            auto_close_commands = {}, -- e.g. { "codex", "pi", "gitu", "lazygit" }
             custom_shell = {},
             restore_on_reboot = true,
         },

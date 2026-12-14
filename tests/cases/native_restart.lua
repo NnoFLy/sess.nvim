@@ -11,7 +11,6 @@ local root = vim.env.SESS_TEST_ROOT
 local api = require("sess.api")
 assert(require("sess").setup({
     store_path = root .. "/store",
-    smart_auto_load = "all",
     sidebar = { enabled = false },
     tabline = { enabled = false },
 }))
@@ -19,8 +18,8 @@ assert(require("sess").setup({
 vim.api.nvim_create_autocmd("VimEnter", {
     callback = function()
         if vim.v.startreason == "normal" then
-            vim.schedule(function()
-                assert(api.session.create(root, { id = "first" }))
+            vim.defer_fn(function()
+                vim.fn.writefile({ assert(api.state.current()).id }, root .. "/first")
                 vim.fn.mkdir(root .. "/second", "p")
                 assert(api.session.create(root .. "/second", { id = "second" }))
                 vim.fn.writefile({ "last session" }, root .. "/second/file.txt")
@@ -30,7 +29,7 @@ vim.api.nvim_create_autocmd("VimEnter", {
                     vim.cmd.mksession(vim.fn.fnameescape(root .. "/external/second/session.vim"))
                 end
                 vim.cmd.restart()
-            end)
+            end, 100)
         else
             vim.defer_fn(function()
                 vim.fn.writefile({ vim.json.encode({
@@ -40,6 +39,9 @@ vim.api.nvim_create_autocmd("VimEnter", {
                     active = vim.tbl_map(function(item) return item.id end, api.state.active()),
                     line = vim.api.nvim_get_current_line(),
                 }) }, root .. "/result")
+                local first = vim.fn.readfile(root .. "/first")[1]
+                local ok, err = api.session.load(first)
+                if not ok then io.stderr:write(err); vim.cmd("cquit 1"); return end
                 vim.cmd.qa()
             end, 100)
         end
@@ -99,11 +101,18 @@ local function restart(name, external)
     return restored
 end
 
-local restored = restart("managed")
-fixture.equal({ "first", "second" }, restored.active)
-fixture.equal("second", restored.current)
-
-local native = restart("native", true)
-fixture.equal({}, native.active)
-fixture.equal(nil, native.current)
-fixture.equal(fixture.root .. "/native/external/second/session.vim", native.session)
+for _, external in ipairs({ false, true }) do
+    local name = external and "external" or "native"
+    local native = restart(name, external)
+    fixture.equal({}, native.active)
+    fixture.equal(nil, native.current)
+    local root = fixture.root .. "/" .. name
+    if external then
+        fixture.equal(root .. "/external/second/session.vim", native.session)
+    end
+    local history =
+        vim.json.decode(vim.fn.readfile(fixture.workspace_path(root, name .. "/store"))[1])
+    fixture.equal({ vim.fn.readfile(root .. "/first")[1], "second" }, history.active_ids)
+    fixture.equal("second", history.current_id)
+    fixture.equal(1, #vim.fn.readdir(root .. "/store/workspaces"))
+end

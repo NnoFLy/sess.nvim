@@ -108,7 +108,7 @@ local function get_ui2()
     return ui2 or nil
 end
 
-local function is_ui2_window(win)
+function M.is_ui2_window(win)
     local module = get_ui2()
     if not module then
         return false
@@ -123,7 +123,7 @@ local function is_ui2_window(win)
     return false
 end
 
-local function is_ui2_buffer(buf)
+function M.is_ui2_buffer(buf)
     local module = get_ui2()
     if not module then
         return false
@@ -175,14 +175,14 @@ local function is_transient_only_buffer(buf)
 end
 
 local function is_session_excluded_buffer(buf)
-    return is_ui2_buffer(buf)
+    return M.is_ui2_buffer(buf)
         or vim.b[buf].sess_mark_window
         or M.is_transient_buffer(buf)
         or is_transient_only_buffer(buf)
 end
 
 local function is_session_excluded_window(win, buf)
-    return is_ui2_window(win)
+    return M.is_ui2_window(win)
         or vim.w[win].sess_mark_window
         or (buf and vim.b[buf].sess_mark_window)
         or M.is_transient_window(win)
@@ -360,15 +360,14 @@ function M.view_tab_editing_window(tab)
     return layout[2]
 end
 
--- Creation is intentionally stricter than restoration: never turn meaningful
--- unmanaged startup state into an implicitly created session.
-function M.is_empty_startup()
+-- Bare directory launches may only take over a verified empty editor.
+function M.is_empty_startup(bufhidden)
     if #vim.api.nvim_list_tabpages() ~= 1 then
         return false
     end
     local ordinary_windows = 0
     for _, win in ipairs(vim.api.nvim_list_wins()) do
-        if not is_ui2_window(win) then
+        if not M.is_ui2_window(win) then
             ordinary_windows = ordinary_windows + 1
             local config = vim.api.nvim_win_get_config(win)
             if config.relative ~= "" or config.external then
@@ -380,9 +379,19 @@ function M.is_empty_startup()
         return false
     end
     local current = vim.api.nvim_get_current_buf()
+    local options = vim.bo[current]
+    if
+        not options.buflisted
+        or not options.modifiable
+        or options.readonly
+        or options.filetype ~= ""
+        or bufhidden(current) ~= ""
+    then
+        return false
+    end
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
         if
-            not is_ui2_buffer(buf)
+            not M.is_ui2_buffer(buf)
             and (
                 vim.bo[buf].buftype ~= ""
                 or vim.bo[buf].modified
@@ -432,7 +441,13 @@ local function preserve_buffers(fn, keep_split_options)
             vim.o.hidden, vim.o.autowrite, vim.o.autowriteall = true, false, false
         end
 
-        return { fn() }
+        -- Startup rechecks the layout against buffer options before protection.
+        return {
+            fn(function(buf)
+                local value = vim.bo[buf].bufhidden
+                return value == "hide" and hidden[buf] or value
+            end),
+        }
     end, debug.traceback)
 
     table.remove(buffer_protectors)

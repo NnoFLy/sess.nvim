@@ -43,7 +43,7 @@ function M.get_views()
     return vim.deepcopy(views)
 end
 
-function M.add_active_session(session)
+function M.add_active_session(session, ranks)
     for i, active in ipairs(state.active_sessions) do
         if active.id == session.id then
             state.active_sessions[i] = vim.deepcopy(session)
@@ -53,7 +53,16 @@ function M.add_active_session(session)
         end
     end
 
-    table.insert(state.active_sessions, vim.deepcopy(session))
+    local at = #state.active_sessions + 1
+    if ranks then
+        for i, active in ipairs(state.active_sessions) do
+            if ranks[active.id] > ranks[session.id] then
+                at = i
+                break
+            end
+        end
+    end
+    table.insert(state.active_sessions, at, vim.deepcopy(session))
     state.managed_instance = true
     bump_active_generation()
 end
@@ -142,14 +151,36 @@ function M.has_managed_sessions()
     return state.managed_instance
 end
 
----@return Sess.ResumeRecord
-function M.get_resume_state()
+function M.bind_workspace(anchor)
+    assert(not state.workspace, "a workspace is already bound to this launch")
+    state.workspace = { anchor = anchor, restoring = true, writable = false }
+end
+
+function M.begin_workspace_restore(anchor)
+    local workspace = state.workspace
+    if not workspace or not workspace.restoring or workspace.anchor ~= anchor then
+        return false
+    end
+    workspace.restoring = false
+    return true
+end
+
+function M.allow_workspace_publication()
+    state.workspace.writable = true
+end
+
+function M.get_writable_workspace_anchor()
+    return state.workspace and state.workspace.writable and state.workspace.anchor or nil
+end
+
+---@return Sess.WorkspaceRecord
+function M.get_workspace_record(anchor)
     local ids = {}
     for _, session in ipairs(state.active_sessions) do
         ids[#ids + 1] = session.id
     end
     local current = M.get_current_session_id()
-    local record = { version = 1, active_ids = ids, current_id = current }
+    local record = { version = 1, anchor = anchor, active_ids = ids, current_id = current }
     local previous = state.prev_session
     if #ids > 0 and previous and previous.id ~= current then
         record.previous_id = previous.id

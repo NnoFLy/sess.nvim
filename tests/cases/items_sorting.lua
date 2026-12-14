@@ -6,7 +6,7 @@ local same_b = fixture.directory("b/same")
 local zulu = fixture.directory("zulu")
 assert(api.opts.setup({
     store_path = fixture.root .. "/store",
-    smart_auto_load = "none",
+    auto_resume = false,
     auto_save = false,
     paths = { zulu, same_b, beta, same_a, alpha },
 }))

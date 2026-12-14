@@ -17,8 +17,9 @@
 ---@field id Sess.SessionId
 ---@field metadata Sess.SessionMetadata
 
----@class Sess.ResumeRecord
+---@class Sess.WorkspaceRecord
 ---@field version integer Currently 1.
+---@field anchor string Normalized absolute launch directory.
 ---@field active_ids Sess.SessionId[] Recorded active order, not all saved sessions.
 ---@field current_id Sess.SessionId?
 ---@field previous_id Sess.SessionId? May refer to a saved, inactive session.
@@ -26,7 +27,6 @@
 ---@class Sess.ResumeResult
 ---@field restored_ids Sess.SessionId[] Committed restores in recorded order.
 ---@field current_id Sess.SessionId?
----@field failed_id Sess.SessionId? Execution-time failure, if any.
 
 ---@alias Sess.Mark string One lowercase ASCII letter or digit.
 
@@ -175,7 +175,7 @@
 ---@class Sess.Opts
 ---@field paths string[]
 ---@field log_level Sess.log_level
----@field smart_auto_load "none" | "current" | "all"
+---@field auto_resume boolean
 ---@field auto_save boolean
 ---@field exclude_filetypes string[]
 ---@field hooks Sess.Hooks

@@ -53,6 +53,10 @@ function M.run(cwd, options, context)
         return false, err
     end
 
+    if context.check_startup_editor and not context.check_startup_editor() then
+        return false, "startup editor changed before workspace restore", nil, diagnostics
+    end
+
     local created
     local create_diagnostics
     local changed, change_err = rollback.change(function()

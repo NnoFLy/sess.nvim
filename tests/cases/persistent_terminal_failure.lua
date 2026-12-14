@@ -109,7 +109,7 @@ local ok, err = xpcall(function()
             fixture.startup([[
 check(function()
     assert(require("sess").setup({
-        store_path = vim.env.SESS_TEST_ROOT .. "/store", smart_auto_load = "none", auto_save = false,
+        store_path = vim.env.SESS_TEST_ROOT .. "/store", auto_resume = false, auto_save = false,
     }))
     assert(require("sess.api").session.load("owner"))
     assert(require("sess.terminal.operations").create("exit 24"))
