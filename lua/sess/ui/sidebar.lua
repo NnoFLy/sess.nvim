@@ -2117,7 +2117,13 @@ vim.api.nvim_create_autocmd("User", {
 
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
-    pattern = { "SessCreated", "SessUnloaded", "SessDeleted", "SessRenamed" },
+    pattern = {
+        "SessCreated",
+        "SessUnloaded",
+        "SessDeleted",
+        "SessRenamed",
+        "SessWorkspaceSwitched",
+    },
     callback = function(event)
         local session = type(event.data) == "table" and event.data.session
         if

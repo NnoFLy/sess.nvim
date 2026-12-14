@@ -1,5 +1,10 @@
 local pickers = require("telescope.pickers")
 local action_state = require("telescope.actions.state")
+local telescope_actions = require("telescope.actions")
+local query = require("sess.ui.picker_query")
+local api = require("sess.api")
+local providers = require("telescope._extensions.sess.providers")
+local log = require("sess.log")
 
 local config = require("telescope._extensions.sess.config")
 local finders = require("telescope._extensions.sess.finders")
@@ -129,26 +134,18 @@ local function picker_options(options)
     return opts
 end
 
-local function make_picker(opts, restore_picker)
+local function make_picker(opts)
     opts = opts or {}
-
     local picker_opts = picker_options(opts)
-    local kind = restore_picker and "restore" or "regular"
-    local mappings
-    if restore_picker then
-        mappings = {
-            i = { ["<CR>"] = actions.restore_session },
-            n = { ["<CR>"] = actions.restore_session },
-        }
-    else
-        mappings = opts.mappings or config.values.mappings
-    end
+    local context, initial = query.split(opts.default_text or "")
+    context = context or 1
+    local mappings = vim.deepcopy(opts.mappings or config.values.mappings)
     local display_config =
         vim.tbl_deep_extend("force", config.values.display or {}, opts.display or {})
     local search_options =
         vim.tbl_deep_extend("force", config.values.search or {}, opts.search or {})
     local density_key = display_config.toggle_key
-    if not restore_picker and density_key ~= false and density_key ~= nil then
+    if density_key ~= false and density_key ~= nil then
         mappings = vim.deepcopy(mappings)
         for _, mode in ipairs({ "i", "n" }) do
             mappings[mode] = mappings[mode] or {}
@@ -158,9 +155,7 @@ local function make_picker(opts, restore_picker)
             end
         end
     end
-    if not restore_picker then
-        mappings = add_cycle_sort_mapping(mappings, search_options)
-    end
+    mappings = add_cycle_sort_mapping(mappings, search_options)
     local action_help = opts.action_help
     if action_help == nil then
         action_help = config.values.action_help
@@ -173,6 +168,19 @@ local function make_picker(opts, restore_picker)
     local finder_cancel
     local previous_finder_snapshot
     local hydration_close_autocmds = {}
+    local context_generation = 0
+
+    local function context_key()
+        return query.contexts[context].key
+    end
+
+    local function label()
+        return query.contexts[context].label .. " ❯ "
+    end
+
+    local function is_session()
+        return context == 1
+    end
 
     local function invalidate_hydration()
         finder_generation = finder_generation + 1
@@ -323,88 +331,327 @@ local function make_picker(opts, restore_picker)
             .. current_session.metadata.name
     end
 
-    picker_opts.finder = restore_picker
-            and finders.generate_deleted_finder({
+    local function session_finder(display_opts, hydrate)
+        if hydrate then
+            return hydrate_finder(function(callback, previous)
+                return finders.generate_new_finder(
+                    display_opts,
+                    callback,
+                    previous,
+                    picker._sess_search_options
+                )
+            end)
+        end
+        return finders.generate_new_finder(
+            display_opts,
+            nil,
+            nil,
+            picker and picker._sess_search_options or search_options
+        )
+    end
+
+    local function finder_for(prompt, display_opts, hydrate)
+        if not is_session() then
+            return providers.finder(context_key())
+        end
+        if path_mode then
+            return directory_finder(prompt, display_opts)
+        end
+        return session_finder(display_opts, hydrate)
+    end
+
+    local function refresh_view(prompt)
+        local finder = finder_for(prompt, display_options(), true)
+        return refresh_preserving_selection(finder)
+    end
+
+    local function clear_view()
+        invalidate_hydration()
+        previous_finder_snapshot = nil
+        selection.cancel(picker)
+        preview.invalidate(picker)
+        preview.clear(picker)
+        actions.clear_transient_action_status(picker)
+        if picker.reset_selection then
+            picker:reset_selection()
+        end
+        require("telescope.state").set_global_key("selected_entry", nil)
+        -- Blank the results synchronously; the finder will replace them on its
+        -- next pass. Keep the Telescope window and prompt buffer in place.
+        local buf = picker.results_bufnr
+        if buf and vim.api.nvim_buf_is_valid(buf) then
+            local modifiable = vim.bo[buf].modifiable
+            vim.bo[buf].modifiable = true
+            vim.api.nvim_buf_set_lines(buf, 0, -1, false, {})
+            vim.bo[buf].modifiable = modifiable
+        end
+    end
+
+    local function set_context(index, prompt, rewrite_query)
+        context = index
+        context_generation = context_generation + 1
+        picker._sess_context = context_key()
+        picker._sess_context_generation = context_generation
+        path_mode = is_session() and path.is_path(prompt)
+        picker._sess_path_mode = path_mode
+        picker._sess_directory_context = nil
+        clear_view()
+        if picker.change_prompt_prefix then
+            local cursor = vim.api.nvim_win_get_cursor(picker.prompt_win)[2]
+            local old_prefix = #picker.prompt_prefix
+            picker:change_prompt_prefix(label())
+            picker:reset_prompt(prompt)
+            if not rewrite_query then
+                vim.api.nvim_win_set_cursor(picker.prompt_win, {
+                    1,
+                    #label() + math.min(#prompt, math.max(0, cursor - old_prefix)),
+                })
+            end
+        end
+        return finder_for(prompt, display_options(), true)
+    end
+
+    local trimming_prefix_space = false
+    picker_opts.prompt_prefix = label()
+    picker_opts.default_text = initial
+    picker_opts.finder = is_session()
+            and session_finder({
                 available_width = layout.initial_width(
                     config.values.preview,
                     preview_context(opts)
                 ),
                 result_width = layout.initial_width(config.values.preview, preview_context(opts)),
-            }, search_options)
-        or finders.generate_new_finder({
-            available_width = layout.initial_width(config.values.preview, preview_context(opts)),
-            result_width = layout.initial_width(config.values.preview, preview_context(opts)),
-        }, nil, nil, search_options)
+            }, false)
+        or providers.finder(context_key())
     if opts.get_status_text == nil then
         picker_opts.get_status_text = function()
-            return help.footer(kind, vim.fn.mode(1), mappings, help_options)
+            local mode = vim.fn.mode(1)
+            local hint = help.footer("regular", mode, {}, help_options)
+            local status = picker and picker._sess_action_status
+                or picker and picker.finder and picker.finder._sess_listing
+            return table.concat(
+                vim.tbl_filter(function(part)
+                    return part ~= ""
+                end, { status or "", "<Tab> contexts", hint or "" }),
+                "  "
+            )
         end
     end
-    if not restore_picker then
-        picker_opts.on_input_filter_cb = function(prompt)
-            actions.clear_transient_action_status(picker)
-            if path.is_path(prompt) then
-                invalidate_hydration()
-                local display_opts = display_options()
-                local preferred_key = path_selection_key(prompt, picker)
-                -- Directory completion is already filesystem-backed. Do not
-                -- start an agent probe for every prompt character; that makes
-                -- path entry compete with typing and rarely changes a row.
-                local updated_finder = directory_finder(prompt, display_opts)
-                selection.queue(picker, updated_finder, preferred_key)
-                path_mode = true
-                picker._sess_path_mode = true
-                return { updated_finder = updated_finder }
+    picker_opts.on_input_filter_cb = function(prompt)
+        actions.clear_transient_action_status(picker)
+        local next_context, rest = query.split(prompt)
+        if next_context then
+            trimming_prefix_space = rest == ""
+            return { prompt = rest, updated_finder = set_context(next_context, rest, true) }
+        end
+        -- When the prefix was just typed (rather than pasted), a following
+        -- space arrives as a separate input event.
+        if trimming_prefix_space then
+            local trimmed = prompt:gsub("^%s+", "")
+            trimming_prefix_space = trimmed == ""
+            if trimmed ~= prompt then
+                picker:reset_prompt(trimmed)
+                prompt = trimmed
             end
+        end
+        if not is_session() then
+            return { prompt = prompt }
+        end
+        if path.is_path(prompt) then
+            invalidate_hydration()
+            local updated_finder = directory_finder(prompt, display_options())
+            selection.queue(picker, updated_finder, path_selection_key(prompt, picker))
+            path_mode = true
+            picker._sess_path_mode = true
+            return { prompt = prompt, updated_finder = updated_finder }
+        end
+        if path_mode then
+            path_mode = false
+            picker._sess_path_mode = false
+            picker._sess_directory_context = nil
+            local updated_finder = session_finder(display_options(), true)
+            selection.queue(picker, updated_finder, selection.current_key(picker))
+            return { prompt = prompt, updated_finder = updated_finder }
+        end
+        return { prompt = prompt }
+    end
 
-            if path_mode then
-                path_mode = false
-                picker._sess_path_mode = false
-                picker._sess_directory_context = nil
-                local display_opts = display_options()
-                local updated_finder = hydrate_finder(function(callback, previous_snapshot)
-                    return finders.generate_new_finder(
-                        display_opts,
-                        callback,
-                        previous_snapshot,
-                        search_options
-                    )
-                end)
-                selection.queue(picker, updated_finder, selection.current_key(picker))
-                return { updated_finder = updated_finder }
+    local function current_line()
+        if picker.prompt_bufnr and picker.prompt_prefix then
+            local line = vim.api.nvim_buf_get_lines(picker.prompt_bufnr, 0, 1, false)[1]
+            return line and line:sub(#picker.prompt_prefix + 1) or ""
+        end
+        return action_state.get_current_line and action_state.get_current_line() or initial
+    end
+
+    local function switch(index)
+        trimming_prefix_space = false
+        local prompt = current_line()
+        local finder = set_context(index, prompt, false)
+        picker:refresh(finder, { reset_prompt = false })
+    end
+
+    local function selected_value()
+        local selected
+        if picker.get_selection then
+            selected = picker:get_selection()
+        else
+            selected = action_state.get_selected_entry()
+        end
+        local value = selected and selected.value
+        if not value or (value.provider or "ss") ~= context_key() then
+            return nil
+        end
+        return value
+    end
+
+    local function activate(buf)
+        if query.split(current_line()) or picker._sess_action_pending then
+            return
+        end
+        local value = selected_value()
+        if not value then
+            return
+        end
+        if is_session() then
+            local available, err
+            if value.directory then
+                available = path.normalize_existing(value.path) == value.path
+                err = "selected directory is no longer available"
+            else
+                local found, failure, item = api.session.get(value)
+                available = found and item.metadata.created_at == value.metadata.created_at
+                err = failure or "selected session changed"
             end
-
-            return {}
+            if available then
+                return actions.enter(buf)
+            end
+            log.error(err)
+            return refresh_view(current_line())
+        end
+        local provider = providers.by_key[context_key()]
+        local ok, err = provider.available(value.data)
+        if not ok then
+            log.error(err)
+            return refresh_view(current_line())
+        end
+        if not provider.keep_open then
+            telescope_actions.close(buf)
+        end
+        local success, failure, _, diagnostics = provider.enter(value.data)
+        log.diagnostics(diagnostics)
+        if not success then
+            log.error(failure)
+        end
+        if picker_is_alive() then
+            refresh_view(current_line())
+            if success and provider.keep_open then
+                picker._sess_action_status = "Snapshot restored"
+            end
         end
     end
 
     picker_opts.attach_mappings = function(prompt_bufnr, map)
-        for mode, mode_mappings in pairs(mappings or {}) do
-            for key, action in pairs(mode_mappings) do
-                if action ~= false then
-                    local mapped_action = action
-                    if not restore_picker and key == "<Tab>" and type(action) == "function" then
-                        local default_action = action
-                        mapped_action = function(current_prompt_bufnr)
-                            if path.is_path(action_state.get_current_line()) then
-                                return actions.complete_path(current_prompt_bufnr)
-                            end
-                            return default_action(current_prompt_bufnr)
-                        end
-                    end
-                    map(mode, key, mapped_action)
-                end
+        local key = help.help_key(help_options)
+        local function session_action(mode, binding, buf)
+            local action = mappings[mode] and mappings[mode][binding]
+            if type(action) == "function" then
+                return action(buf)
+            elseif type(action) == "string" then
+                vim.api.nvim_feedkeys(vim.keycode(action), "in", false)
             end
         end
-
-        local key = help.help_key(help_options)
-        if key then
-            for _, mode in ipairs({ "i", "n" }) do
-                if not (mappings[mode] and mappings[mode][key] ~= nil) then
-                    map(mode, key, function(current_prompt_bufnr)
-                        actions.show_action_help(current_prompt_bufnr, kind, mappings, help_options)
+        for _, mode in ipairs({ "i", "n" }) do
+            local common = {
+                ["<Tab>"] = function()
+                    switch(query.cycle(context, 1))
+                end,
+                ["<S-Tab>"] = function()
+                    switch(query.cycle(context, -1))
+                end,
+                ["<C-u>"] = function()
+                    picker:reset_prompt("")
+                end,
+                ["<C-l>"] = function(buf)
+                    if is_session() and path_mode and selected_value() then
+                        actions.complete_path(buf)
+                    end
+                end,
+                ["<BS>"] = function()
+                    if current_line() == "" then
+                        if not is_session() then
+                            switch(1)
+                        end
+                    elseif mode == "i" then
+                        vim.api.nvim_feedkeys(vim.keycode("<BS>"), "in", false)
+                    else
+                        vim.cmd.normal({ args = { "h" }, bang = true })
+                    end
+                end,
+                ["<CR>"] = activate,
+            }
+            common["<C-d>"] = function(buf)
+                if query.split(current_line()) or picker._sess_action_pending then
+                    return
+                end
+                if is_session() then
+                    return session_action(mode, "<C-d>", buf)
+                elseif context_key() == "term" then
+                    local value = selected_value()
+                    local data = value and value.data
+                    local current = api.state.current()
+                    if
+                        data
+                        and data.kind == "persistent"
+                        and current
+                        and data.session.id == current.id
+                    then
+                        picker._sess_action_pending = true
+                        local ok, err, _, diagnostics = require("sess.ui.terminal").remove(data)
+                        picker._sess_action_pending = false
+                        log.diagnostics(diagnostics)
+                        if not ok then
+                            log.error(err)
+                        end
+                        if picker_is_alive() then
+                            refresh_view(current_line())
+                        end
+                    end
+                end
+            end
+            common["<C-e>"] = function(buf)
+                if context_key() == "mark" then
+                    telescope_actions.close(buf)
+                    require("sess.ui.marks").edit_marks()
+                end
+            end
+            for binding, callback in pairs(common) do
+                map(mode, binding, callback)
+            end
+            for binding, action in pairs(mappings[mode] or {}) do
+                if not common[binding] and action ~= false then
+                    map(mode, binding, function(buf)
+                        if is_session() and not query.split(current_line()) then
+                            return session_action(mode, binding, buf)
+                        end
                     end)
                 end
+            end
+            if key and not common[key] then
+                map(mode, key, function(buf)
+                    if not is_session() or not (mappings[mode] and mappings[mode][key] ~= nil) then
+                        help.show(
+                            buf,
+                            "regular",
+                            is_session() and mappings or {},
+                            help_options,
+                            context_key(),
+                            providers.by_key[context_key()]
+                        )
+                    elseif type(mappings[mode][key]) == "function" and selected_value() then
+                        mappings[mode][key](buf)
+                    end
+                end)
             end
         end
         return true
@@ -418,6 +665,8 @@ local function make_picker(opts, restore_picker)
     -- replace a configured action.
     picker_opts.mappings = nil
     picker_opts.action_help = nil
+    picker_opts.default_text = initial
+    picker_opts.prompt_prefix = label()
     -- A caller's explicit previewer, including false, wins over the generated
     -- Sess previewer. The generated value is only a fallback when omitted.
     local configured_previewer
@@ -434,7 +683,9 @@ local function make_picker(opts, restore_picker)
 
     picker = pickers.new(picker_opts)
     selection.attach(picker)
-    picker._sess_help_kind = kind
+    picker._sess_context = context_key()
+    picker._sess_context_generation = context_generation
+    picker._sess_help_kind = "regular"
     picker._sess_help_mappings = mappings
     picker._sess_help_options = help_options
     picker._sess_search_options = search_options
@@ -443,68 +694,20 @@ local function make_picker(opts, restore_picker)
     install_hydration_close_hooks()
     local preview_config = config.values.preview or {}
     update_preview_layout(picker, configured_previewer, preview_config, opts.previewer ~= nil)
-    local display_opts = display_options()
-    if type(picker.refresh) == "function" then
-        if restore_picker then
-            refresh_preserving_selection(
-                finders.generate_deleted_finder(display_opts, search_options)
-            )
-        elseif path_mode then
-            local prompt = action_state.get_current_line() or ""
-            refresh_preserving_selection(directory_finder(prompt, display_opts))
-        else
-            refresh_preserving_selection(
-                finders.generate_new_finder(display_opts, nil, nil, search_options)
-            )
-        end
-    end
-    if not restore_picker then
-        hydrate_finder(function(callback, previous_snapshot)
-            return finders.generate_new_finder(
-                display_opts,
-                callback,
-                previous_snapshot,
-                search_options
-            )
-        end)
+    if is_session() and type(picker.refresh) == "function" then
+        refresh_preserving_selection(finder_for(initial, display_options(), not path_mode))
     end
     picker._sess_layout_stop = layout.on_resize(picker, function(width, result_width)
-        local preview_config = config.values.preview or {}
         update_preview_layout(picker, configured_previewer, preview_config, opts.previewer ~= nil)
-        local display_opts = display_options(width, result_width)
-        if restore_picker then
-            refresh_preserving_selection(
-                finders.generate_deleted_finder(display_opts, search_options)
-            )
-        elseif path_mode then
-            local prompt = action_state.get_current_line() or ""
-            refresh_preserving_selection(directory_finder(prompt, display_opts))
-        else
-            refresh_preserving_selection(
-                finders.generate_new_finder(display_opts, nil, nil, search_options)
-            )
-        end
-        if not restore_picker and not path_mode then
-            hydrate_finder(function(callback, previous_snapshot)
-                return finders.generate_new_finder(
-                    display_opts,
-                    callback,
-                    previous_snapshot,
-                    search_options
-                )
-            end)
-        end
+        local prompt = action_state.get_current_line and current_line() or initial
+        refresh_preserving_selection(finder_for(prompt, display_options(width, result_width), true))
     end)
 end
 
 local M = {}
 
 function M.sess(opts)
-    return make_picker(opts, false)
-end
-
-function M.restore(opts)
-    return make_picker(opts, true)
+    return make_picker(opts)
 end
 
 return M

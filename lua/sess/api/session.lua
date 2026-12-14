@@ -112,6 +112,12 @@ M.cleanup_deleted = invoke(
     1
 )
 M.restore = invoke(mutations.restore, true, option_builder(2), 3)
+M.restore_snapshot = invoke(function(entry, options, context)
+    if type(entry) ~= "table" then
+        return false, "deleted snapshot identity is required"
+    end
+    return mutations.restore(entry.key, options, context, entry)
+end, true, option_builder(2), 3)
 M.rename = invoke(mutations.rename, true, default_context, 3)
 M.toggle_pin = invoke(mutations.toggle_pin, true, default_context, 2)
 M._move_active = invoke(mutations.move_active, true, default_context, 3)
@@ -162,6 +168,14 @@ end)
 M.list_marks = query(function()
     local entries, err, diagnostics = catalog.list_marks()
     return err == nil, err, entries, diagnostics
+end)
+
+M.snapshot_available = query(function(entry)
+    if type(entry) ~= "table" then
+        return false, "deleted snapshot identity is required"
+    end
+    local item, err = catalog.resolve_deleted(entry.key, entry)
+    return item ~= nil, err
 end)
 
 M.list_deleted = query(function()

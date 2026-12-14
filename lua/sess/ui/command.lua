@@ -2,6 +2,7 @@ local api = require("sess.api")
 local log = require("sess.log")
 local path = require("sess.ui.path")
 local commands = require("sess.ui.commands")
+local picker_query = require("sess.ui.picker_query")
 
 local M = {}
 
@@ -21,7 +22,6 @@ local specs = {
     },
     ["delete-all"] = { handler = commands.delete_all, max_args = 0, reports_failure = true },
     last = { handler = commands.last, max_args = 0, reports_failure = true },
-    list = { handler = commands.list, max_args = 0, reports_failure = true },
     load = {
         handler = commands.load,
         max_args = 1,
@@ -53,12 +53,6 @@ local specs = {
     save = { handler = commands.save, max_args = 0, reports_failure = true },
     sidebar = { handler = commands.sidebar, max_args = 0 },
     term = { handler = commands.term, reports_failure = true },
-    terms = {
-        handler = commands.terms,
-        max_args = 1,
-        completion = "terminal-scope",
-        reports_failure = true,
-    },
     unload = {
         handler = commands.unload,
         max_args = 1,
@@ -69,6 +63,12 @@ local specs = {
         handler = commands.unmark,
         max_args = 1,
         completion = "mark",
+        reports_failure = true,
+    },
+    workspace = {
+        handler = commands.workspace,
+        max_args = 1,
+        completion = "path",
         reports_failure = true,
     },
 }
@@ -221,17 +221,22 @@ end
 
 local function complete(arg_lead, cmdline, cursorpos)
     local tail = cmdline:sub(1, cursorpos):gsub("^%s*:?%s*Sess%s*", "")
+    local function routes()
+        local result = vim.list_extend(keys(specs), picker_query.prefixes())
+        table.sort(result)
+        return result
+    end
     if tail == "" then
-        return keys(specs)
+        return routes()
     end
 
     local command, rest = tail:match("^(%S+)%s*(.*)$")
     if not command then
-        return filter_by_pattern(keys(specs), tail)
+        return filter_by_pattern(routes(), tail)
     end
 
     if not tail:match("%s") then
-        return filter_by_pattern(keys(specs), command)
+        return filter_by_pattern(routes(), command)
     end
 
     local spec = specs[command]
@@ -242,12 +247,6 @@ local function complete(arg_lead, cmdline, cursorpos)
     local completion_kind = type(spec.completion) == "table" and spec.completion.kind
         or spec.completion
     local completion_arg = type(spec.completion) == "table" and spec.completion.arg or 1
-    if completion_kind == "terminal-scope" then
-        if count_completed_arguments(rest) == 0 then
-            return filter_by_pattern({ "all" }, arg_lead)
-        end
-        return {}
-    end
     if completion_kind == "move-direction" then
         if count_completed_arguments(rest) == 0 then
             return filter_by_pattern({ "down", "up" }, arg_lead)
@@ -339,18 +338,15 @@ end
 ---@param args table
 ---@return boolean
 function M.execute(args)
-    local command = args.fargs[1]
-    if not command or command == "" then
-        log.error("Missing subcommand; use :Sess <Tab> to see available commands")
-
+    if not api.opts.is_setup() then
+        log.error('sess.nvim is not configured; call require("sess").setup() first')
         return false
     end
 
+    local command = args.fargs[1]
     local spec = specs[command]
     if not spec then
-        log.error("Unknown subcommand: " .. command)
-
-        return false
+        return require("sess.ui.telescope")(args.args or "")
     end
 
     local command_args = vim.list_slice(args.fargs, 2)
@@ -362,12 +358,6 @@ function M.execute(args)
                 spec.max_args == 1 and "" or "s"
             )
         )
-
-        return false
-    end
-
-    if not api.opts.is_setup() then
-        log.error('sess.nvim is not configured; call require("sess").setup() first')
 
         return false
     end

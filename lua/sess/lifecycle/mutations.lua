@@ -24,10 +24,10 @@ local function append_unique(destination, source)
     end
 end
 
-function M.restore(destination, options, context)
+function M.restore(destination, _, context, expected)
     local callbacks = context.hooks
 
-    local entry, err, _, diagnostics = catalog.resolve_deleted(destination)
+    local entry, err, _, diagnostics = catalog.resolve_deleted(destination, expected)
     if not entry then
         return false, err
     end
@@ -40,7 +40,7 @@ function M.restore(destination, options, context)
 
     -- catalog.restore re-scans and revalidates the complete trash record while
     -- holding the creation lock, so do not resolve it a second time here.
-    local restored, restore_err, restore_diagnostics = catalog.restore(entry.key)
+    local restored, restore_err, restore_diagnostics = catalog.restore(entry.key, entry)
     if not restored then
         return false, restore_err
     end

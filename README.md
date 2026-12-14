@@ -245,12 +245,12 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess unload [target]` | Close resources owned only by that session. |
 | `:Sess delete [target]` | Move a saved session to trash. |
 | `:Sess delete-all` | Confirm and move all saved sessions, including pinned ones, to trash. |
-| `:Sess restore [target]` | Recover a saved snapshot from trash. |
+| `:Sess restore {target}` | Recover a saved snapshot from trash without loading it. |
 | `:Sess cleanup` | Permanently remove expired sessions from trash. |
 | `:Sess sidebar` | Toggle the native sidebar. |
-| `:Sess list` | Open the Telescope session picker. |
+| `:Sess [context:] [query]` | Open the Telescope picker, starting in Sessions unless a prefix selects another context. |
+| `:Sess workspace {directory}` | Switch to that directory's workspace, or open its session on a clean miss. |
 | `:Sess term [command]` | Start a tmux-backed terminal. |
-| `:Sess terms [all]` | List running terminals for this session, or across sessions with `all`. |
 
 Use `:Sess pin [target]` and `:Sess rename [target] [name]` to organize sessions.
 `:Sess delete-all` stops at the first cancellation or error and leaves sessions
@@ -266,7 +266,7 @@ checks when you call setup or run `:Sess cleanup`.
 
 ```lua
 vim.keymap.set("n", "<M-s>s", "<cmd>Sess save<cr>")
-vim.keymap.set("n", "<M-s>l", "<cmd>Sess list<cr>")
+vim.keymap.set("n", "<M-s>l", "<cmd>Sess<cr>")
 vim.keymap.set("n", "<M-s>b", "<cmd>Sess sidebar<cr>")
 vim.keymap.set("n", "<leader><C-^>", "<cmd>Sess last<cr>")
 ```
@@ -320,11 +320,11 @@ new panes.
 
 | Task | How |
 | --- | --- |
-| Reconnect to a running terminal | Run `:Sess terms` for the current session or `:Sess terms all` for all sessions. In Telescope, select a terminal and press `<Enter>`. |
+| Reconnect to a running terminal | Run `:Sess term:` for running terminals across saved sessions. Select a terminal and press `<Enter>`. |
 | Browse output without sending input | Press `Ctrl-\ Ctrl-N` in the running terminal. Press `i` in the live scrollback to return to input. |
-| Stop and remove a persistent terminal | In Telescope's `:Sess terms` picker, press `<C-d>` and confirm. This stops the workload and discards its pane and history. |
 
-Without Telescope, selecting a persistent terminal in `:Sess terms` offers **Open**, **Open history**, **Stop** (keep output), and **Remove**.
+In Terminals, `<C-d>` removes a persistent terminal owned by the current
+session after confirmation. This stops its workload and removes its history.
 
 When browsing from the live terminal with `Ctrl-\ Ctrl-N` or wheel-up, Sess
 starts at the captured cursor and keeps its screen row where possible.
@@ -374,14 +374,37 @@ own session history or resume command in a fresh terminal.
 
 ## Telescope picker
 
-With Telescope and plenary.nvim installed, load the extension and run `:Sess list`:
+Install Telescope and plenary.nvim, then run `:Sess`. Direct operations and the
+native sidebar work without Telescope. To apply custom picker settings from
+`telescope.setup({ extensions = { sess = ... } })`, load the extension with
+`require("telescope").load_extension("sess")`.
 
-```lua
-require("telescope").load_extension("sess")
-```
+| Prefix | Results | `<Enter>` |
+| --- | --- | --- |
+| `ss:` (default) | Sessions | Load the session or open the selected directory |
+| `term:` | Running terminals across saved sessions | Attach to the terminal |
+| `ws:` | Saved directory workspaces | Switch to the selected workspace |
+| `trash:` | Deleted snapshots | Restore the snapshot without loading it |
+| `agent:` | Live terminal agents | Focus the agent's terminal |
+| `mark:` | Assigned session marks | Load the marked session |
 
-Search and preview saved sessions, then open or manage them from the picker.
-See [`:help sess-telescope`](doc/sessionizer.txt) for picker options.
+Type a prefix in the picker or pass it to the command: `:Sess agent:pi` and
+`:Sess agent: pi` are equivalent. Use `field=value` filters, for example
+`:Sess ss: agent=pi status=working`, `:Sess ss: path=personal @a`, or
+`:Sess term: npm session=frontend`. Extra text is fuzzy-matched. Prefixes and
+direct subcommands complete on the command line. Exact subcommands still take
+precedence: `:Sess save` saves, whereas `:Sess ss: save` searches.
+
+Use `<Tab>` / `<S-Tab>` to cycle contexts in place without changing the query,
+`<C-u>` to clear the query, and `<BS>` on an empty query to return to Sessions.
+In Sessions, `<C-l>` completes a selected directory. In Marks, `<C-e>` opens
+the mark manager. Press `?` for the active context's actions and filters.
+
+`:Sess list`, `:Sess terms`, `:Sess terms all`, and the targetless
+`:Sess restore` picker shortcut are gone. Use `:Sess`, `:Sess term:`, and
+`:Sess trash:` instead. Colon-style search filters such as `status:working`
+are now ordinary search text. See [`:help sess-telescope`](doc/sessionizer.txt)
+for picker options and `:help sess-resume` for workspace switching behavior.
 
 ## Lua API
 

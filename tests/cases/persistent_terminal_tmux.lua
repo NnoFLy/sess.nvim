@@ -139,13 +139,7 @@ local ok, err = xpcall(function()
     end))
     assert(sidebar.close())
 
-    local choices = { 1, 2 }
-    local select = vim.ui.select
-    vim.ui.select = function(items, _, callback)
-        callback(items[table.remove(choices, 1)])
-    end
-    vim.cmd("Sess terms")
-    vim.ui.select = select
+    assert(require("sess.terminal.operations").act("history", running))
     local history = vim.api.nvim_get_current_buf()
     assert(history ~= live and vim.bo[history].buftype == "terminal")
     fixture.equal(" " .. short_id .. " · ./", tabline.tab_name())

@@ -27,7 +27,7 @@ local default_highlights = {
 }
 
 config.values = {
-    prompt_title = "All Sessions",
+    prompt_title = "Sess",
     display = {
         mode = "detailed",
         compact_width = 100,
@@ -81,8 +81,8 @@ config.values = {
     mappings = {
         ["i"] = {
             ["<C-d>"] = actions.delete_session,
-            ["<C-u>"] = actions.unload_session,
-            ["<Tab>"] = actions.toggle_pin_session,
+            ["<C-x>"] = actions.unload_session,
+            ["<C-p>"] = actions.toggle_pin_session,
             ["<C-r>"] = actions.rename_session,
             ["<C-b>"] = actions.mark_session,
             ["<C-y>"] = actions.copy_path, -- false disables copy-path action
@@ -94,7 +94,7 @@ config.values = {
             ["rr"] = actions.rename_session,
             ["<C-b>"] = actions.mark_session,
             ["<C-y>"] = actions.copy_path, -- false disables copy-path action
-            ["<Tab>"] = actions.toggle_pin_session,
+            ["<C-p>"] = actions.toggle_pin_session,
             ["<CR>"] = actions.enter,
         },
     },

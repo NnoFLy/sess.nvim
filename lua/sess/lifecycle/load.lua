@@ -43,6 +43,15 @@ function M.run(destination, options, context, tab_id)
         if tab_id then
             return false, "selected tab is no longer available"
         end
+        if context.check_workspace then
+            local safe, check_err = context.check_workspace()
+            if not safe then
+                return false, check_err, nil, lookup_diagnostics
+            end
+        end
+        if context.commit_workspace then
+            context.commit_workspace(current)
+        end
         return true, nil, current, reconcile(current, lookup_diagnostics or {})
     end
 
@@ -104,6 +113,13 @@ function M.run(destination, options, context, tab_id)
         return false, validation_err, nil, diagnostics
     end
 
+    if context.check_workspace then
+        local safe, check_err = context.check_workspace()
+        if not safe then
+            return false, check_err, nil, diagnostics
+        end
+    end
+
     if context.check_startup_editor and not context.check_startup_editor() then
         return false, "startup editor changed before workspace restore", nil, diagnostics
     end
@@ -145,6 +161,9 @@ function M.run(destination, options, context, tab_id)
         end
     end
     commit.activate(item, outgoing_item, context.resume and context.resume.ranks)
+    if context.commit_workspace then
+        context.commit_workspace(item)
+    end
     local ok, recovery_err = pcall(agent_resume.resume_after_reboot, item.id, diagnostics)
     if not ok then
         diagnostics[#diagnostics + 1] = "agent recovery: " .. tostring(recovery_err)

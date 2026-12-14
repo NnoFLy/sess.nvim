@@ -1,0 +1,237 @@
+local api = require("sess.api")
+local finders = require("telescope.finders")
+local log = require("sess.log")
+
+local function label(session)
+    return session.metadata.name .. " · " .. session.metadata.cwd
+end
+
+local function row(id, name, detail, fields, value)
+    fields.name = fields.name or name
+    fields.cwd = fields.cwd or ""
+    return { id = id, name = name, detail = detail, fields = fields, data = value }
+end
+
+local function terminal_name(entry)
+    return entry.terminal and (entry.terminal.command or entry.terminal.id) or entry.name
+end
+
+local function terminal_id(entry)
+    local terminal = entry.terminal
+    return vim.inspect(
+        terminal and { entry.session.id, terminal.id, terminal.generation, terminal.pane }
+            or { entry.session.id, entry.buf, entry.job }
+    )
+end
+
+local providers = {
+    term = {
+        filters = { "command", "session", "path" },
+        action = "Attach to terminal",
+        list = api.terminal.list,
+        entry = function(entry)
+            local name, owner = terminal_name(entry), entry.session
+            return row(terminal_id(entry), name, label(owner), {
+                command = name,
+                session = owner.metadata.name,
+                cwd = owner.metadata.cwd,
+            }, entry)
+        end,
+        preview = function(entry)
+            local lines =
+                { terminal_name(entry), "Session: " .. label(entry.session), "", "Terminal output" }
+            local output, err = api.terminal.preview(entry)
+            vim.list_extend(lines, output or { "Output unavailable: " .. tostring(err) })
+            return lines
+        end,
+        available = api.terminal.available,
+        enter = api.terminal.open,
+    },
+    ws = {
+        filters = { "path", "session" },
+        action = "Switch to workspace",
+        list = function()
+            local ok, err, entries, warnings = api.workspace.list()
+            local listed, list_err, sessions, diagnostics = api.session.list()
+            local by_id = {}
+            for _, session in ipairs(sessions or {}) do
+                by_id[session.id] = session.metadata.name
+            end
+            for _, entry in ipairs(entries or {}) do
+                entry.names = by_id
+            end
+            return ok and listed,
+                err or list_err,
+                entries,
+                vim.list_extend(warnings or {}, diagnostics or {})
+        end,
+        entry = function(entry)
+            local record = entry.record
+            local members = vim.tbl_map(function(id)
+                return entry.names[id] or id
+            end, record.active_ids)
+            local detail = #members == 0 and "Empty workspace" or table.concat(members, ", ")
+            return row(record.anchor, record.anchor, detail, {
+                cwd = record.anchor,
+                session = table.concat(members, " "),
+            }, entry)
+        end,
+        preview = function(entry)
+            local record = entry.record
+            local lines = { "Workspace: " .. record.anchor, "" }
+            if #record.active_ids == 0 then
+                lines[#lines + 1] = "Empty workspace (no saved members)"
+            end
+            for i, id in ipairs(record.active_ids) do
+                lines[#lines + 1] = ("%d. %s%s"):format(
+                    i,
+                    entry.names[id] or id,
+                    id == record.current_id and " (current)" or ""
+                )
+            end
+            if #record.active_ids > 0 and not record.current_id then
+                lines[#lines + 1] = "No saved current selection"
+            end
+            return lines
+        end,
+        available = function(entry)
+            return api.workspace.available(entry.record.anchor, entry.identity)
+        end,
+        enter = function(entry)
+            return api.workspace.switch_saved(entry.record.anchor, entry.identity)
+        end,
+    },
+    trash = {
+        filters = { "name", "path", "deleted" },
+        action = "Restore snapshot without loading it",
+        list = api.session.list_deleted,
+        entry = function(entry)
+            local deleted = os.date("%Y-%m-%d %H:%M:%S", entry.deleted_at)
+            return row(entry.key, entry.metadata.name, entry.metadata.cwd .. " · " .. deleted, {
+                cwd = entry.metadata.cwd,
+                deleted = deleted,
+            }, entry)
+        end,
+        preview = function(entry)
+            return {
+                label(entry),
+                "Snapshot: " .. entry.key,
+                "Session ID: " .. entry.id,
+                "Deleted: " .. os.date("%Y-%m-%d %H:%M:%S", entry.deleted_at),
+            }
+        end,
+        available = api.session.snapshot_available,
+        enter = api.session.restore_snapshot,
+        keep_open = true,
+    },
+    agent = {
+        filters = { "tool", "status", "session", "path" },
+        action = "Focus live agent terminal",
+        list = api.agent.list_live,
+        entry = function(entry)
+            local agent, owner = entry.agent, entry.session
+            return row(
+                vim.inspect({ owner.id, agent.id, entry.identity }),
+                agent.name,
+                agent.status .. " · " .. label(owner),
+                {
+                    tool = agent.name .. " " .. agent.id,
+                    status = agent.status,
+                    session = owner.metadata.name,
+                    cwd = owner.metadata.cwd,
+                    info = agent.info,
+                },
+                entry
+            )
+        end,
+        preview = function(entry)
+            return {
+                entry.agent.name,
+                "Status: " .. entry.agent.status,
+                "Session: " .. label(entry.session),
+                "Terminal: " .. (entry.identity.terminal_name or "(unnamed)"),
+                entry.agent.info or "",
+            }
+        end,
+        available = api.agent.live_available,
+        enter = api.agent.focus_live,
+    },
+    mark = {
+        filters = { "mark", "name", "path" },
+        action = "Jump to marked session",
+        list = api.session.list_marks,
+        entry = function(entry)
+            if entry.stale or not entry.session then
+                return nil
+            end
+            local target = entry.session
+            return row(entry.mark .. ":" .. entry.id, "@" .. entry.mark, label(target), {
+                mark = "@" .. entry.mark,
+                name = target.metadata.name,
+                cwd = target.metadata.cwd,
+            }, entry)
+        end,
+        preview = function(entry)
+            return {
+                "Mark: @" .. entry.mark,
+                "Session: " .. label(entry.session),
+                "Session ID: " .. entry.id,
+            }
+        end,
+        available = function(entry)
+            local ok, err, target = api.session.get_by_mark(entry.mark)
+            if
+                not ok
+                or target.id ~= entry.id
+                or target.metadata.created_at ~= entry.session.metadata.created_at
+            then
+                return false, err or "mark moved to a different session"
+            end
+            return true
+        end,
+        enter = function(entry)
+            return api.session.load(entry.session)
+        end,
+    },
+}
+
+local M = { by_key = providers }
+
+function M.finder(key)
+    local provider = providers[key]
+    local called, ok, err, entries, diagnostics = pcall(provider.list)
+    if not called then
+        err, ok, entries = ok, false, nil
+    end
+    log.diagnostics(diagnostics)
+    if not ok then
+        log.error(err)
+    end
+    local fields = {}
+    for _, field in ipairs(provider.filters) do
+        fields[field == "path" and "cwd" or field] = true
+    end
+    local finder = finders.new_table({
+        results = entries or {},
+        entry_maker = function(entry)
+            local item = provider.entry(entry)
+            if not item then
+                return nil
+            end
+            local text = item.name .. "  " .. item.detail
+            return {
+                value = { provider = key, id = item.id, data = item.data },
+                display = vim.fn.strtrans(text),
+                ordinal = text .. " " .. (item.fields.info or ""),
+                search_fields = item.fields,
+                provider_fields = fields,
+            }
+        end,
+    })
+    finder._sess_listing = not ok and "Listing failed"
+        or #(diagnostics or {}) > 0 and "Listing warnings"
+        or nil
+    return finder
+end
+
+return M

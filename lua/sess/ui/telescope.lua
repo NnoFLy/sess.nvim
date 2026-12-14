@@ -1,28 +1,20 @@
 local log = require("sess.log")
 
-local M = {}
-
----@param opts table?
----@return boolean
-function M.list(opts)
-    local ok = pcall(require, "telescope")
-    if not ok then
-        log.error("You need to install telescope.nvim for this command")
+return function(query)
+    if not pcall(require, "telescope") then
+        log.error(
+            "The Sess picker requires telescope.nvim; direct :Sess commands and the sidebar do not"
+        )
         return false
     end
-
-    require("telescope._extensions.sess.pickers").sess(opts)
-    return true
-end
-
-function M.restore(opts)
-    local ok = pcall(require, "telescope")
+    local ok, picker = pcall(require, "telescope._extensions.sess.pickers")
     if not ok then
-        log.error("You need to install telescope.nvim for this command")
+        log.error(
+            "Could not load the Sess Telescope picker (requires telescope.nvim and plenary.nvim): "
+                .. tostring(picker)
+        )
         return false
     end
-    require("telescope._extensions.sess.pickers").restore(opts)
+    picker.sess({ default_text = query })
     return true
 end
-
-return M

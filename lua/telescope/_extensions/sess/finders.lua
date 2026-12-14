@@ -161,43 +161,6 @@ local function mark_columns()
     return by_id, width
 end
 
-function M.generate_deleted_finder(display_opts, search_options)
-    local ok, err, entries, diagnostics = api.session.list_deleted()
-    if not ok then
-        log.error(err)
-    end
-    for _, diagnostic in ipairs(diagnostics or {}) do
-        log.warn(diagnostic)
-    end
-    search_options = search_options or configured_search_options()
-    entries = search.sort_results(entries or {}, search_options.sort)
-    local display = display_options(
-        vim.tbl_deep_extend("force", configured_display_options(), display_opts or {})
-    )
-    local row_by_key = {}
-    local semantic_rows = rows.build(
-        { mode = "restore", deleted = entries },
-        vim.tbl_deep_extend("force", display, { sort = search_options.sort })
-    )
-    for _, row in ipairs(semantic_rows) do
-        row_by_key[row.key] = row
-    end
-    return finders.new_table({
-        results = entries,
-        entry_maker = function(entry)
-            local row = row_by_key[rows.deleted_key(entry.id or entry.key)]
-            local search_fields = row and row.search_fields or search.fields_for_session(entry)
-            return {
-                value = entry,
-                display = row and row.display or "",
-                display_parts = row and row.display_parts or {},
-                search_fields = search_fields,
-                ordinal = row and row.ordinal or search.ordinal(search_fields),
-            }
-        end,
-    })
-end
-
 ---@return table
 function M.directory_context()
     local ok, list_err, sessions, diagnostics = api.session.list()

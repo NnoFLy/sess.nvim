@@ -72,7 +72,12 @@ local function session_values(session, options)
     end
 
     local activity = options.current and 1 or 5
+    local agents = {}
     for _, agent in ipairs(options.agents or {}) do
+        agents[#agents + 1] = {
+            agent = table.concat({ text(agent.id), text(agent.name), text(agent.info) }, " "),
+            status = agent.status or "unknown",
+        }
         add(fields.agent, agent.id)
         add(fields.agent, agent.name)
         add(fields.agent, agent.info)
@@ -92,6 +97,7 @@ local function session_values(session, options)
     for field, entries in pairs(fields) do
         values[field] = table.concat(entries, " ")
     end
+    values._agents = agents
     values._activity = activity
     values._last_used_at = metadata.last_used_at or 0
     values._pinned = metadata.pinned == true
@@ -214,24 +220,27 @@ local function configured_fields(options)
     return fields
 end
 
-function M.parse_filter(prompt, options)
+-- Parse only fields supported by this provider. Preserve unsupported tokens
+-- as search text, and keep paths (including spaces) out of the filter grammar.
+function M.parse(prompt, options, provider_fields)
     prompt = text(prompt)
-    if not options or options.filters == false then
-        return nil
+    if options and options.filters == false or path.is_path(prompt) and not provider_fields then
+        return {}, prompt
     end
-
-    if prompt:match("^@[a-z0-9]$") then
-        return { field = "mark", label = "mark", query = prompt }
+    local filters, words = {}, {}
+    for word in prompt:gmatch("%S+") do
+        local label, query = word:match("^([%a_]+)=(.+)$")
+        local field = label == "path" and "cwd" or label
+        if not provider_fields and word:match("^@[a-z0-9]$") then
+            label, field, query = "mark", "mark", word
+        end
+        if field and (provider_fields or allowed_fields)[field] then
+            filters[#filters + 1] = { field = field, label = label, query = query }
+        else
+            words[#words + 1] = word
+        end
     end
-
-    local field, query = prompt:match("^([%a_]+):(.*)$")
-    local aliases = { path = "cwd", agent = "agent", status = "status" }
-    if field and aliases[field] and query ~= "" then
-        return { field = aliases[field], label = field, query = query }
-    end
-    -- Unknown, empty, or malformed filters are deliberately plain text. This
-    -- keeps paths and shell-like names searchable without interpreting them.
-    return nil
+    return filters, #filters == 0 and prompt or table.concat(words, " ")
 end
 
 -- Keep status rendering independent from Telescope internals. A nil count is
@@ -239,9 +248,9 @@ end
 function M.feedback(prompt, options, count)
     options = options or {}
     local parts = {}
-    local filter = M.parse_filter(prompt, options)
-    if filter then
-        parts[#parts + 1] = filter.label .. ":" .. filter.query
+    local filters = M.parse(prompt, options)
+    for _, filter in ipairs(filters) do
+        parts[#parts + 1] = filter.label .. "=" .. filter.query
     end
     if options.show_count ~= false and count ~= nil then
         parts[#parts + 1] = tostring(count) .. " matches"
@@ -249,11 +258,44 @@ function M.feedback(prompt, options, count)
     if options.show_sort ~= false and options.sort and options.sort ~= "default" then
         parts[#parts + 1] = "sort:" .. options.sort
     end
-    return #parts > 0 and table.concat(parts, "  ") or nil, filter
+    return #parts > 0 and table.concat(parts, "  ") or nil, filters
 end
 
 local function field_matches(fields, field, query)
     return lower(fields[field]):find(lower(query), 1, true) ~= nil
+end
+
+local session_status =
+    { current = true, active = true, inactive = true, last = true, pinned = true }
+
+local function same_agent_matches(fields, filters)
+    local has_tool, has_agent_status = false, false
+    local agent_filters = {}
+    for _, filter in ipairs(filters) do
+        if filter.field == "agent" then
+            has_tool = true
+            agent_filters[#agent_filters + 1] = filter
+        elseif filter.field == "status" and not session_status[lower(filter.query)] then
+            has_agent_status = true
+            agent_filters[#agent_filters + 1] = filter
+        end
+    end
+    if not has_tool or not has_agent_status then
+        return true
+    end
+    for _, agent in ipairs(fields._agents or {}) do
+        local matches = true
+        for _, filter in ipairs(agent_filters) do
+            if not field_matches(agent, filter.field, filter.query) then
+                matches = false
+                break
+            end
+        end
+        if matches then
+            return true
+        end
+    end
+    return false
 end
 
 local function fuzzy_matches(value, query)
@@ -403,23 +445,38 @@ function M.new_sorter(base, options)
         end
 
         local fields = entry_fields(entry)
-        local filter = M.parse_filter(prompt, options)
-        local query = filter and filter.query or prompt
-        local plain_match = plain_matches(fields, query, options)
-        if filter then
-            if
-                not allowed_fields[filter.field]
-                or not field_matches(fields, filter.field, filter.query)
-            then
+        local provider = entry and entry.provider_fields
+        if provider then
+            local filters, query = M.parse(prompt, nil, provider)
+            for _, filter in ipairs(filters) do
+                if not field_matches(fields, filter.field, filter.query) then
+                    return -1
+                end
+            end
+            local ordinal = lower(entry.ordinal)
+            query = lower(query)
+            for word in query:gmatch("%S+") do
+                if not ordinal:find(word, 1, true) and not fuzzy_matches(ordinal, word) then
+                    return -1
+                end
+            end
+            return rank_penalty(fields, query)
+        end
+        local filters, query = M.parse(prompt, options)
+        if not same_agent_matches(fields, filters) then
+            return -1
+        end
+        for _, filter in ipairs(filters) do
+            if not field_matches(fields, filter.field, filter.query) then
                 return -1
             end
         end
-
-        local score_prompt = filter and filter.query or prompt
-        if not filter and not plain_match then
-            return -1
+        for word in query:gmatch("%S+") do
+            if not plain_matches(fields, word, options) then
+                return -1
+            end
         end
-        local score = base_score(base, score_prompt, entry)
+        local score = query == "" and 0 or base_score(base, query, entry)
         if score < 0 then
             return -1
         end

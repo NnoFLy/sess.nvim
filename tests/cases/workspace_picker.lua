@@ -1,0 +1,94 @@
+fixture.setup()
+local api = require("sess.api")
+local state = require("sess.state")
+local storage = require("sess.storage")
+
+local one, two, three, empty =
+    fixture.directory("one"),
+    fixture.directory("two"),
+    fixture.directory("three"),
+    fixture.directory("empty")
+local ok, _, a = api.session.create(one)
+assert(ok)
+local _, _, b = api.session.create(two)
+local _, _, c = api.session.create(three)
+assert(storage.write_workspace(two, {
+    version = 1,
+    anchor = two,
+    active_ids = { b.id, a.id },
+    current_id = a.id,
+    previous_id = b.id,
+}))
+assert(storage.write_workspace(empty, { version = 1, anchor = empty, active_ids = {} }))
+local corrupt = fixture.directory("corrupt")
+vim.fn.writefile({ "broken" }, fixture.workspace_path(corrupt))
+
+local listed, err, entries, warnings = api.workspace.list()
+assert(listed, err)
+assert(#entries == 2 and #warnings == 1)
+local by_anchor = {}
+for _, entry in ipairs(entries) do
+    by_anchor[entry.record.anchor] = entry
+end
+local selected = by_anchor[two]
+assert(api.workspace.available(two, selected.identity))
+
+-- Park the outgoing layout and preserve modified, non-file buffers.
+local buf = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "unsaved work" })
+local switched, switch_err = api.workspace.switch_saved(two, selected.identity)
+assert(switched, switch_err)
+fixture.equal(
+    { b.id, a.id },
+    vim.tbl_map(function(item)
+        return item.id
+    end, api.state.active())
+)
+assert(api.state.current().id == a.id)
+assert(api.state.prev().id == b.id)
+assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified)
+assert(state.get_view(c.id) ~= nil)
+
+local observed
+vim.api.nvim_create_autocmd("User", {
+    pattern = "SessWorkspaceSwitched",
+    once = true,
+    callback = function(event)
+        observed = {
+            anchor = event.data.workspace.anchor,
+            active = api.state.active(),
+            current = api.state.current(),
+        }
+    end,
+})
+assert(api.workspace.switch_saved(empty, by_anchor[empty].identity))
+fixture.equal({ anchor = empty, active = {} }, observed)
+assert(#api.state.active() == 0 and not api.state.current())
+assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified)
+assert(not state.get_writable_workspace_anchor(), "opt-out must also cover manual switches")
+
+assert(vim.uv.fs_unlink(fixture.workspace_path(two)))
+local stale_ok, stale_err = api.workspace.switch_saved(two, selected.identity)
+assert(not stale_ok and stale_err:find("changed"))
+assert(not api.state.current(), "saved switch cannot fall back to another record or create")
+assert(not vim.uv.fs_stat(fixture.workspace_path(two)))
+assert(api.workspace.switch(two))
+assert(api.state.current().id == b.id)
+assert(not api.workspace.switch(corrupt), "damaged records must not be repaired")
+
+local replace_snapshot = storage.replace_snapshot
+storage.replace_snapshot = function()
+    return false, "injected save failure"
+end
+local blank = by_anchor[empty]
+local stayed, save_err = api.workspace.switch_saved(empty, blank.identity)
+storage.replace_snapshot = replace_snapshot
+assert(not stayed and save_err:find("injected save failure"), save_err)
+assert(api.state.current().id == b.id)
+assert(api.workspace.available(empty, blank.identity))
+
+-- An atomic replacement of identical data is still a different record.
+assert(storage.write_workspace(empty, blank.record))
+assert(not api.workspace.available(empty, blank.identity))
+assert(not api.workspace.switch_saved(empty, blank.identity))
+assert(api.state.current().id == b.id)

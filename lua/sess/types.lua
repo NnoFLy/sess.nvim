@@ -59,6 +59,7 @@
 ---@field id Sess.SessionId
 ---@field metadata Sess.SessionMetadata
 ---@field deleted_at Sess.Timestamp
+---@field identity integer[] Opaque identity for restoring this exact trash listing entry.
 
 ---@class Sess.Preview
 ---@field session Sess.Session
@@ -67,8 +68,10 @@
 ---@field snapshot_error string?
 
 ---@class Sess.Operation
----@field operation "create"|"load"|"save"|"unload"|"delete"|"rename"|"pin"|"restore"|"mark"|"unmark"
----@field session Sess.Session? Nil when clearing a stale mark.
+---@field operation "create"|"load"|"save"|"unload"|"delete"|"rename"|"pin"|"restore"|"mark"|"unmark"|"workspace"
+---@field session Sess.Session? May be nil when clearing a stale mark or switching workspaces.
+---@field anchor string? Workspace before-transition hook only.
+---@field workspace Sess.WorkspaceRecord? After a successful workspace switch.
 ---@field mark Sess.Mark? Mark/unmark operations only.
 ---@field session_id Sess.SessionId? Mark owner, even when stale.
 ---@field previous_id Sess.SessionId? Previous owner on mark replacement.

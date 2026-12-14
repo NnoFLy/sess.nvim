@@ -9,12 +9,12 @@ are unsupported. Telescope and plenary are optional.
 Quick start: >
     require("sess").setup()
     vim.keymap.set("n", "<M-s>s", "<cmd>Sess save<cr>")
-    vim.keymap.set("n", "<M-s>l", "<cmd>Sess list<cr>")
+    vim.keymap.set("n", "<M-s>l", "<cmd>Sess<cr>")
 <
 Use |:Sess-create| to enter a session for a directory and |:Sess-save| to
 save its layout. Use |:Sess-load| to switch projects, |:Sess-last| to go back,
 or |:Sess-sidebar| to browse active sessions without Telescope. The example
-mapping for :Sess list requires Telescope.
+picker opened by :Sess requires Telescope.
 
 Contents ~
 
@@ -167,8 +167,8 @@ A workspace belongs to one anchor directory in one session store. Launching
 inside project-1 or opening that directory explicitly selects the same record.
 Loading project-2 from that editor adds its session to project-1's workspace;
 launching Neovim in project-2 selects a separate record. The anchor stays
-fixed across cwd changes and session operations, even when its own session
-is unloaded.
+fixed across cwd changes and ordinary session operations, even when its own
+session is unloaded. An explicit workspace switch changes the anchor.
 
 What loads ~
 
@@ -222,6 +222,23 @@ They don't isolate concurrent snapshot edits, recreate ordinary Neovim jobs
 or copy running terminal jobs. Neovim's 'sessionoptions' limits the editor
 layout restored. The workspace record is data-only; session snapshots are
 sourced Vimscript and must still come from a trusted store.
+
+Manual switching ~
+
+Use :Sess ws: to choose a saved workspace or |:Sess-workspace| to specify
+its directory. Switching uses the saved member order, current and previous
+selection. If no current session was saved, it selects the first member.
+An empty workspace opens an empty layout. Outgoing session views and jobs
+are kept in this Neovim instance but removed from active membership if they
+do not belong to the destination. Load a parked session normally to return
+to its view. Sess refuses to replace an unmanaged non-empty editor layout.
+
+A writable outgoing workspace is published before switching to another
+anchor, after saving its current session. A save or publication error
+blocks that switch. If a later member load fails, successful loads remain
+committed and exit publication is paused rather than overwriting either
+workspace with partial membership. auto_resume = false still permits an
+explicit switch but suppresses automatic workspace publication.
 
 Resume API ~
 
@@ -324,10 +341,10 @@ Commands                                                     *sess-commands*
     Does nothing when retention is disabled. Neither saved sessions nor
     unexpired trash records are removed.
 
-:Sess restore [target]                                       *:Sess-restore*
-    Restore a deleted session by name, ID or trash key. With no target,
-    open the deleted-session Telescope picker. Restoring puts the snapshot
+:Sess restore {target}                                       *:Sess-restore*
+    Restore a deleted session by name, ID or trash key. Restoring puts it
     back in the catalog without loading it or changing the editor.
+    To browse deleted snapshots, use :Sess trash:.
 
 :Sess mark @mark [target]                                     *:Sess-mark*
     Assign a lowercase ASCII letter or digit to the target, or the current
@@ -338,11 +355,16 @@ Commands                                                     *sess-commands*
     Remove an assignment. A mark for a deleted session stays assigned until
     you remove or replace it. Restore the session to use the mark again.
 
-:Sess list                                                   *:Sess-list*
-    Open the Telescope session picker. Rows align marks, names and paths.
-    The state symbols are ● current, ○ active, · inactive and + new directory.
-    ◆ means previous and ★ means pinned. The regular picker omits the
-    current session. See |sess-telescope| for search and mappings.
+:Sess [context:] [query]                                     *:Sess-picker*
+    Open the Telescope picker with an optional context and initial query.
+    Without a prefix, start in Sessions. Exact direct subcommands take
+    precedence: :Sess save saves; :Sess ss: save searches. Requires
+    Telescope and plenary.nvim. See |sess-telescope|.
+
+:Sess workspace {directory}                                 *:Sess-workspace*
+    Switch to a directory's saved workspace. On a clean miss, load or create
+    a session for the directory. Requires a directory, not Telescope. Use
+    :Sess ws: to browse saved workspaces. See |sess-resume|.
 
 :Sess term [command]                                         *:Sess-term*
     Start a persistent terminal from the originating window's working
@@ -355,28 +377,11 @@ Commands                                                     *sess-commands*
     for a tab. Placement modifiers such as :aboveleft and numbered positions
     such as :0tab work too. See |sess-terminals|.
 
-:Sess terms [all]                                            *:Sess-terms*
-    List running terminals, grouped as Persistent (tmux) and Built-in
-    (Neovim jobs). In Telescope, press <Enter> to open the selected terminal.
-    In the current-session picker, press <C-d> in Insert or Normal mode and
-    confirm to stop a persistent terminal and remove its pane and history.
-    <C-d> ignores built-in terminals.
-
-    Without Telescope, |vim.ui.select()| opens built-in terminals directly.
-    Selecting a persistent terminal in the current-session picker offers
-    Open, Open history, Stop (keep output), or Remove.
-
-    Without all, a current session is required. With all, include running
-    persistent terminals from other saved sessions and built-in jobs from
-    this Neovim's session views. Each row names its session. Selecting it
-    loads that session if necessary and opens its terminal. Sess refreshes
-    the list on open; exited jobs and killed panes no longer appear. If tmux
-    discovery fails, Sess reports it and still lists available built-in jobs.
-
 Completion ~
 
-Tab completes subcommands, marks, session names, create paths, and deleted
-session names, IDs and trash keys. load completes existing @mark targets.
+Tab completes direct subcommands and context prefixes. Direct commands
+complete marks, session names, directories and deleted snapshot targets
+where applicable. load also completes existing @mark targets.
 mark completes valid mark keys and session targets separately. For load,
 a path starting with ~/, /, ./ or ../ completes immediate child directories,
 not later arguments. Sess preserves command-line escaping and reports and
@@ -703,7 +708,7 @@ terminal_icons is a boolean. Labels show ./ for the session root. Live tmux
 tabs show subfolders as ./some/path and outside paths in full, abbreviating
 home to ~. If tmux does not report a directory, Sess uses the last known
 one, then the starting directory, then the session directory. History IDs
-match |:Sess-terms|. Older terminals fall back to the session directory
+match the Terminals context (|sess-telescope|). Older terminals fall back to the session directory
 if their starting directory was not recorded.
 
 Custom providers ~
@@ -822,19 +827,41 @@ Install telescope.nvim and plenary.nvim, then: >
     })
     require("telescope").load_extension("sess")
 <
-Use |:Sess-list| for available sessions and |:Sess-restore| without a target
-for deleted sessions. The two pickers have different actions.
+Open |:Sess-picker|. There is one picker and no mixed context. Type a
+leading prefix in the prompt or on the command line. The fixed prompt
+label changes; the prefix itself is not part of the editable query.
+For example, agent:pi and agent: pi both open Agents with the query pi.
+
+    Prefix  Context     Search fields and <Enter> action ~
+    ss:     Sessions    Names, paths, marks, labels, agents and status;
+                        load a session or open a directory.
+    term:   Terminals   command=, session=, path=; attach to the live job.
+    ws:     Workspaces  path=, session= (members); switch to the workspace.
+    trash:  Trash       name=, path=, deleted=; restore without loading.
+    agent:  Agents      tool=, status=, session=, path=; focus its terminal.
+    mark:   Marks       mark=, name=, path=; load the marked session.
+
+Terminals lists running persistent panes and this Neovim's running built-in
+jobs across saved sessions. If tmux discovery fails, available built-in jobs
+remain visible with a diagnostic. Agents lists live terminal agents. The
+picker does not terminate agents, recover conversations or permanently delete
+trash. In Terminals, <C-d> removes a current-session persistent terminal with
+confirmation. This stops its workload and removes its history.
+
+Use field=value filters together with fuzzy search text. Sessions supports
+@a, name=, cwd= (or path=), mark=, pinned=, last=, current=, active=, agent=,
+status= and info=. For example, agent=pi status=working finds sessions
+with working Pi agents. An unknown field, incomplete prefix or old colon
+filter is ordinary search text. Input is never run as an editor or shell
+command. Session matches by name rank above path-only hits. The full
+ordinal is available to custom session sorters.
+
+Migrating: :Sess list, :Sess terms, :Sess terms all and the targetless
+:Sess restore picker shortcut have been removed. Use :Sess, :Sess term:
+and :Sess trash: instead. :Sess workspace needs a directory; use :Sess ws:
+to browse. The native sidebar and direct commands do not require Telescope.
 
 Find a session or directory ~
-
-The regular picker searches names, working directories, marks, pinned and
-last labels, current and active state, and agent names, statuses and info.
-Name hits rank above path-only hits. Exact name and mark hits rank highest.
-Filter prefixes include `@a`, `path:frontend`, `status:working`, and
-`agent:pi`. Prefixes preserve spaces and shell-like characters. Invalid
-filter syntax is searched as ordinary text. The ordinal keeps the complete
-search record, even when the displayed row is shortened, so custom sorters
-can use it too.
 
 Configure search.fields, search.filters and search.sort in the extension.
 Sort modes are default, recent, pinned, activity and name. To cycle through
@@ -848,10 +875,10 @@ compatibility, but no longer show counts, filters or sort mode there.
 Start the prompt with ~/, /, ./ or ../ to browse immediate subdirectories.
 The picker includes a ./ row for the directory itself and accepts fuzzy
 child-directory matches. Command-line completion instead matches a prefix.
-<Tab> inserts the selected directory with a trailing slash and leaves the
+<C-l> inserts the selected directory with a trailing slash and leaves the
 picker open. <Enter> loads or creates its session. Creating a session opens
 the default file explorer at the project root. Remove the path prefix to
-return to the regular picker.
+return to session search.
 
 Display and preview ~
 
@@ -886,13 +913,22 @@ probe failures appear as diagnostics.
 
 Actions ~
 
-    <Enter>              Load or create the session (restore in trash view).
+    <Tab> / <S-Tab>      Cycle contexts, wrapping without changing the query.
+    <C-u>                Clear the query without changing contexts.
+    <BS>                 Return to Sessions on an empty query.
+    <Enter>              Activate the selected row in the current context.
+    <C-l>                Complete a directory in Sessions.
+    <C-e>                Edit marks in the Marks context.
+    ?                    Show prefixes and context-specific filters/actions.
+
+In Sessions only:
+
     <C-b>                Assign a mark to the selected session.
     <C-y>                Copy the full session path to the + register.
+    <C-p>                Toggle pin.
     <C-d> / dd           Delete with confirmation (insert / normal mode).
     <C-r> / rr           Rename (insert / normal mode).
-    <C-u> / uu           Unload (insert / normal mode).
-    ?                    Show available actions for the selection.
+    <C-x> / uu           Unload (insert / normal mode).
 
 Regular-picker mappings can be set to false to disable them. The optional
 action_help table controls the selection-aware help. key defaults to ? in
@@ -909,10 +945,12 @@ commit; cancellation or failure keeps that row available. Deletion names
 the target, directory and state, and explains that ordinary buffers and jobs
 stay open. See |:Sess-delete| for persistent terminal removal.
 
-A refresh keeps the prompt and selection when possible, moves the selection
-if the row disappears, and keeps the last usable rows if reading fresh data
-fails. The picker ignores repeated actions while a prompt or action is
-pending and reports errors separately from success diagnostics.
+Changing contexts clears the old selection and preview. Within a context,
+refreshes keep selection by identity when possible. A missing or changed
+target is reported instead of acting on a replacement. Valid rows remain
+available alongside listing diagnostics. Preview errors do not prevent
+navigation. Opening, typing, switching contexts and previewing do not
+commit editor or session changes.
 
 ==============================================================================
 Persistent terminals                                          *sess-terminals*
@@ -982,7 +1020,7 @@ Open, reconnect and inspect output ~
 Loading a session, including startup resume or a load of the current
 session, looks for running panes by Sess session ID. Sess opens missing
 views and keeps existing live ones. Discovery and attachment failures do
-not undo a load; they appear in its diagnostics. Use |:Sess-terms| to open a
+not undo a load; they appear in its diagnostics. Use :Sess term: to open a
 running terminal or its retained output.
 
 When a new interactive shell exits, its view closes without waiting for Enter.
@@ -1464,6 +1502,50 @@ Configuration API                                              *sess-api.opts*
     api.opts.get() returns a defensive copy; api.opts.is_setup() returns a
     boolean.
 
+Workspace and picker queries                                *sess-api.workspace*
+
+api.workspace.list() -> ok, err, entries, diagnostics
+    Read saved workspaces. Each entry has a record and an opaque identity.
+    Invalid records are skipped with diagnostics. A directory scan failure
+    returns false and an error, not a successful empty listing.
+
+api.workspace.switch(directory) -> ok, err, record, diagnostics
+api.workspace.switch_saved(anchor, identity) -> ok, err, record, diagnostics
+    Switch and return the committed workspace record. switch_saved()
+    requires the exact listed identity and never creates on a miss.
+    api.workspace.available(anchor, identity) rechecks that identity without
+    switching and returns ok, err. See |sess-resume| for failure behavior.
+
+api.terminal.list() -> ok, err, entries, diagnostics
+api.agent.list_live() -> ok, err, entries, diagnostics
+    Read running terminal rows and live terminal-agent rows respectively.
+    Keep the returned entry intact for subsequent checks and navigation.
+    Terminal discovery can report warnings and still return built-in jobs.
+    api.terminal.preview(entry) returns recent output lines or nil, err.
+
+api.terminal.available(entry) -> ok, err
+api.agent.live_available(entry) -> ok, err
+    Recheck the listed job or agent incarnation. These do not focus or
+    attach anything.
+
+api.terminal.remove(entry, confirm) -> ok, err, nil, diagnostics
+    Revalidate a live persistent terminal from the current session and use
+    the existing removal flow. confirm(action, record) must return true to
+    stop the workload and remove its history. Cancellation does not mutate.
+
+api.terminal.open(entry) -> ok, err, nil, diagnostics
+api.agent.focus_live(entry) -> ok, err, agent, diagnostics
+    Revalidate the live target and load its owning session if necessary.
+    If the job exits during loading, navigation reports an error; an
+    already-committed session load is not undone.
+
+api.session.snapshot_available(entry) -> ok, err
+api.session.restore_snapshot(entry [, options]) -> ok, err, session, diagnostics
+    Check or restore the exact entry from api.session.list_deleted().
+    A missing or changed snapshot fails without matching by name. Like
+    restore(), restore_snapshot() does not load the restored session.
+
+==============================================================================
 Agent API                                                     *sess-api.agent*
 
 Agents belong to active sessions and are never restored from disk. These
@@ -1545,14 +1627,15 @@ Supported hooks: >
     })
 <
 The create, load, unload and delete calls accept per-call { hooks = {...} }
-overrides. before_transition runs for create, load, unload, restore and
-current-session deletion. Throw an error to abort. The context contains
-{ operation, session, current }, where current is the outgoing session or
-nil. Sess rechecks preconditions after the hook. Editor changes made by a
-hook are not transactional.
+overrides. before_transition runs for create, load, unload, restore,
+workspace switching and current-session deletion. Throw an error to abort.
+The context contains { operation, session, current }, where current is the
+outgoing session or nil. A workspace switch adds the destination anchor
+and can have a nil session. Sess rechecks preconditions after the hook.
+Editor changes made by a hook are not transactional.
 
 after_operation runs after a successful create, load, save, unload, delete,
-restore, rename, pin, mark or unmark. It sees committed state and gets copies
+restore, rename, pin, mark, unmark or workspace switch. It sees committed state and gets copies
 of the context records. An error adds a diagnostic without undoing the
 operation. The transition guard remains held through hooks and events, so
 recursive lifecycle and agent mutations (including focus) return an
@@ -1561,12 +1644,14 @@ in-progress error. Read-only queries are still allowed.
 User events                                                    *sess-events*
 
     SessCreated SessLoaded SessSaved SessUnloaded SessDeleted SessRestored
-    SessRenamed SessPinned SessMarked SessUnmarked
+    SessRenamed SessPinned SessMarked SessUnmarked SessWorkspaceSwitched
 
 Read event.data for { operation, session, current }. operation is lowercase:
-create/load/save/unload/delete/restore/rename/pin/mark/unmark. Mark events
-also contain mark and session_id; replacement adds previous_id. current may
-be nil, and unmarking a stale mark may have a nil session. Changing a payload
+create/load/save/unload/delete/restore/rename/pin/mark/unmark/workspace. Mark
+events also contain mark and session_id; replacement adds previous_id.
+SessWorkspaceSwitched includes the committed workspace record as workspace
+and is emitted after ordinary member load events. current may be nil, as
+may session for an empty workspace or a stale unmark. Changing a payload
 does not change Sess's owned state.
 
 Sess commits state, runs after_operation, then emits the User event. An

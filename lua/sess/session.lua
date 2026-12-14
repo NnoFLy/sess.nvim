@@ -118,14 +118,9 @@ function M.get_by_path(cwd)
         return nil, err, diagnostics
     end
 
-    return lookup(
-        sessions,
-        diagnostics,
-        "working directory " .. cwd,
-        function(session)
-            return same_cwd(session.metadata.cwd, cwd)
-        end
-    )
+    return lookup(sessions, diagnostics, "working directory " .. cwd, function(session)
+        return same_cwd(session.metadata.cwd, cwd)
+    end)
 end
 
 ---@param name string
@@ -397,7 +392,7 @@ end
 
 ---@param target string
 ---@return Sess.DeletedSession?, string?, string?, string[]?
-function M.resolve_deleted(target)
+function M.resolve_deleted(target, expected)
     if type(target) ~= "string" or vim.trim(target) == "" then
         return nil, "invalid deleted session target", "invalid-target"
     end
@@ -413,8 +408,7 @@ function M.resolve_deleted(target)
     for _, entry in ipairs(entries) do
         if
             entry.key == target
-            or entry.id == target
-            or entry.metadata.name:lower() == target_name
+            or (not expected and (entry.id == target or entry.metadata.name:lower() == target_name))
         then
             if match then
                 return nil,
@@ -426,6 +420,9 @@ function M.resolve_deleted(target)
         end
     end
 
+    if expected and not vim.deep_equal(match, expected) then
+        return nil, "deleted snapshot changed or is no longer available", "not-found", diagnostics
+    end
     if match then
         return match, nil, nil, diagnostics
     end
@@ -445,7 +442,7 @@ end
 
 ---@param key string
 ---@return Sess.Session?, string?, string[]?
-function M.restore(key)
+function M.restore(key, expected)
     local restored, err, diagnostics, lock_diagnostic = storage.with_create_lock(function()
         local entries, trash_err, trash_diagnostics = storage.list_trash()
         if trash_err then
@@ -461,6 +458,10 @@ function M.restore(key)
         end
         if not entry then
             return nil, "deleted session not found: " .. tostring(key), trash_diagnostics
+        end
+
+        if expected and not vim.deep_equal(entry, expected) then
+            return nil, "deleted snapshot changed during restore", trash_diagnostics
         end
 
         local sessions, scan_err, session_diagnostics = M.list()
@@ -494,11 +495,7 @@ function M.restore(key)
         if not fresh then
             return nil, "deleted session disappeared during restore: " .. tostring(key)
         end
-        if
-            fresh.id ~= entry.id
-            or fresh.deleted_at ~= entry.deleted_at
-            or not vim.deep_equal(fresh.metadata, entry.metadata)
-        then
+        if not vim.deep_equal(fresh, entry) then
             return nil, "deleted session changed during restore: " .. tostring(key)
         end
 
@@ -650,14 +647,9 @@ function M.resolve(target)
         return nil, list_err, "storage"
     end
 
-    local name_match, name_err = lookup(
-        items,
-        diagnostics,
-        "name " .. target,
-        function(item)
-            return item.metadata.name:lower() == target:lower()
-        end
-    )
+    local name_match, name_err = lookup(items, diagnostics, "name " .. target, function(item)
+        return item.metadata.name:lower() == target:lower()
+    end)
     if name_err then
         return nil, name_err, "ambiguous", diagnostics
     end

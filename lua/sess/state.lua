@@ -169,6 +169,17 @@ function M.allow_workspace_publication()
     state.workspace.writable = true
 end
 
+function M.suspend_workspace_publication()
+    if state.workspace then
+        state.workspace.writable = false
+    end
+end
+
+function M.switch_workspace(anchor, writable)
+    state.workspace = { anchor = anchor, restoring = false, writable = writable }
+    state.managed_instance = true
+end
+
 function M.get_writable_workspace_anchor()
     return state.workspace and state.workspace.writable and state.workspace.anchor or nil
 end
@@ -222,12 +233,16 @@ function M.remove_agent(session_id, agent_id)
     local reports = state.agent_reports_by_session[session_id]
     if reports then
         reports[agent_id] = nil
-        if next(reports) == nil then state.agent_reports_by_session[session_id] = nil end
+        if next(reports) == nil then
+            state.agent_reports_by_session[session_id] = nil
+        end
     end
     local rejections = state.agent_report_rejections[session_id]
     if rejections then
         rejections[agent_id] = nil
-        if next(rejections) == nil then state.agent_report_rejections[session_id] = nil end
+        if next(rejections) == nil then
+            state.agent_report_rejections[session_id] = nil
+        end
     end
     if state.focused_agents[session_id] == agent_id then
         state.focused_agents[session_id] = nil
@@ -248,20 +263,30 @@ end
 -- jobs, or terminal commands before scanning or accepting sources to keep
 -- runtime-only state bounded during terminal reuse.
 function M.prune_agent_reports(session_id, agent_id, incarnation)
-    if type(incarnation) ~= "table" then return end
+    if type(incarnation) ~= "table" then
+        return
+    end
     local by_agent = state.agent_reports_by_session[session_id]
     local reports = by_agent and by_agent[agent_id]
-    if not reports then return end
+    if not reports then
+        return
+    end
     for source, report in pairs(reports) do
         local matches_incarnation = type(report) == "table"
             and report.bufnr == incarnation.bufnr
             and report.job_id == incarnation.job_id
             and report.terminal_name == incarnation.terminal_name
-        if not matches_incarnation then reports[source] = nil end
+        if not matches_incarnation then
+            reports[source] = nil
+        end
     end
-    if next(reports) ~= nil then return end
+    if next(reports) ~= nil then
+        return
+    end
     by_agent[agent_id] = nil
-    if next(by_agent) == nil then state.agent_reports_by_session[session_id] = nil end
+    if next(by_agent) == nil then
+        state.agent_reports_by_session[session_id] = nil
+    end
 end
 
 function M.set_agent_report(session_id, agent_id, source, report)
@@ -279,7 +304,9 @@ function M.record_agent_report_rejection(session_id, agent_id, rejection)
     entries[#entries + 1] = vim.deepcopy(rejection)
     -- Explain only needs recent bounded context; rejected input never gets to
     -- grow this process-local record indefinitely.
-    if #entries > 8 then table.remove(entries, 1) end
+    if #entries > 8 then
+        table.remove(entries, 1)
+    end
 end
 
 function M.get_agent_report_rejections(session_id, agent_id)
@@ -291,12 +318,16 @@ function M.remove_agent_reports(session_id, agent_id)
     local reports = state.agent_reports_by_session[session_id]
     if reports then
         reports[agent_id] = nil
-        if next(reports) == nil then state.agent_reports_by_session[session_id] = nil end
+        if next(reports) == nil then
+            state.agent_reports_by_session[session_id] = nil
+        end
     end
     local rejections = state.agent_report_rejections[session_id]
     if rejections then
         rejections[agent_id] = nil
-        if next(rejections) == nil then state.agent_report_rejections[session_id] = nil end
+        if next(rejections) == nil then
+            state.agent_report_rejections[session_id] = nil
+        end
     end
 end
 

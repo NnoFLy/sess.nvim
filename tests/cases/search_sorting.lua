@@ -65,34 +65,34 @@ assert(ordinal:find("pi", 1, true))
 assert(ordinal:find("working", 1, true))
 assert(ordinal:find("reviewing", 1, true))
 
-local path_filter = search.parse_filter("path:界面 with spaces", config.values.search)
-assert(path_filter.field == "cwd")
-assert(path_filter.query == "界面 with spaces")
-assert(search.parse_filter("path:", config.values.search) == nil)
-assert(search.parse_filter("not:a", config.values.search) == nil)
-assert(search.parse_filter("@a", config.values.search).field == "mark")
-assert(search.parse_filter("@abc", config.values.search) == nil)
-assert(search.parse_filter("status:working", config.values.search).label == "status")
+local path_filters, rest = search.parse("path=界面 with spaces", config.values.search)
+assert(path_filters[1].field == "cwd")
+assert(path_filters[1].query == "界面" and rest == "with spaces")
+assert(#search.parse("path=", config.values.search) == 0)
+assert(#search.parse("not=a status:working", config.values.search) == 0)
+assert(search.parse("@a", config.values.search)[1].field == "mark")
+assert(#search.parse("@abc", config.values.search) == 0)
+assert(search.parse("status=working", config.values.search)[1].label == "status")
 local mark_feedback, mark_filter = search.feedback("@a", config.values.search, 2)
-assert(mark_filter.field == "mark")
-assert(mark_feedback == "mark:@a  2 matches")
+assert(mark_filter[1].field == "mark")
+assert(mark_feedback == "mark=@a  2 matches")
 assert(search.next_sort("default") == "recent")
 assert(search.next_sort("name") == "default")
-local filter_feedback, parsed_feedback = search.feedback("path:frontend", {
+local filter_feedback, parsed_feedback = search.feedback("path=frontend", {
     filters = true,
     show_count = true,
     show_sort = true,
     sort = "name",
 }, 3)
-assert(parsed_feedback.field == "cwd")
-assert(filter_feedback == "path:frontend  3 matches  sort:name")
+assert(parsed_feedback[1].field == "cwd")
+assert(filter_feedback == "path=frontend  3 matches  sort:name")
 local malformed_feedback, malformed_filter = search.feedback("not:a", {
     filters = true,
     show_count = false,
     show_sort = true,
     sort = "default",
 }, nil)
-assert(malformed_filter == nil)
+assert(#malformed_filter == 0)
 assert(malformed_feedback == nil)
 
 local function entry(name, cwd, mark)
@@ -171,14 +171,26 @@ assert(sorter.scoring_function("reviewing", {
     ordinal = "reviewing",
     search_fields = { info = "reviewing" },
 }) >= 0)
-assert(sorter.scoring_function("path:界面 with spaces", {
+assert(sorter.scoring_function("path=界面 with spaces", {
     ordinal = ordinal,
     search_fields = fields,
 }) >= 0)
-assert(sorter.scoring_function("status:working", {
+assert(sorter.scoring_function("agent=pi status=working @a frontend", {
     ordinal = ordinal,
     search_fields = fields,
 }) >= 0)
+local mixed_agents = search.fields_for_session({
+    metadata = { name = "mixed", cwd = "/tmp/mixed" },
+}, {
+    agents = {
+        { id = "pi", name = "Pi", status = "idle" },
+        { id = "other", name = "Other", status = "working" },
+    },
+})
+local mixed_entry = { ordinal = search.ordinal(mixed_agents), search_fields = mixed_agents }
+assert(sorter.scoring_function("agent=pi", mixed_entry) >= 0)
+assert(sorter.scoring_function("agent=pi status=idle", mixed_entry) >= 0)
+assert(sorter.scoring_function("agent=pi status=working", mixed_entry) < 0)
 assert(sorter.scoring_function("pinned", {
     ordinal = ordinal,
     search_fields = fields,
@@ -231,9 +243,9 @@ assert(
     field_scoped_sorter.scoring_function("界空", entry("界面 空间", "/tmp/other", "")) >= 0
 )
 
-assert(search.parse_filter("status:working", { filters = false }) == nil)
+assert(#search.parse("status=working", { filters = false }) == 0)
 local no_filter_sorter = search.new_sorter(nil, { filters = false })
-assert(no_filter_sorter.scoring_function("status:working", {
+assert(no_filter_sorter.scoring_function("status=working", {
     ordinal = ordinal,
     search_fields = fields,
 }) < 0)
@@ -321,8 +333,10 @@ assert(regular_entry.search_fields.agent:find("pi", 1, true))
 assert(regular_entry.search_fields.status:find("working", 1, true))
 assert(regular_entry.ordinal:find("pi", 1, true))
 assert(regular_entry.ordinal:find("working", 1, true))
-assert(sorter.scoring_function("agent:pi", regular_entry) >= 0)
-assert(sorter.scoring_function("status:working", regular_entry) >= 0)
+assert(sorter.scoring_function("agent=pi", regular_entry) >= 0)
+assert(sorter.scoring_function("status=working", regular_entry) >= 0)
+assert(sorter.scoring_function("agent=pi status=blocked", regular_entry) < 0)
+assert(sorter.scoring_function("agent=pi x=y", regular_entry) < 0)
 assert(sorter.scoring_function("reviewing", regular_entry) >= 0)
 
 api.items.get_items = function()

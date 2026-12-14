@@ -4,6 +4,7 @@ local _, _, session = require("sess.api").session.create(fixture.directory("hydr
 
 local selected
 package.loaded["telescope.actions"] = { close = function() end }
+package.loaded["telescope.state"] = { set_global_key = function() end }
 package.loaded["telescope.actions.state"] = {
     get_selected_entry = function()
         return selected
