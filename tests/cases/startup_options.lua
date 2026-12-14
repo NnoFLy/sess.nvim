@@ -2,7 +2,7 @@
 fixture.startup([[
 check(function()
     local api = require("sess.api")
-    assert(api.opts.get().smart_auto_load == "current")
+    assert(api.opts.get().smart_auto_load == "auto")
     local ok, err = require("sess").setup({ smart_auto_load = false })
     assert(not ok and err:find("smart_auto_load", 1, true), tostring(err))
 end)
@@ -22,9 +22,10 @@ end)
 end
 
 for _, case in ipairs({
-    { "{}", "current" },
-    { "nil", "current" },
-    { "{ smart_auto_load = nil }", "current" },
+    { "{}", "auto" },
+    { "nil", "auto" },
+    { "{ smart_auto_load = nil }", "auto" },
+    { '{ smart_auto_load = "auto" }', "auto" },
     { '{ smart_auto_load = "none" }', "none" },
     { '{ smart_auto_load = "current" }', "current" },
     { '{ smart_auto_load = "all" }', "all" },

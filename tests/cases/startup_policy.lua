@@ -236,6 +236,13 @@ vim.api.nvim_exec_autocmds("VimEnter", {})
 assert(calls == 1)
 ]]))
 
+-- An internal registration cannot turn an already explicit launch into auto.
+startup(setup("current") .. [[
+local opts = require("sess.api").opts.get()
+opts.smart_auto_load = "auto"
+require("sess.autocmd").setup(opts)
+]] .. restored())
+
 -- Reconfiguration during the deferred gap cancels the older scheduled token;
 -- late registration never performs catch-up loading.
 startup([[

@@ -108,7 +108,7 @@ local function get_ui2()
     return ui2 or nil
 end
 
-local function is_ui2_window(win)
+function M.is_ui2_window(win)
     local module = get_ui2()
     if not module then
         return false
@@ -123,7 +123,7 @@ local function is_ui2_window(win)
     return false
 end
 
-local function is_ui2_buffer(buf)
+function M.is_ui2_buffer(buf)
     local module = get_ui2()
     if not module then
         return false
@@ -175,14 +175,14 @@ local function is_transient_only_buffer(buf)
 end
 
 local function is_session_excluded_buffer(buf)
-    return is_ui2_buffer(buf)
+    return M.is_ui2_buffer(buf)
         or vim.b[buf].sess_mark_window
         or M.is_transient_buffer(buf)
         or is_transient_only_buffer(buf)
 end
 
 local function is_session_excluded_window(win, buf)
-    return is_ui2_window(win)
+    return M.is_ui2_window(win)
         or vim.w[win].sess_mark_window
         or (buf and vim.b[buf].sess_mark_window)
         or M.is_transient_window(win)
@@ -368,7 +368,7 @@ function M.is_empty_startup()
     end
     local ordinary_windows = 0
     for _, win in ipairs(vim.api.nvim_list_wins()) do
-        if not is_ui2_window(win) then
+        if not M.is_ui2_window(win) then
             ordinary_windows = ordinary_windows + 1
             local config = vim.api.nvim_win_get_config(win)
             if config.relative ~= "" or config.external then
@@ -382,7 +382,7 @@ function M.is_empty_startup()
     local current = vim.api.nvim_get_current_buf()
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
         if
-            not is_ui2_buffer(buf)
+            not M.is_ui2_buffer(buf)
             and (
                 vim.bo[buf].buftype ~= ""
                 or vim.bo[buf].modified

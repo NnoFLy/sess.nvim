@@ -45,9 +45,7 @@ end })
 ]]
     end
     return fixture.startup(
-        setup:gsub('smart_auto_load = "none"', 'smart_auto_load = "all"')
-            .. (before or "")
-            .. completion
+        setup:gsub('smart_auto_load = "none",', "") .. (before or "") .. completion
     )
 end
 local function assert_order(ids, current)

@@ -8,7 +8,7 @@ local configured
 
 local defaults = {
     paths = {},
-    smart_auto_load = "current",
+    smart_auto_load = "auto",
     auto_save = true,
     log_level = "info",
     exclude_filetypes = { "gitcommit" },
@@ -461,11 +461,12 @@ function M.setup(user_opts)
     end
 
     if
-        candidate.smart_auto_load ~= "none"
+        candidate.smart_auto_load ~= "auto"
+        and candidate.smart_auto_load ~= "none"
         and candidate.smart_auto_load ~= "current"
         and candidate.smart_auto_load ~= "all"
     then
-        return false, "smart_auto_load must be none, current or all"
+        return false, "smart_auto_load must be auto, none, current or all"
     end
 
     local valid, err = M.validate_hooks(candidate.hooks)

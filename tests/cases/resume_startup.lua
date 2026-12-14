@@ -32,15 +32,19 @@ assert(api.session.save())
 ]]))
 vim.fn.writefile({ "explicit content" }, fixture.root .. "/explicit.txt")
 vim.fn.writefile({ "let g:script = 1" }, fixture.root .. "/explicit.vim")
+local directory = fixture.directory("directory target")
 local path = fixture.root .. "/store/resume.json"
 local history = vim.fn.readfile(path)
-for _, mode in ipairs({ "current", "all" }) do
+for _, mode in ipairs({ "current", "all", "auto" }) do
     local config = setup:gsub('smart_auto_load = "none"', 'smart_auto_load = "' .. mode .. '"')
     for _, case in ipairs({
         {
             { "explicit.txt" },
             'assert(vim.api.nvim_buf_get_lines(0, 0, -1, false)[1] == "explicit content")',
         },
+        { { "new-file.txt" }, 'assert(vim.api.nvim_buf_get_name(0):match("new%-file.txt$"))' },
+        { { directory, "explicit.txt" }, "assert(vim.fn.argc() == 2)" },
+        { { directory, "+let g:explicit = 1" }, "assert(vim.g.explicit == 1)" },
         { { "--", "explicit.txt" }, 'assert(vim.api.nvim_buf_get_name(0):match("explicit.txt$"))' },
         { { "-c", "let g:explicit = 1" }, "assert(vim.g.explicit == 1)" },
         { { "+let g:explicit = 1" }, "assert(vim.g.explicit == 1)" },

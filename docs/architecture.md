@@ -53,7 +53,7 @@ The lifecycle API is a thin facade over focused modules under `lua/sess/lifecycl
 - `commit` applies runtime activation after persistence and editor changes succeed;
 - `transaction` is only a compatibility facade for those focused modules;
 - `save` coordinates storage-selected snapshot callbacks (including optional descriptors), usage metadata, outgoing saves, and save diagnostics;
-- `resume` owns startup current/all orchestration and normal-exit publication, using ordinary `create`, `load`, and `save` operations under one scope. `api.resume` resolves setup/configuration/hooks; `startup` owns launch-intent/session eligibility, a temporary typed-input cancellation listener, and one-shot deferred revalidation; `autocmd` only delegates and reports. Programmatic buffer/layout/cwd activity does not veto restoration. The lifecycle protects unmanaged startup buffers/jobs across the whole resume operation; ordinary hide leaves them unlisted and manually recoverable with `:ls!` / `:buffer N`, outside outgoing views and snapshots unless explicitly displayed later. No unnamed context or startup snapshot is created. Current mode applies the editor adapter's stricter empty-state check only to unmatched creation. All-mode preflight skips unusable catalog/cwd/snapshot entries, then ordinary loads revalidate each survivor. A failed transition stops with partial committed progress and diagnostics; after-observer warnings remain nonfatal.
+- `resume` owns startup current/all orchestration and normal-exit publication, using ordinary `create`, `load`, and `save` operations under one scope. `api.resume` resolves setup/configuration/hooks for public calls; `startup` owns launch-intent/session eligibility, a temporary typed-input cancellation listener, and deferred revalidation; `autocmd` delegates and reports. Programmatic buffer/layout/cwd activity does not veto active-set replay or loading a saved explicit `current` match. The lifecycle protects unmanaged startup buffers/jobs across those resume operations; ordinary hide leaves them unlisted and manually recoverable with `:ls!` / `:buffer N`, outside outgoing views and snapshots unless explicitly displayed later. No unnamed context or startup snapshot is created. Current mode applies the editor adapter's stricter empty-state check only to unmatched creation. All-mode preflight skips unusable catalog/cwd/snapshot entries, then ordinary loads revalidate each survivor. A failed transition stops with partial committed progress and diagnostics; after-observer warnings remain nonfatal.
 - `create`, `load`, `unload`, `mutations`, and `marks` own operation-specific catalog/editor/runtime mutations. They receive an operation context and never import the public options API. Mark operations only update the registry and publish observers; loading a mark delegates to `load`.
 
 Operation modules follow this ordering:
@@ -409,11 +409,37 @@ conversation recovery requires a separate picker action.
 
 ### Startup resume and exit
 
-`smart_auto_load` is `none`, `current` (default), or `all`. Current uses exact normalized cwd lookup and only creates after a successful unmatched lookup. All reads the remembered active set, not every saved session. It restores survivors in recorded order with the recorded current (or deterministic first survivor) last. Missing, empty, or wholly unusable history never falls back to creation. Structural snapshot inspection in preflight does not execute Vimscript; ordinary loads still source trusted-store snapshots and retain their existing safety/rollback limits.
+The default `smart_auto_load = "auto"` chooses once between active-set
+restoration (bare launch), exact-directory restoration (one existing directory
+argument), and no startup mutation. The startup adapter owns argv, stdin and
+typed-input provenance, resolution against Neovim's original file arguments
+(`v:argf`), and recognition of untouched directory placeholders. It passes the
+normalized absolute target to an internal lifecycle entry point without
+changing cwd for lookup. Both a matched directory load and a creation on a
+clean miss require a verified layout at the deferred attempt and again after
+the before-transition hook, before the editor changes. Third-party explorer
+state is not a placeholder. Late setup never catches up. Explicit `none`, `current` (the
+old default), and `all` retain their existing startup behavior; `current`
+uses exact normalized cwd lookup and only creates in an empty editor.
 
-Startup registrations are installed before VimEnter, check argument/stdin provenance and pristine editor state, and compare that state again before deferred mutation. Late setup never catches up. Runtime selection and editor state remain independent of the UI adapters.
+Active-set restoration reads the remembered selection, not every saved
+session. It restores survivors in recorded order with the recorded current
+(or deterministic first survivor) last. First launch without history, or
+empty or wholly unusable history, never falls back to creation. Structural
+snapshot inspection does not execute Vimscript; an ordinary load still
+sources a trusted-store snapshot and retains its existing rollback limits.
 
-Normal exit publishes only managed instances, including intentionally empty membership. Required current-session autosave precedes publication; auto_save=false and excluded filetypes skip content saving without disabling bookkeeping. Never-managed instances do not touch history. The last successful whole-record publication wins. Snapshot writes and selection publication are not a multi-file transaction or historical snapshot isolation. Persistence errors and diagnostics reach the adapter; exit logging uses synchronous echo rather than deferrable notification rendering. Actual exit saves suppress UI observers even when the exit code is zero.
+Every managed exit applies the same snapshot policy. A required save must
+succeed before publication. `auto_save = false` and excluded filetypes skip
+the snapshot save, not publication. In auto mode, only a bare launch may
+publish the record. Session membership, cwd and later setup do not change
+that permission. Explicit modes retain managed-exit publication. Instances
+that never managed a session write nothing. An authorized exit can publish
+the first workspace or an empty active set. The last successful whole-record
+write wins. Snapshots are shared and written separately from the selection
+record, which does not preserve historical snapshots. Persistence errors and
+diagnostics reach the adapter, exit logging is synchronous, and actual exit
+saves suppress UI observers.
 
 ### Unload
 

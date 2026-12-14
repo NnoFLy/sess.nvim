@@ -188,3 +188,66 @@ assert(vim.bo[named].buflisted)
 assert(#vim.api.nvim_list_tabpages() == 2)
 ]], nil, false)
 assert(failed.stderr:find("startup source failure", 1, true))
+
+-- Auto directory launches must leave an unsafe layout alone even if a saved
+-- match exists. Simulate a browser that finishes after early VimEnter and
+-- places its prompt over the original argument window.
+for _, target in ipairs({ ".", fixture.directory("fresh-project") }) do
+    fixture.startup(setup("auto") .. [[
+local browser, prompt
+vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+    vim.schedule(function()
+        browser = vim.api.nvim_create_buf(false, true)
+        vim.bo[browser].bufhidden = "wipe"
+        vim.api.nvim_buf_set_lines(browser, 0, -1, false, { "explorer state" })
+        prompt = vim.api.nvim_open_win(browser, true, {
+            relative = "editor", row = 1, col = 1, width = 16, height = 3,
+        })
+    end)
+end })
+]] .. observe([[
+local api = require("sess.api")
+assert(api.state.current() == nil)
+assert(#select(3, api.session.list()) == 2)
+assert(vim.api.nvim_win_is_valid(prompt))
+assert(vim.api.nvim_get_current_buf() == browser)
+assert(vim.api.nvim_get_current_line() == "explorer state")
+]]), { target })
+end
+
+-- A directory-looking buffer with unrelated non-file state isn't a stock
+-- placeholder. In particular, leave a running terminal job untouched.
+fixture.startup(setup("auto") .. [[
+local terminal, job
+vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+    vim.cmd("new")
+    terminal = vim.api.nvim_get_current_buf()
+    job = vim.fn.jobstart({ "sh", "-c", "sleep 60" }, { term = true })
+    assert(job > 0)
+end })
+]] .. observe([[
+assert(require("sess.api").state.current() == nil)
+assert(#vim.api.nvim_list_wins() == 2)
+assert(vim.api.nvim_get_current_buf() == terminal)
+assert(vim.fn.jobwait({ job }, 0)[1] == -1)
+assert(vim.fn.jobstop(job) == 1)
+]]), { "." })
+fixture.startup(setup("auto") .. [[
+vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+    vim.api.nvim_buf_set_lines(0, 0, -1, false, { "modified directory" })
+end })
+]] .. observe([[
+assert(require("sess.api").state.current() == nil)
+assert(vim.bo.modified and vim.api.nvim_get_current_line() == "modified directory")
+]]), { "." })
+
+-- Harmless typed input before the deferred transition vetoes restoration even
+-- when it leaves the original placeholder's contents and cursor unchanged.
+fixture.startup(setup("auto") .. [[
+vim.api.nvim_create_autocmd("VimEnter", { callback = function()
+    vim.schedule(function() vim.api.nvim_feedkeys("l", "ntx", false) end)
+end })
+]] .. observe([[
+assert(require("sess.api").state.current() == nil)
+assert(vim.bo.filetype == "directory" and not vim.bo.modified)
+]]), { "." })

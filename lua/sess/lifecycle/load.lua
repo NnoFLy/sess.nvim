@@ -104,6 +104,13 @@ function M.run(destination, options, context, tab_id)
         return false, validation_err, nil, diagnostics
     end
 
+    if context.check_transition then
+        local eligible, eligibility_err = context.check_transition(item)
+        if not eligible then
+            return false, eligibility_err, nil, diagnostics
+        end
+    end
+
     local terminal_focus
     local changed, change_err, restore_diagnostics = rollback.change(function()
         local view = selected_view or state.get_view(item.id)

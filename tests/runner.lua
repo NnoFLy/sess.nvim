@@ -17,7 +17,8 @@ _G.fixture = {
         }))
     end,
     -- Run a genuine startup, without the harness's disqualifying -c launcher.
-    startup = function(code, args, stdin)
+    startup = function(code, args, stdin, opts)
+        opts = opts or {}
         process_id = process_id + 1
         local config = root .. "/startup-" .. process_id .. ".lua"
         local prelude = [[
@@ -36,10 +37,13 @@ _G.check = function(fn)
 end
 ]]
         vim.fn.writefile(vim.split(prelude .. code, "\n", { plain = true }), config)
-        local command =
-            { vim.v.progpath, "--headless", "-u", config, "-i", "NONE", "--noplugin", "-n" }
+        local command = { vim.v.progpath, "--headless", "-u", config, "-i", "NONE", "-n" }
+        if not opts.plugins then
+            command[#command + 1] = "--noplugin"
+        end
         vim.list_extend(command, args or {})
-        local result = vim.system(command, { cwd = root, stdin = stdin, text = true }):wait(10000)
+        local result = vim.system(command, { cwd = opts.cwd or root, stdin = stdin, text = true })
+            :wait(10000)
         assert(
             result.code == 0,
             "startup failed: " .. (result.stderr or "") .. (result.stdout or "")

@@ -122,13 +122,32 @@ Call setup once. The defaults work without any options:
 require("sess").setup()
 ```
 
-Choose what happens when you start Neovim without an explicit file or command:
+With the default `smart_auto_load = "auto"`, how you start Neovim determines
+what Sess opens:
 
-| `smart_auto_load` | On startup |
+| Launch | On startup |
 | --- | --- |
-| `"current"` (default) | Load the session for the current directory. If none exists, create one only when the editor is empty. |
-| `"all"` | Reopen the active sessions from the last successful managed exit, in their saved order. Saved sessions that weren't active stay closed. |
-| `"none"` | Leave session loading to you. |
+| `nvim` or `neovide` | Reopen the remembered active sessions, in order. With no history, leave the editor as it is. |
+| `nvim .` or `nvim ../project` | Open the session for that exact directory, not a parent. If none exists, create one only after a clean catalog lookup and while there's just a verified directory placeholder. |
+| `nvim file.lua` or `nvim new-file.lua` | Leave the file alone. Multiple targets, stdin, commands and native sessions also opt out. |
+
+For directory launches, Sess leaves the layout unchanged if it can't verify
+that only the directory placeholder is open. This includes third-party file
+explorers that open their own windows or buffers. You can still use
+`:Sess create` or `:Sess load` manually.
+
+All launches share session snapshots and follow `auto_save` on exit. In
+`"auto"`, only a bare launch can update the remembered active set (`resume.json`).
+Switching sessions manually after a file or directory launch doesn't change
+that. Open sessions manually on your first bare launch to establish a
+workspace. Sess writes no resume record if you never manage a session, and
+records an empty workspace if you unload all sessions in a bare launch.
+
+Set `smart_auto_load = "current"` to keep the old default: an implicit launch
+uses the working directory and creates only in an empty editor. Explicit
+`"all"` restores the remembered active set on an implicit launch and `"none"`
+disables automatic loading. All three explicit modes still remember the active
+set on managed exit, including when `auto_save` is off. See `:help sess-startup`.
 
 Sess shows agent activity even when the sidebar is closed. It prefers reports
 from the verified foreground process. On stock tmux 3.8, it estimates status
@@ -154,7 +173,7 @@ require("sess").setup({
         "~/code/personal/project",
         "~/code/work/*",
     },
-    smart_auto_load = "current", -- current | all | none
+    smart_auto_load = "auto", -- auto | current | all | none
     auto_save = true,
     integrations = {
         git = { enabled = true },
@@ -162,7 +181,7 @@ require("sess").setup({
             server = nil,
             history_limit = 2000,
             interactive_commands = false,
-            auto_close_commands = {}, -- e.g. { "codex", "pi", "gitu" }
+            auto_close_commands = {}, -- e.g. { "codex", "pi", "gitu", "lazygit" }
             custom_shell = {},
             restore_on_reboot = true,
         },

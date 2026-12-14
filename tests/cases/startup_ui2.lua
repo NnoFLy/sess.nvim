@@ -12,7 +12,7 @@ vim.cmd.edit(file)
 assert(api.session.save())
 assert(api.resume.exit())
 
-local function startup(mode, preparation, expected_id, expected_text)
+local function startup(mode, preparation, expected_id, expected_text, directory)
     local config = fixture.root .. "/ui2-init.lua"
     local result_path = fixture.root .. "/ui2-result.json"
     vim.fn.delete(result_path)
@@ -37,6 +37,7 @@ local function finish()
     local ok, result = xpcall(function()
         local current = require("sess.api").state.current()
         local ui2 = require("vim._core.ui2")
+        assert(next(ui2.wins) and next(ui2.bufs), "embedded UI2 was not active")
         for name, win in pairs(ui2.wins) do
             assert(vim.api.nvim_win_is_valid(win), name .. " UI2 window was closed")
             assert(vim.api.nvim_buf_is_valid(ui2.bufs[name]), name .. " UI2 buffer was deleted")
@@ -52,7 +53,7 @@ local function finish()
     vim.cmd("qa!")
 end
 ]]
-    if expected_id then
+    if expected_id and not directory then
         code = code
             .. [[
 vim.api.nvim_create_autocmd("User", { pattern = "SessLoaded", once = true,
@@ -76,8 +77,8 @@ vim.api.nvim_create_autocmd("VimEnter", {
         config,
         "-i",
         "NONE",
-        "--noplugin",
         "-n",
+        directory or "--noplugin",
     }, { cwd = fixture.root })
     assert(channel > 0)
     -- Raw transport discards redraw notifications instead of asking the parent
@@ -106,6 +107,16 @@ end
 
 startup("all", nil, "ui2-session", "resumed with UI2")
 startup("current", nil, "ui2-session", "resumed with UI2")
+
+-- UI2's own buffers and floats don't make a directory launch a customized
+-- layout. The test attaches its own UI in place of the supported GUI client.
+startup(
+    "auto",
+    "vim.g.neovide = true; vim.g.loaded_nvim_dir_plugin = true\n",
+    "ui2-session",
+    "resumed with UI2",
+    "."
+)
 
 -- Presentation updates between the two eligibility checks are harmless.
 startup(

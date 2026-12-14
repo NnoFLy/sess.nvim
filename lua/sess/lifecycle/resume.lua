@@ -12,8 +12,9 @@ local function result()
     return { restored_ids = {}, current_id = state.get_current_session_id() }
 end
 
-local function current(context)
-    local item, err, diagnostics = catalog.get_by_path(vim.fn.getcwd())
+local function current(context, directory)
+    local target = directory or vim.fn.getcwd()
+    local item, err, diagnostics = catalog.get_by_path(target)
     diagnostics = diagnostics or {}
     if err then
         return false, err, result(), diagnostics
@@ -28,8 +29,8 @@ local function current(context)
     local ok, operation_err, loaded, warnings
     if item then
         ok, operation_err, loaded, warnings = load.run(item.id, nil, context)
-    elseif editor.is_empty_startup() then
-        ok, operation_err, loaded, warnings = create.run(vim.fn.getcwd(), nil, context)
+    elseif directory or editor.is_empty_startup() then
+        ok, operation_err, loaded, warnings = create.run(target, nil, context)
     else
         return true, nil, result(), diagnostics
     end
@@ -128,6 +129,23 @@ local function all(context)
     return true, nil, resumed, diagnostics
 end
 
+-- Only the startup adapter supplies a verified directory and its live guard.
+function M.startup_directory(directory, hooks, recheck)
+    local function check_transition(item)
+        if not recheck() then
+            return false, "startup directory layout changed; leaving it alone"
+        end
+        if require("sess.path").identity(item.metadata.cwd) ~= directory then
+            return false, "startup session no longer matches the launch directory"
+        end
+        return true
+    end
+    -- Unlike active-set replay, this is one transition from a clean placeholder.
+    -- Leave its options intact for the guard; the transition protects buffers
+    -- itself when actually replacing the layout.
+    return current({ hooks = hooks, check_transition = check_transition }, directory)
+end
+
 function M.startup(mode, context)
     if mode == "none" then
         return true, nil, result(), {}
@@ -154,7 +172,7 @@ function M.startup(mode, context)
     return unpack(response, 1, 4)
 end
 
-function M.exit(options, context)
+function M.exit(options, context, publish_global)
     local diagnostics = {}
     if not state.has_managed_sessions() then
         return true, nil, nil, diagnostics
@@ -169,6 +187,9 @@ function M.exit(options, context)
         if not ok then
             return false, err, nil, diagnostics
         end
+    end
+    if not publish_global then
+        return true, nil, nil, diagnostics
     end
     local record = state.get_resume_state()
     local ok, err = storage.write_resume(record)

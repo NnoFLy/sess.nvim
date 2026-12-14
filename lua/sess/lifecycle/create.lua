@@ -53,6 +53,13 @@ function M.run(cwd, options, context)
         return false, err
     end
 
+    if context.check_transition then
+        local eligible, eligibility_err = context.check_transition(item)
+        if not eligible then
+            return false, eligibility_err, nil, diagnostics
+        end
+    end
+
     local created
     local create_diagnostics
     local changed, change_err = rollback.change(function()
