@@ -62,7 +62,7 @@ assert(require("sess").setup({
     smart_auto_load = "none",
     auto_save = false,
 }))
-sidebar.configure({ width = 60, show_all_tabs = false, refresh_interval = 60000 })
+sidebar.configure({ width = 60, mode = "agents", refresh_interval = 60000 })
 api.active.snapshot_async = function(done)
     done(api.active.initial_snapshot())
 end
@@ -184,7 +184,7 @@ check(function()
         error("reading a saved Git summary started a probe")
     end
     local sidebar = require("sess.ui.sidebar")
-    sidebar.configure({ width = 60, show_all_tabs = false })
+    sidebar.configure({ width = 60, mode = "agents" })
     assert(sidebar.open())
     local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
     assert(table.concat(lines, "\n"):find("feature/topic ↑2 +1 ~3 ?4", 1, true))

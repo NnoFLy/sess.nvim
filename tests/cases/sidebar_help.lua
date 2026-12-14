@@ -38,17 +38,16 @@ local lines, buf = show({
     row_reason = row_reason,
     clear_reason = row_reason,
     focus_reason = row_reason,
-    mouse = false,
+    mode = "agents",
 })
 local available = find(lines, "AVAILABLE", true)
 local unavailable = find(lines, "UNAVAILABLE", true)
 local row_heading = find(lines, "  ▸ " .. row_reason, true)
-local mouse_heading = find(lines, "  ▸ mouse actions are disabled", true)
 assert(available < find(lines, "Refresh") and find(lines, "Refresh") < unavailable)
 assert(unavailable < row_heading and row_heading < find(lines, "<CR>"))
-assert(find(lines, "<C-o>") < mouse_heading)
-assert(mouse_heading < find(lines, "<LeftMouse>"))
-assert(mouse_heading < find(lines, "<2-LeftMouse>"))
+assert(row_heading < find(lines, "<C-o>"))
+assert(available < find(lines, "<LeftMouse>") and find(lines, "<LeftMouse>") < unavailable)
+assert(available < find(lines, "<2-LeftMouse>") and find(lines, "<2-LeftMouse>") < unavailable)
 find(lines, row_reason) -- no duplicate reason under individual actions
 assert(highlighted(buf, available, "Title"))
 assert(highlighted(buf, unavailable, "Title"))
@@ -66,7 +65,7 @@ fixture.equal(origin, vim.api.nvim_get_current_win())
 lines = show({
     clear_reason = "session has no mark",
     focus_reason = "agent session is not current",
-    mouse = true,
+    mode = "tabs",
 })
 unavailable = find(lines, "UNAVAILABLE", true)
 assert(find(lines, "<CR>") < find(lines, "<Tab>"))
@@ -78,7 +77,7 @@ assert(find(lines, "agent session is not current") < find(lines, "<C-o>"))
 assert(help.close())
 
 -- Pending state overrides row/mark/focus restrictions with one shared reason.
-lines = show({ busy = true, row_reason = row_reason, mouse = true })
+lines = show({ busy = true, row_reason = row_reason, mode = "agents" })
 unavailable = find(lines, "UNAVAILABLE", true)
 local busy_heading = find(lines, "  ▸ action/refresh in progress", true)
 assert(find(lines, "Open this help") < unavailable)
@@ -89,14 +88,14 @@ assert(not table.concat(lines, "\n"):find(row_reason, 1, true))
 assert(help.close())
 
 -- No empty unavailable section when every action is available.
-lines = show({ mouse = true })
+lines = show({ mode = "tabs" })
 assert(not vim.list_contains(lines, "UNAVAILABLE"))
 assert(help.close())
 
 -- Narrow editors retain complete, wrapped text and a scrollable help window.
 local columns, height = vim.o.columns, vim.o.lines
 vim.o.columns, vim.o.lines = 40, 12
-lines, buf = show({ row_reason = row_reason, mouse = false })
+lines, buf = show({ row_reason = row_reason, mode = "agents" })
 local win = vim.api.nvim_get_current_win()
 assert(vim.api.nvim_win_get_width(win) <= 36)
 assert(vim.wo[win].wrap)

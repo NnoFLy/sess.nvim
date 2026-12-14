@@ -72,8 +72,12 @@ session and `◆` marks the previous one. Session headers show Git status when
 available. Set `integrations.git.enabled = false` to skip Git checks, which may
 run repository-configured filters.
 
-An expanded session lists agents below its tabs if they aren't shown on a tab
-row. Press `<CR>` or double-click an agent row to focus its window, even in
+By default (`sidebar.mode = "tabs"`), expanded sessions show tabs and any
+agents not already on a tab row. Set `sidebar.mode = "agents"` to hide tab rows.
+On startup, Sess restores the sidebar's last saved visibility; it starts
+closed if there is no saved preference.
+
+Press `<CR>` or double-click an agent row to focus its window, even in
 another tab. If the buffer is hidden, Sess opens it in a new tab without
 restarting the agent.
 
@@ -83,7 +87,8 @@ selection instead. Use `:Sess move up` and `:Sess move down` to change the order
 
 The native tabline shows tab names and agent status. Press `rr` on a tab in the
 current session to name it. Sess can also add status to an existing native
-tabline without replacing its content. See `:help :Sess-sidebar` and
+tabline without replacing its content. Set `terminal_icons = false` for text
+labels instead of Nerd Font glyphs in the sidebar and built-in tabline. See `:help :Sess-sidebar` and
 `:help sess-tabline`.
 
 <details>
@@ -136,8 +141,9 @@ that only the directory placeholder is open. This includes third-party file
 explorers that open their own windows or buffers. You can still use
 `:Sess create` or `:Sess load` manually.
 
-All launches share session snapshots and follow `auto_save` on exit. In
-`"auto"`, only a bare launch can update the remembered active set (`resume.json`).
+With `auto_save = true` (the default), Sess saves a layout snapshot of the
+current session on quit unless the current buffer's filetype is excluded.
+It does not write modified files. In `"auto"`, only a bare launch can update the remembered active set (`resume.json`).
 Switching sessions manually after a file or directory launch doesn't change
 that. Open sessions manually on your first bare launch to establish a
 workspace. Sess writes no resume record if you never manage a session, and
@@ -178,7 +184,7 @@ require("sess").setup({
     integrations = {
         git = { enabled = true },
         tmux = {
-            server = nil,
+            server_name = nil,
             history_limit = 2000,
             interactive_commands = false,
             auto_close_commands = {}, -- e.g. { "codex", "pi", "gitu", "lazygit" }
@@ -205,15 +211,12 @@ require("sess").setup({
     },
     sidebar = {
         enabled = true,
-        start_open = false,
         position = "left", -- left | right
         width = 32, -- initial width in columns
-        show_all_tabs = true,
+        mode = "tabs", -- tabs | agents
         active_expand = "all", -- all | current | none
         cursor_follow = "tab", -- tab | session | none
-        toggle_key = false,
         refresh_interval = 1000, -- positive integer milliseconds
-        mouse = true,
         keymaps = {}, -- override any of the Sidebar shortcuts below
     },
 })
@@ -248,6 +251,7 @@ its snapshot. See `:help sess-commands` for target defaults and confirmations.
 ```lua
 vim.keymap.set("n", "<M-s>s", "<cmd>Sess save<cr>")
 vim.keymap.set("n", "<M-s>l", "<cmd>Sess list<cr>")
+vim.keymap.set("n", "<M-s>b", "<cmd>Sess sidebar<cr>")
 vim.keymap.set("n", "<leader><C-^>", "<cmd>Sess last<cr>")
 ```
 

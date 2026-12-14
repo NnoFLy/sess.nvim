@@ -667,7 +667,7 @@ local function build(snapshot)
     end
     -- Apply defaults to newly observed sessions, preserving explicit false values.
     options.expanded = vim.tbl_extend("keep", state.expanded, initial_expansion(snapshot))
-    if state.options.show_all_tabs then
+    if state.options.mode == "tabs" then
         options.tabs_by_id = {}
         for _, session in ipairs(snapshot.sessions or {}) do
             if options.expanded[rows.session_key(session.id)] then
@@ -1606,10 +1606,9 @@ local function install_mappings()
     end
     state.installed_keys = {}
     local keymaps = state.options.keymaps
-    local mouse = state.options.mouse
     local keys = {}
     for name, lhs in pairs(keymaps) do
-        if lhs and (name ~= "accept_mouse" or mouse) then
+        if lhs then
             keys[name] = vim.keycode(lhs)
         end
     end
@@ -1673,7 +1672,7 @@ local function install_mappings()
     map("help", function()
         local row = selected_row()
         local current = api.state.current()
-        local row_types = state.options.show_all_tabs and "session, tab, or agent"
+        local row_types = state.options.mode == "tabs" and "session, tab, or agent"
             or "session/agent"
         local reason = not row and ("cursor is not on a " .. row_types .. " row") or nil
         if row and not live_session(row.session_id) then
@@ -1691,9 +1690,8 @@ local function install_mappings()
                 or (not current or current.id ~= row.session_id) and "agent session is not current"
                 or nil,
             busy = state.pending_action ~= nil or state.refreshing,
-            mouse = mouse,
             keymaps = keymaps,
-            show_all_tabs = state.options.show_all_tabs,
+            mode = state.options.mode,
         })
     end)
     map("close", M.close)
@@ -1759,19 +1757,6 @@ function M.configure(options, git_enabled)
     if state.options.active_expand ~= previous_expansion then
         state.expanded = {}
     end
-    if state.options.enabled and state.options.toggle_key ~= false then
-        local key = vim.api.nvim_replace_termcodes(state.options.toggle_key, true, false, true)
-        if vim.fn.maparg(key, "n") == "" then
-            vim.keymap.set(
-                "n",
-                state.options.toggle_key,
-                M.toggle,
-                { desc = "Toggle Sess sidebar", silent = true }
-            )
-        else
-            log.warn("sidebar toggle key is already mapped: " .. state.options.toggle_key)
-        end
-    end
     if state.options.enabled then
         install_only_mappings()
     end
@@ -1808,7 +1793,7 @@ function M.setup_preferences(group, exclude_filetypes)
             end
         end,
     })
-    if not state.options.start_open and not saved.open then
+    if not saved.open then
         return
     end
     return function()
@@ -1822,7 +1807,7 @@ function M.setup_preferences(group, exclude_filetypes)
         local opened, open_err = M.open()
         if not opened then
             log.error(open_err or "failed to open sidebar")
-        elseif not state.options.start_open and valid_window(content_win) then
+        elseif valid_window(content_win) then
             pcall(vim.api.nvim_set_current_win, content_win)
         end
     end
@@ -2305,7 +2290,7 @@ end
 local pending_tab_redraw
 local function redraw_tabs()
     if
-        not state.options.show_all_tabs
+        state.options.mode ~= "tabs"
         or not state.open
         or editor.is_transient_ui_suspended()
         or state.switch_refresh == state.instance

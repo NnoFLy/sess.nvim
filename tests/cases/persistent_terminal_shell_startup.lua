@@ -16,7 +16,7 @@ check(function()
         store_path = root .. "/store",
         smart_auto_load = "none",
         auto_save = false,
-        integrations = { tmux = { server = "shell-startup", %s } },
+        integrations = { tmux = { server_name = "shell-startup", %s } },
     }))
     local tmux = require("sess.terminal.tmux")
     local term = assert(tmux.create(

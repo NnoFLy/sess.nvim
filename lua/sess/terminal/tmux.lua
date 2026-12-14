@@ -62,7 +62,7 @@ local function legacy_socket(uid, namespace)
 end
 
 local function server_name()
-    return opts.get().integrations.tmux.server or "default"
+    return opts.get().integrations.tmux.server_name or "default"
 end
 
 function M.server_socket()

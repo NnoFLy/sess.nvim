@@ -52,7 +52,7 @@ assert(sidebar.is_open())
 ]])
 fixture.equal({ version = 1, open = true }, vim.json.decode(contents()))
 
-launch([[assert(not sidebar.is_open())]], "{ enabled = false, start_open = true }")
+launch([[assert(not sidebar.is_open())]], "{ enabled = false }")
 launch([[assert(not sidebar.is_open())]], nil, "/other-store")
 launch(
     [[
@@ -64,7 +64,7 @@ local line = vim.api.nvim_win_get_cursor(win)[1]
 local row = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(win), line - 1, line, false)[1]
 assert(row:find("> 1:", 1, true))
 ]],
-    '{ start_open = false, cursor_follow = "tab" }',
+    nil,
     nil,
     "current"
 )
@@ -82,9 +82,9 @@ launch([[vim.api.nvim_win_close(vim.fn.bufwinid("Sess Sidebar"), false)]])
 launch([[assert(not sidebar.is_open())]])
 
 -- Preserve the prior preference if the store cannot publish the new one.
-local failure = launch(
-    [[
-assert(sidebar.is_open())
+local failure = launch([[
+assert(not sidebar.is_open())
+assert(sidebar.open())
 local rename = vim.uv.fs_rename
 vim.uv.fs_rename = function(src, dst)
     if vim.fs.basename(dst) == "sidebar.json" then
@@ -92,9 +92,7 @@ vim.uv.fs_rename = function(src, dst)
     end
     return rename(src, dst)
 end
-]],
-    "{ start_open = true }"
-)
+]])
 assert(failure.stderr:find("injected sidebar write failure", 1, true), failure.stderr)
 fixture.equal({ version = 1, open = false }, vim.json.decode(contents()))
 
@@ -148,7 +146,7 @@ assert(sidebar.is_open())
 assert(sidebar.close())
 ]])
 local saved_closed = contents()
-launch(stays_closed, "{ start_open = true }", nil, nil, commit_editor)
+launch(stays_closed, nil, nil, nil, commit_editor)
 fixture.equal(saved_closed, contents())
 
 launch(stays_closed .. [[

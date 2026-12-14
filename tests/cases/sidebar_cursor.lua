@@ -24,7 +24,7 @@ api.active.snapshot_async = function(callback)
 end
 
 local sidebar = require("sess.ui.sidebar")
-sidebar.configure({ refresh_interval = 50, show_all_tabs = false, cursor_follow = "tab" })
+sidebar.configure({ refresh_interval = 50, mode = "agents", cursor_follow = "tab" })
 assert(sidebar.open())
 local win = vim.api.nvim_get_current_win()
 local buf = vim.api.nvim_win_get_buf(win)

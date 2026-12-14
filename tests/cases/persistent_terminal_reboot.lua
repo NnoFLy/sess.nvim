@@ -17,7 +17,7 @@ assert(require("sess").setup({
     store_path = store,
     smart_auto_load = "none",
     auto_save = false,
-    integrations = { tmux = { server = "reboot" } },
+    integrations = { tmux = { server_name = "reboot" } },
 }))
 
 local api = require("sess.api")
@@ -96,7 +96,7 @@ check(function()
         store_path = %q,
         smart_auto_load = "none",
         auto_save = false,
-        integrations = { tmux = { server = "reboot" } },
+        integrations = { tmux = { server_name = "reboot" } },
     }))
     local api = require("sess.api")
     local ok, load_err, _, diagnostics = api.session.load("reboot")

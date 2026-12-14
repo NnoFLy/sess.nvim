@@ -45,7 +45,7 @@ check(function()
         smart_auto_load = "none",
         auto_save = false,
         integrations = { tmux = {
-            server = "custom-shell",
+            server_name = "custom-shell",
             interactive_commands = case.interactive,
             custom_shell = case.custom,
         } },

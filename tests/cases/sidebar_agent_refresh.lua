@@ -3,7 +3,7 @@ fixture.setup()
 local api = require("sess.api")
 local process = require("sess.agent.process_probe")
 local sidebar = require("sess.ui.sidebar")
-sidebar.configure({ show_all_tabs = false, refresh_interval = 100 })
+sidebar.configure({ mode = "agents", refresh_interval = 100 })
 
 local created, err, session = api.session.create(fixture.directory("project"))
 assert(created, err)

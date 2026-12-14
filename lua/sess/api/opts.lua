@@ -39,15 +39,12 @@ local defaults = {
     notifications = { enabled = true, done = true, blocked = true, refresh_interval = 1000 },
     sidebar = {
         enabled = true,
-        start_open = false,
         position = "left",
         width = 32,
-        show_all_tabs = true,
+        mode = "tabs",
         active_expand = "all",
         cursor_follow = "tab",
-        toggle_key = false,
         refresh_interval = 1000,
-        mouse = true,
         keymaps = {
             accept = "<CR>",
             toggle_expansion = "<Tab>",
@@ -95,13 +92,10 @@ local function validate_sidebar_keymaps(sidebar)
             if name == "accept_mouse" and not vim.fn.keytrans(key):match("^<[%w%-]+Mouse>$") then
                 return false, "sidebar.keymaps.accept_mouse must be false or a mouse button press"
             end
-            if name ~= "accept_mouse" or sidebar.mouse then
-                if seen[key] then
-                    return false,
-                        "sidebar.keymaps entries conflict: " .. seen[key] .. " and " .. name
-                end
-                seen[key] = name
+            if seen[key] then
+                return false, "sidebar.keymaps entries conflict: " .. seen[key] .. " and " .. name
             end
+            seen[key] = name
         end
     end
     return true
@@ -113,18 +107,15 @@ local function validate_sidebar(sidebar)
     end
     local known = {
         enabled = true,
-        start_open = true,
         position = true,
         width = true,
-        show_all_tabs = true,
+        mode = true,
         -- Accept legacy bounds so existing configurations can still open the sidebar.
         min_width = true,
         max_width = true,
         active_expand = true,
         cursor_follow = true,
-        toggle_key = true,
         refresh_interval = true,
-        mouse = true,
         keymaps = true,
     }
     for name in pairs(sidebar) do
@@ -132,10 +123,11 @@ local function validate_sidebar(sidebar)
             return false, "unknown sidebar option: " .. tostring(name)
         end
     end
-    for _, name in ipairs({ "enabled", "start_open", "show_all_tabs", "mouse" }) do
-        if type(sidebar[name]) ~= "boolean" then
-            return false, "sidebar." .. name .. " must be boolean"
-        end
+    if type(sidebar.enabled) ~= "boolean" then
+        return false, "sidebar.enabled must be boolean"
+    end
+    if sidebar.mode ~= "agents" and sidebar.mode ~= "tabs" then
+        return false, "sidebar.mode must be agents or tabs"
     end
     if sidebar.position ~= "left" and sidebar.position ~= "right" then
         return false, "sidebar.position must be left or right"
@@ -155,12 +147,6 @@ local function validate_sidebar(sidebar)
         local value = sidebar[name]
         if type(value) ~= "number" or value % 1 ~= 0 or value <= 0 then
             return false, "sidebar." .. name .. " must be a positive integer"
-        end
-    end
-    if sidebar.toggle_key ~= false then
-        local key = sidebar.toggle_key
-        if type(key) ~= "string" or key == "" or keycode(key) == "" then
-            return false, "sidebar.toggle_key must be false or a non-empty key specification"
         end
     end
     return validate_sidebar_keymaps(sidebar)
@@ -233,7 +219,7 @@ local function validate_integrations(integrations)
     end
     for name in pairs(tmux) do
         if
-            name ~= "server"
+            name ~= "server_name"
             and name ~= "history_limit"
             and name ~= "interactive_commands"
             and name ~= "auto_close_commands"
@@ -278,18 +264,18 @@ local function validate_integrations(integrations)
             return false, "integrations.tmux." .. name .. " must be a boolean"
         end
     end
-    local server = tmux.server
+    local server_name = tmux.server_name
     if
-        server ~= nil
+        server_name ~= nil
         and (
-            type(server) ~= "string"
-            or not server:match("^[a-zA-Z0-9._-]+$")
-            or server == "."
-            or server == ".."
+            type(server_name) ~= "string"
+            or not server_name:match("^[a-zA-Z0-9._-]+$")
+            or server_name == "."
+            or server_name == ".."
         )
     then
         return false,
-            "integrations.tmux.server must be nil or a socket name using letters, digits, ., _, or -"
+            "integrations.tmux.server_name must be nil or a socket name using letters, digits, ., _, or -"
     end
     local limit = tmux.history_limit
     if type(limit) ~= "number" or limit < 0 or limit > 100000 or limit % 1 ~= 0 then

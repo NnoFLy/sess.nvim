@@ -10,9 +10,12 @@ end
 
 local ok, err = xpcall(function()
     local opts = require("sess.api.opts")
+    local accepted, config_err = opts.setup({ integrations = { tmux = { server = "old" } } })
+    assert(not accepted and config_err == "unknown tmux integration option: server", config_err)
     for _, invalid in ipairs({ false, "", ".", "..", "../other", "x/y", "x\0y" }) do
-        local configured, setup_err = opts.setup({ integrations = { tmux = { server = invalid } } })
-        assert(not configured and setup_err:match("integrations%.tmux%.server"), setup_err)
+        local configured, setup_err =
+            opts.setup({ integrations = { tmux = { server_name = invalid } } })
+        assert(not configured and setup_err:match("integrations%.tmux%.server_name"), setup_err)
     end
     for _, invalid in ipairs({ false, "2000", -1, 0.5, 100001, math.huge, 0 / 0 }) do
         local configured, setup_err =
@@ -52,7 +55,7 @@ local ok, err = xpcall(function()
 check(function()
     local backend = require("sess.terminal.tmux")
     assert(require("sess").setup({
-        integrations = { tmux = { server = "named", history_limit = 0 } },
+        integrations = { tmux = { server_name = "named", history_limit = 0 } },
         store_path = vim.env.SESS_TEST_ROOT .. "/store",
         smart_auto_load = "none",
     }))

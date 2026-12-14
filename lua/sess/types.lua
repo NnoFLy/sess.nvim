@@ -155,15 +155,12 @@
 
 ---@class Sess.SidebarOptions
 ---@field enabled boolean
----@field start_open boolean
 ---@field position "left" | "right"
 ---@field width integer
----@field show_all_tabs boolean
+---@field mode "agents" | "tabs"
 ---@field active_expand "all" | "current" | "none"
 ---@field cursor_follow? "tab" | "session" | "none"
----@field toggle_key string | false
 ---@field refresh_interval integer Milliseconds.
----@field mouse boolean
 ---@field keymaps Sess.SidebarKeymaps
 
 ---@class Sess.NotificationOptions
@@ -179,7 +176,7 @@
 ---@field auto_save boolean
 ---@field exclude_filetypes string[]
 ---@field hooks Sess.Hooks
----@field integrations { git: { enabled: boolean }, tmux: { server: string?, history_limit: integer, restore_on_reboot: boolean, auto_close_commands: string[] } }
+---@field integrations { git: { enabled: boolean }, tmux: { server_name: string?, history_limit: integer, restore_on_reboot: boolean, auto_close_commands: string[] } }
 ---@field store_path Sess.DBPath
 ---@field marks Sess.MarkOptions
 ---@field mark_window Sess.MarkWindowOptions

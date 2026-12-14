@@ -70,7 +70,7 @@ function M.show(context)
     local origin_tab = vim.api.nvim_get_current_tabpage()
     local lines = {
         "SESS SIDEBAR ACTIONS",
-        context.show_all_tabs and "Session actions on tab or agent rows target their parent."
+        context.mode == "tabs" and "Session actions on tab or agent rows target their parent."
             or "Session actions on agent rows target their parent session.",
         "j/k, <C-f>/<C-b> scroll help; q/<Esc> dismiss.",
         "",
@@ -101,9 +101,9 @@ function M.show(context)
         local key = name == "move" and ":Sess move up / down" or context.keymaps[name]
         local alt = context.keymaps[alias]
         if key or alt then
-            if context.show_all_tabs and name == "accept" then
+            if context.mode == "tabs" and name == "accept" then
                 description = "Open tab or load session and focus agent"
-            elseif context.show_all_tabs and name == "rename" then
+            elseif context.mode == "tabs" and name == "rename" then
                 description = "Rename selected tab or session"
             end
             local reason = reasons[condition]
@@ -114,10 +114,9 @@ function M.show(context)
             add_action({ label, description }, reason)
         end
     end
-    local mouse_reason = not context.mouse and "mouse actions are disabled" or nil
-    add_action({ "<LeftMouse>", "Select row" }, mouse_reason)
+    add_action({ "<LeftMouse>", "Select row" })
     if context.keymaps.accept_mouse then
-        add_action({ context.keymaps.accept_mouse, "Accept clicked row" }, mouse_reason)
+        add_action({ context.keymaps.accept_mouse, "Accept clicked row" })
     end
 
     local available_title = #lines

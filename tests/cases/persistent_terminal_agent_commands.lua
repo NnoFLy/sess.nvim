@@ -11,7 +11,7 @@ assert(require("sess").setup({
     store_path = fixture.root .. "/store",
     smart_auto_load = "none",
     auto_save = false,
-    integrations = { tmux = { server = "agent-commands", agent_resume = true } },
+    integrations = { tmux = { server_name = "agent-commands", agent_resume = true } },
 }))
 
 local api = require("sess.api")

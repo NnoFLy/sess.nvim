@@ -44,7 +44,7 @@ use the defaults below. Unknown options are rejected.
         integrations = {
             git = { enabled = true },
             tmux = {
-                server = nil,
+                server_name = nil,
                 history_limit = 2000,
                 interactive_commands = false,
                 auto_close_commands = {},
@@ -95,15 +95,12 @@ use the defaults below. Unknown options are rejected.
         },
         sidebar = {
             enabled = true,
-            start_open = false,
             position = "left", -- left | right
             width = 32,
-            show_all_tabs = true,
+            mode = "tabs", -- tabs | agents
             active_expand = "all", -- all | current | none
             cursor_follow = "tab", -- tab | session | none
-            toggle_key = false,
             refresh_interval = 1000,
-            mouse = true,
             keymaps = {}, -- override Sidebar shortcuts (see |:Sess-sidebar|)
         },
     })
@@ -112,9 +109,11 @@ paths supplies directories and glob patterns to the picker. store_path is
 where Sess keeps its snapshots and records; keep it private. See
 |sess-persistence| for what a snapshot can execute.
 
-auto_save saves only the current session on exit. Sess skips that save if
-the current buffer's filetype is in exclude_filetypes. Saving a session does
-not write modified files to disk.
+auto_save controls whether Sess saves the current session snapshot on exit
+(default: true). Sess skips that save if the current buffer's filetype is in
+exclude_filetypes. It does not write modified files to disk. This option
+does not disable manual saves or control which sessions are remembered for
+startup; see |sess-resume|.
 
 Sess uses the SessNvimInternal augroup for its own autocommands. Use a
 separate group for yours.
@@ -577,13 +576,12 @@ tabs captured when you switched away from them.
 
 Settings ~
 
-  enabled          Enable the command and restore saved visibility. A
-                   disabled sidebar leaves sidebar.json untouched.
-  start_open       false restores saved visibility and starts closed if no
-                   preference exists. true opens at startup. Both skip
-                   automatic opening for exclude_filetypes (gitcommit by
-                   default) without changing the saved preference. You can
-                   still open it by hand.
+  enabled          Enable the command and restore saved visibility on startup.
+                   Without a saved preference, the sidebar starts closed.
+                   For exclude_filetypes (gitcommit by default), Sess skips
+                   automatic opening without changing the saved preference.
+                   You can still open it by hand. A disabled sidebar leaves
+                   sidebar.json untouched.
   position         "left" or "right".
   width            Initial width in columns, subject to Neovim's layout.
                    Resize by dragging the separator or running
@@ -598,12 +596,12 @@ Settings ~
                    session header on first open and on session switches.
                    "none" keeps the selection where possible. Automatic
                    selection stays inside the visible lines.
-  show_all_tabs    true lists tabs in order under expanded sessions and
-                   highlights the current tab. false lists only agents.
-  toggle_key       false or an unclaimed Normal-mode key.
+  mode             "tabs" (default) lists tabs and any agents not shown on
+                   a tab row. "agents" lists agents without tab rows.
   refresh_interval  Positive integer in milliseconds.
-  mouse            Allow native clicks to select rows without changing the
-                   global 'mouse' option.
+
+Bind |:Sess-sidebar| to toggle the sidebar from a keymap. Mouse clicks
+follow Neovim's 'mouse' setting; Sess does not change it.
 
 A clean exit saves changed width and visibility in sidebar.json under
 store_path, independently of auto_save and smart_auto_load. Sess reports and
@@ -666,13 +664,13 @@ the former copy shortcut: >lua
                       a tab row, focus the agent in that tab's editing window.
       ?             help
                       Open scrollable help. Available actions come first;
-                      unavailable ones (including disabled mouse actions)
-                      are dimmed and grouped by reason under ▸ headings.
+                      unavailable ones are dimmed and grouped by reason
+                      under ▸ headings.
       q / <Esc>     close / close_alt
                       Close the sidebar.
       <2-LeftMouse> accept_mouse
-                      Accept the clicked row if sidebar.mouse is true. Set
-                      to a mouse press such as <LeftMouse>, or to false.
+                      Accept the clicked row. Set to a mouse press such as
+                      <LeftMouse>, or to false to unmap it.
 
 In help, q and <Esc> close the help window and return focus. Pending prompts
 block conflicting actions and refreshes. If the sidebar closes and reopens,
@@ -971,7 +969,7 @@ and support for the options used by tmux 3.8. Leave tmux's global
 exit-unattached option off so workloads survive when the last client leaves.
 The smallest attached view determines the shared terminal size.
 
-integrations.tmux.server selects the socket name, as in `tmux -L name`.
+integrations.tmux.server_name selects the socket name, as in `tmux -L name`.
 Names may contain letters, digits, dots, underscores and hyphens; . and ..
 are invalid. Omit it or use nil for the main server ("default"), even when
 Neovim itself runs inside another server. Editors must use the same server

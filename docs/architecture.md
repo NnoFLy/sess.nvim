@@ -87,7 +87,7 @@ The editor layer translates between session operations and Neovim state. It capt
 ### Persistent terminals
 
 Tmux owns each live persistent terminal and its retained output. `terminal/tmux.lua`
-uses the tmux socket name selected by `integrations.tmux.server`, defaulting to
+uses the tmux socket name selected by `integrations.tmux.server_name`, defaulting to
 `default`.
 It starts tmux on explicit creation and applies options to the new tmux session
 and window. Each terminal occupies one tmux session, one window, and one pane.
@@ -339,7 +339,7 @@ writing the summary. Saved summaries remain available after a switch or restart.
 `cursor_follow` controls automatic selection on initial render and successful
 session switches. Tab mode also follows tab handle changes and uses the session
 header when the tab row is hidden. The `"none"` mode uses ordinary selection
-preservation across switches. With `show_all_tabs`, editor events rebuild
+preservation across switches. In `sidebar.mode = "tabs"`, editor events rebuild
 the attached session's tab rows from live tabpage handles. Other active sessions
 use tabs from their captured runtime views. Shared rows match agents to the
 editing window and fall back to the editing buffer. The editor remembers the

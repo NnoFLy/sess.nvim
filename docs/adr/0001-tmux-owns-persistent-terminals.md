@@ -4,7 +4,7 @@ status: accepted
 
 # Tmux owns persistent terminals
 
-Persistent terminals must survive Neovim closing or crashing without restarting their commands. The tmux server selected by `integrations.tmux.server` owns these terminals and their association with stable Sess session IDs. The main tmux server is the default. Sess scopes terminal options and ownership checks to the sessions it creates. This separates workload lifetime from editor lifetime while preserving the options on existing tmux sessions.
+Persistent terminals must survive Neovim closing or crashing without restarting their commands. The tmux server selected by `integrations.tmux.server_name` owns these terminals and their association with stable Sess session IDs. The main tmux server is the default. Sess scopes terminal options and ownership checks to the sessions it creates. This separates workload lifetime from editor lifetime while preserving the options on existing tmux sessions.
 
 Tmux is the source of truth for existing terminal identity, ownership, workload status, and retained output. Ownership is recorded in tmux during creation so discovery does not depend on a later session save. Snapshots omit terminal views and history buffers and collapse the affected splits and tabs while preserving ordinary editor content. Ordinary Neovim terminals retain their existing behavior. On Linux, Sess keeps a separate recovery record for managed terminals. That record describes how to replace a lost terminal after reboot; it does not override live tmux state.
 
