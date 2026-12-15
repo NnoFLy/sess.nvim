@@ -183,7 +183,6 @@ end
 
 local function integration_details(session_id, agent_id, agent)
     local incarnation = target_incarnation(agent)
-    state.prune_agent_reports(session_id, agent_id, incarnation)
     local reports = state.get_agent_reports(session_id, agent_id)
     local now = report_now()
     local selected
@@ -879,6 +878,71 @@ end
 
 function M.focus(target, agent_id)
     return focus(target, agent_id)
+end
+
+local function live_identity(agent)
+    local buf = agent.target and agent.target.bufnr
+    if not valid_terminal_target(buf) then
+        return nil
+    end
+    return target_incarnation(agent)
+end
+
+function M.list_live()
+    local sessions, err, diagnostics = catalog.list()
+    local rows = {}
+    if err then
+        return false, err, rows, diagnostics
+    end
+    for _, session in ipairs(sessions) do
+        local agents, _, warnings = snapshot_for_id(session.id, false)
+        for _, warning in ipairs(warnings) do
+            append_diagnostic(diagnostics, warning)
+        end
+        for _, agent in ipairs(agents) do
+            local identity = live_identity(agent)
+            if identity then
+                rows[#rows + 1] = { session = session, agent = agent, identity = identity }
+            end
+        end
+    end
+    return true, nil, rows, diagnostics
+end
+
+function M.live_available(entry)
+    local item, err = catalog.get(entry.session.id)
+    if not item then
+        return false, err or "agent session no longer exists"
+    end
+    for _, agent in ipairs(all_agents(item.id)) do
+        if
+            agent.id == entry.agent.id and same_incarnation(entry.identity, live_identity(agent))
+        then
+            return true
+        end
+    end
+    return false, "agent terminal changed or is no longer running"
+end
+
+function M.focus_live(entry)
+    local ok, err = M.live_available(entry)
+    if not ok then
+        return false, err
+    end
+    local diagnostics = {}
+    if not state.is_current_session(entry.session.id) then
+        local loaded, load_err, _, warnings = require("sess.api.session").load(entry.session.id)
+        vim.list_extend(diagnostics, warnings or {})
+        if not loaded then
+            return false, load_err, nil, diagnostics
+        end
+        ok, err = M.live_available(entry)
+        if not ok then
+            return false, err, nil, diagnostics
+        end
+    end
+    local focused, focus_err, agent, warnings = focus(entry.session.id, entry.agent.id, nil, true)
+    return focused, focus_err, agent, vim.list_extend(diagnostics, warnings or {})
 end
 
 function M.acknowledge(target, agent_id)

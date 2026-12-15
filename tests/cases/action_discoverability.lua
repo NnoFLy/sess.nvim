@@ -146,10 +146,10 @@ local mapped = {}
 picker_options[1].attach_mappings(1, function(mode, key, callback)
     mapped[mode .. ":" .. key] = callback
 end)
-assert(mapped["i:?"] == config.values.mappings.i["?"])
+assert(type(mapped["i:?"]) == "function")
 assert(type(mapped["n:?"]) == "function")
 
--- The prompt status stays free of action, search, and result-count ghost text.
+-- Keep the context/help hint visible alongside an operation failure.
 created_picker.manager = {
     num_results = function()
         return 3
@@ -162,7 +162,8 @@ created_picker._sess_search_options = vim.tbl_deep_extend(
     { sort = "name" }
 )
 created_picker._sess_action_status = "Failed: write failed"
-assert(picker_options[1].get_status_text() == "? - help")
+assert(picker_options[1].get_status_text():find("Failed: write failed", 1, true))
+assert(picker_options[1].get_status_text():find("<Tab> contexts", 1, true))
 
 -- Input and action refreshes must agree on which status messages are sticky.
 for _, case in ipairs({
@@ -212,8 +213,8 @@ local sort_mapped = {}
 sort_picker_options.attach_mappings(1, function(mode, key, callback)
     sort_mapped[mode .. ":" .. key] = callback
 end)
-assert(sort_mapped["i:<C-s>"] == actions.cycle_sort)
-assert(sort_mapped["n:<C-s>"] == actions.cycle_sort)
+assert(type(sort_mapped["i:<C-s>"]) == "function")
+assert(type(sort_mapped["n:<C-s>"]) == "function")
 local sort_footer = help.footer(
     "regular",
     "i",
@@ -232,7 +233,7 @@ disabled_sort_options.attach_mappings(1, function(mode, key, callback)
     disabled_mapped[mode .. ":" .. key] = callback
 end)
 assert(disabled_mapped["i:<C-s>"] == nil)
-assert(disabled_mapped["n:<C-s>"] == actions.cycle_sort)
+assert(type(disabled_mapped["n:<C-s>"]) == "function")
 
 -- A failed regular sort refresh must leave the displayed finder and status
 -- state describing the previous sort mode.

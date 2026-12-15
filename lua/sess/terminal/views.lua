@@ -456,7 +456,7 @@ function M.resume_history(win, buf, insert)
         return false, err
     end
     if not record.running then
-        return false, "the workload has completed; use :Sess terms to view its final output"
+        return false, "the workload has completed; it is no longer a running terminal"
     end
     local live, _, probe_err = existing_view(record)
     if probe_err then

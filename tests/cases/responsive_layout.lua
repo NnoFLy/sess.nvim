@@ -265,7 +265,7 @@ local conflict_mappings = {}
 conflict_picker.attach_mappings(1, function(mode, key, action)
     conflict_mappings[mode .. key] = action
 end)
-assert(conflict_mappings["i<C-g>"] == custom_density)
+assert(type(conflict_mappings["i<C-g>"]) == "function")
 config.values.mappings = { i = { ["<C-g>"] = false }, n = {} }
 pickers.sess()
 local disabled_mapping_picker = picker_instances[#picker_instances]

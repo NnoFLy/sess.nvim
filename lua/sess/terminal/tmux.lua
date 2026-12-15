@@ -833,7 +833,7 @@ local function create(owner, cwd, command, shell_args, startup, recovery)
             .. id
             .. ": "
             .. (create_err or "unexpected tmux response")
-            .. "; check :Sess terms before retrying"
+            .. "; check :Sess term: before retrying"
 end
 
 local function supports_interactive_startup(name)

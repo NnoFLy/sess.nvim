@@ -14,7 +14,7 @@ end
 
 function M.pick()
     if not pcall(require, "telescope") then
-        log.error("Install telescope.nvim or use :Sess workspace {dir}")
+        log.error("Install telescope.nvim for :Sess ws: or use :Sess workspace {dir}")
         return false
     end
 

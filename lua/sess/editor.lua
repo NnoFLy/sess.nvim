@@ -361,7 +361,10 @@ function M.view_tab_editing_window(tab)
 end
 
 -- Bare directory launches may only take over a verified empty editor.
-function M.is_empty_startup(bufhidden)
+function M.is_empty_startup(bufhidden, parked)
+    bufhidden = bufhidden or function(buf)
+        return vim.bo[buf].bufhidden
+    end
     if #vim.api.nvim_list_tabpages() ~= 1 then
         return false
     end
@@ -392,6 +395,7 @@ function M.is_empty_startup(bufhidden)
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
         if
             not M.is_ui2_buffer(buf)
+            and (not parked or buf == current or not parked[buf])
             and (
                 vim.bo[buf].buftype ~= ""
                 or vim.bo[buf].modified

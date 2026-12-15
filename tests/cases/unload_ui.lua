@@ -63,7 +63,7 @@ package.loaded["telescope.config"] = { values = { generic_sorter = function() en
 
 local actions = require("telescope._extensions.sess.actions")
 local config = require("telescope._extensions.sess.config")
-fixture.equal(actions.unload_session, config.values.mappings.i["<C-u>"])
+fixture.equal(actions.unload_session, config.values.mappings.i["<C-x>"])
 fixture.equal(actions.unload_session, config.values.mappings.n.uu)
 
 -- Missing entries and configured directories are not unload targets.

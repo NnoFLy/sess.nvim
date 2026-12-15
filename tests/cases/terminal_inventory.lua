@@ -57,119 +57,25 @@ local ok, err = xpcall(function()
     fixture.equal("alpha", inactive.session.id)
     assert(not inventory.open(inactive, false))
 
-    fixture.equal({ "all" }, vim.fn.getcompletion("Sess terms ", "cmdline"))
-    local picker, selected, select_action, remove_shortcut, closed
-    package.loaded["telescope"] = {}
-    package.loaded["telescope.actions"] = {
-        select_default = {
-            replace = function(_, action)
-                select_action = action
-            end,
-        },
-        close = function(prompt)
-            fixture.equal(42, prompt)
-            closed = true
-        end,
-    }
-    package.loaded["telescope.actions.state"] = {
-        get_selected_entry = function()
-            return selected
-        end,
-    }
-    package.loaded["telescope.finders"] = {
-        new_table = function(finder)
-            return finder
-        end,
-    }
-    local telescope_config = {
-        generic_sorter = function()
-            return {}
-        end,
-    }
-    package.loaded["telescope.config"] = { values = telescope_config }
-    package.loaded["telescope.pickers"] = {
-        new = function(_, spec)
-            return {
-                find = function()
-                    picker = spec
-                    remove_shortcut = nil
-                    spec.attach_mappings(42, function(modes, key, action)
-                        fixture.equal({ "i", "n" }, modes)
-                        fixture.equal("<C-d>", key)
-                        assert(not remove_shortcut)
-                        remove_shortcut = action
-                    end)
-                end,
-            }
-        end,
-    }
-    local function choose(item)
-        selected = picker.finder.entry_maker(item)
-        closed = false
-        select_action()
-        assert(closed)
-    end
-    vim.cmd("Sess terms")
-    fixture.equal("Session terminals", picker.prompt_title)
-    local entry = picker.finder.entry_maker(picker.finder.results[1])
-    assert(entry.display:find("Built-in", 1, true))
-    assert(not entry.display:find("Project B", 1, true))
-    selected, closed = entry, false
-    remove_shortcut()
-    assert(not closed, "the remove shortcut must ignore built-in terminals")
-    vim.cmd("Sess terms all")
-    fixture.equal("All session terminals", picker.prompt_title)
-    assert(not remove_shortcut)
-    assert(picker.finder.entry_maker(inactive).ordinal:find("Built-in  Project A", 1, true))
-
+    local listed, list_err, entries = api.terminal.list()
+    assert(listed, list_err)
+    fixture.equal(#all, #entries)
     if live then
-        local first = picker.finder.results[1]
-        assert(picker.finder.entry_maker(first).display:find("Persistent  Project A", 1, true))
-        choose(first)
-        fixture.equal("alpha", require("sess.state").get_current_session_id())
+        local persistent = entries[1]
+        assert(persistent.kind == "persistent")
+        assert(api.terminal.preview(persistent))
+        assert(api.terminal.open(persistent))
+        fixture.equal("alpha", api.state.current().id)
         assert(require("sess.terminal.views").is_managed(vim.api.nvim_get_current_buf()))
-        local select = vim.ui.select
-        vim.ui.select = function()
-            error("Telescope must not open a second action menu")
-        end
-        vim.cmd("Sess terms")
-        choose(picker.finder.results[1])
-        assert(require("sess.terminal.views").is_managed(vim.api.nvim_get_current_buf()))
-        vim.ui.select = select
-
-        local confirm = vim.fn.confirm
-        local answer = 2
-        vim.fn.confirm = function(message, _, default)
-            assert(message:find("retained history", 1, true))
-            fixture.equal(2, default)
-            return answer
-        end
-        local function press_remove_on_first_entry()
-            vim.cmd("Sess terms")
-            selected = picker.finder.entry_maker(picker.finder.results[1])
-            closed = false
-            remove_shortcut()
-        end
-
-        press_remove_on_first_entry()
-        assert(closed and assert(tmux.resolve(live)).running)
-        answer = 1
-        press_remove_on_first_entry()
-        vim.fn.confirm = confirm
-        assert(not tmux.resolve(live), "the shortcut must remove the stopped pane")
-
-        assert(api.session.load("beta"))
-        local opened = inventory.open(all[1], true)
-        assert(not opened)
-        fixture.equal("beta", require("sess.state").get_current_session_id())
-        vim.cmd("Sess terms all")
-        fixture.equal(2, #picker.finder.results)
-        assert(vim.iter(picker.finder.results):all(function(item)
-            return item.kind == "builtin"
+        assert(require("sess.terminal.operations").act("remove", live, function()
+            return true
         end))
+        assert(api.session.load("beta"))
+        assert(not api.terminal.available(persistent))
+        assert(not api.terminal.open(persistent))
+        fixture.equal("beta", api.state.current().id)
     end
-
-    choose(assert(find(picker.finder.results, "buf", alpha)))
+    assert(api.terminal.open(inactive))
     fixture.equal(alpha, vim.api.nvim_get_current_buf())
     fixture.equal("alpha", require("sess.state").get_current_session_id())
     assert(vim.fn.jobstop(alpha_job) == 1)

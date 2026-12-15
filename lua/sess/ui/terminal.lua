@@ -1,6 +1,6 @@
-local inventory = require("sess.terminal.inventory")
 local log = require("sess.log")
 local terminals = require("sess.terminal.operations")
+local api = require("sess.api")
 
 local M = {}
 
@@ -83,81 +83,8 @@ function M.create(ctx)
     return ok
 end
 
-local function report(ok, err, _, diagnostics)
-    log.diagnostics(diagnostics)
-    if not ok then
-        log.error(err)
-    end
-end
-
-local function stop_and_remove(entry)
-    report(terminals.act("remove", entry.terminal, confirm))
-end
-
-local action_labels = {
-    open = "Open",
-    history = "Open history",
-    stop = "Stop",
-    remove = "Remove",
-}
-
-local function actions(record, choices)
-    vim.ui.select(choices, {
-        prompt = "Terminal " .. label(record),
-        format_item = function(action)
-            return action_labels[action]
-        end,
-    }, function(action)
-        if action then
-            report(terminals.act(action, record, confirm))
-        end
-    end)
-end
-
-function M.list(ctx)
-    local mode = ctx.args[1]
-    if mode and mode ~= "all" then
-        log.error("Usage: :Sess terms [all]")
-        return false
-    end
-    local all = mode == "all"
-    local entries, err, diagnostics = inventory.list(all)
-    log.diagnostics(diagnostics)
-    if not entries then
-        log.error(err)
-        return false
-    end
-    if #entries == 0 then
-        log.info(
-            all and "No running terminals across sessions" or "No running terminals in this session"
-        )
-        return true
-    end
-
-    local prompt = all and "All session terminals" or "Session terminals"
-    local function format(entry)
-        local kind = entry.kind == "persistent" and "Persistent" or "Built-in"
-        local name = entry.terminal and label(entry.terminal) or entry.name
-        local session = all and (entry.session.metadata.name .. "  ") or ""
-        return vim.fn.strtrans(kind .. "  " .. session .. name)
-    end
-    if pcall(require, "telescope") then
-        require("telescope._extensions.sess.terminals")(entries, prompt, format, function(entry)
-            report(inventory.open(entry, all))
-        end, not all and stop_and_remove or nil)
-    else
-        vim.ui.select(entries, { prompt = prompt, format_item = format }, function(entry)
-            if not entry then
-                return
-            end
-            if not all and entry.kind == "persistent" then
-                actions(entry.terminal, { "open", "history", "stop", "remove" })
-                return
-            end
-            report(inventory.open(entry, all))
-        end)
-    end
-    return true
+function M.remove(entry)
+    return api.terminal.remove(entry, confirm)
 end
 
 return M

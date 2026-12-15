@@ -186,7 +186,7 @@ local previewer = assert(preview.new({ show_agents = true }))
 assert(previewer == preview_definition)
 local preview_buffer = vim.api.nvim_create_buf(false, true)
 local preview_self = { state = { bufnr = preview_buffer } }
-local finders = require("telescope._extensions.sess.finders")
+local providers = require("telescope._extensions.sess.providers")
 local session_entry = { value = session }
 local original_current, original_active, original_list =
     api.state.current, api.state.active, api.agent.list
@@ -243,7 +243,7 @@ local _, _, deleted_item = api.session.create(fixture.directory("deleted-preview
     name = "deleted-preview",
 })
 assert(api.session.delete(deleted_item))
-local deleted_finder = finders.generate_deleted_finder()
+local deleted_finder = providers.finder("trash")
 local deleted_raw = deleted_finder.results[1]
 local deleted_entry = deleted_finder.entry_maker(deleted_raw)
 local preview_calls = 0
@@ -253,8 +253,8 @@ api.session.preview = function()
 end
 preview_definition.define_preview(preview_self, deleted_entry, { picker = {} })
 local deleted_text = table.concat(vim.api.nvim_buf_get_lines(preview_buffer, 0, -1, false), "\n")
-assert(deleted_text:find("State:%s+deleted"))
-assert(deleted_text:find("Restore key:"))
+assert(deleted_text:find("Snapshot: " .. deleted_raw.key, 1, true))
+assert(deleted_text:find("Deleted:", 1, true))
 assert(not deleted_text:find("Enter restores this deleted session", 1, true))
 assert(not deleted_text:find("session not found", 1, true))
 assert(preview_calls == 0)

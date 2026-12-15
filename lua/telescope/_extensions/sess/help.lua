@@ -50,18 +50,6 @@ local descriptors = {
             label = "Cycle sort mode",
         },
     },
-    restore = {
-        [actions.restore_session] = {
-            id = "restore",
-            short = "restore",
-            label = "Restore deleted session",
-        },
-        [actions.toggle_display] = {
-            id = "density",
-            short = "density",
-            label = "Toggle compact/detailed rows",
-        },
-    },
 }
 
 local function mode_name(mode)
@@ -315,10 +303,35 @@ local function close_popup(prompt_bufnr)
     end
 end
 
-function M.show(prompt_bufnr, kind, mappings, options)
+function M.show(prompt_bufnr, kind, mappings, options, context, provider)
     close_popup(prompt_bufnr)
     local value = selected_value()
     local lines = M.lines(kind, mappings, options, value)
+    if context then
+        lines = {
+            "Contexts  " .. table.concat(require("sess.ui.picker_query").prefixes(), "  "),
+            "<Tab>/<S-Tab>  Next/previous context",
+            "<C-u>  Clear query    <BS>  Sessions when empty",
+            "",
+            "Filters: "
+                .. (
+                    provider and table.concat(provider.filters, "=  ") .. "="
+                    or "name=  path=  cwd=  mark=  pinned=  last=  current=  active=  agent=  status=  info=  @a"
+                ),
+        }
+        if provider then
+            lines[#lines + 1] = "<CR>  " .. provider.action
+            if context == "mark" then
+                lines[#lines + 1] = "<C-e>  Edit marks"
+            elseif context == "term" then
+                lines[#lines + 1] = "<C-d>  Remove current-session persistent terminal (confirm)"
+            end
+        else
+            lines[#lines + 1] = "<CR>  Load session or open directory"
+            lines[#lines + 1] = "<C-l>  Complete selected directory"
+            vim.list_extend(lines, M.lines(kind, mappings, options, value), 2)
+        end
+    end
     local width = 0
     for _, line in ipairs(lines) do
         width = math.max(width, display_width(line))

@@ -543,34 +543,6 @@ function M.complete_path(prompt_bufnr)
     picker:set_prompt(prompt)
 end
 
----@param prompt_bufnr number
----@return nil
-function M.restore_session(prompt_bufnr)
-    local value = selected_value()
-    if not value then
-        return
-    end
-    local picker, started = begin_action(prompt_bufnr)
-    if not started then
-        return
-    end
-    local key = selection.key(value)
-    local ok, err, _, diagnostics = api.session.restore(value.key)
-    if not report_result(picker, ok, err, diagnostics) then
-        finish_action(prompt_bufnr, picker, "Failed")
-        return
-    end
-
-    finish_action(prompt_bufnr, picker, "Done")
-    refresh(
-        prompt_bufnr,
-        finders.generate_deleted_finder({
-            available_width = layout.available_width(picker),
-        }),
-        key
-    )
-end
-
 function M.delete_session(prompt_bufnr)
     local value = selected_value()
     local id = value and value.id

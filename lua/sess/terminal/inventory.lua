@@ -56,7 +56,7 @@ function M.list(all)
     elseif current then
         sessions, diagnostics = { current }, {}
     else
-        return nil, "no current session; use :Sess terms all to list terminals across sessions"
+        return nil, "no current session; use :Sess term: to list terminals across sessions"
     end
 
     local current_id = current and current.id
@@ -111,26 +111,54 @@ local open_builtin = scope.wrap(function(entry)
     return true
 end, true)
 
+function M.available(entry, all)
+    local owner = entry.session.id
+    if not all and not state.is_current_session(owner) then
+        return false, "the current Sess session changed"
+    end
+    if entry.kind == "persistent" then
+        local actual, err = tmux.resolve(entry.terminal)
+        if not actual or not actual.running then
+            return false, err or "the persistent terminal has exited"
+        end
+        return true
+    end
+    if
+        builtin_job(entry.buf) ~= entry.job
+        or not vim.list_contains(buffers(owner, state.get_current_session_id()), entry.buf)
+    then
+        return false, "the built-in terminal is no longer available"
+    end
+    return true
+end
+
+function M.preview(entry)
+    local ok, err = M.available(entry, true)
+    if not ok then
+        return nil, err
+    end
+    local lines
+    if entry.kind == "persistent" then
+        local output
+        output, err = tmux.capture(entry.terminal)
+        if not output then
+            return nil, err
+        end
+        lines = vim.split(output:gsub("\27%[[0-?]*[ -/]*[@-~]", ""), "\n", { plain = true })
+        return vim.list_slice(lines, math.max(1, #lines - 99))
+    end
+    return vim.api.nvim_buf_get_lines(entry.buf, -101, -1, false)
+end
+
 function M.open(entry, all)
+    local available, availability_err = M.available(entry, all)
+    if not available then
+        return false, availability_err
+    end
     local owner = entry.session.id
     local diagnostics = {}
     if not state.is_current_session(owner) then
-        if not all then
-            return false, "the current Sess session changed"
-        end
-        -- Do not switch sessions for a stale selection. Recheck after the load,
-        -- which can run hooks, restore layouts, and reconnect tmux clients.
-        if entry.kind == "persistent" then
-            local actual, err = tmux.resolve(entry.terminal)
-            if not actual or not actual.running then
-                return false, err or "the persistent terminal has exited"
-            end
-        elseif
-            builtin_job(entry.buf) ~= entry.job
-            or not vim.list_contains(state.get_view_buffers(owner), entry.buf)
-        then
-            return false, "the built-in terminal is no longer available in this session"
-        end
+        -- Recheck on open after the load, which can run hooks and reconnect clients.
         local ok, err, _, warnings = api.load(owner)
         diagnostics = warnings or {}
         if not ok then

@@ -539,7 +539,7 @@ local function open_storage_dir(path)
 end
 
 -- A borrowed parent stays open across inspection and replacement.
-local function read_file(path, max_size, borrowed_parent)
+local function read_file(path, max_size, borrowed_parent, include_stat)
     local fd
     local parent_fd
     local expected
@@ -630,6 +630,9 @@ local function read_file(path, max_size, borrowed_parent)
         return nil, close_err
     end
 
+    if include_stat then
+        return content, nil, nil, actual
+    end
     return content
 end
 
@@ -1340,18 +1343,27 @@ local function open_workspace_dir(directory, create)
 end
 
 local function read_workspace(path, anchor, fd)
-    local record, err, code = read_json(path, WORKSPACE_MAX_BYTES, fd)
-    if not record then
+    local content, err, code, stat = read_file(path, WORKSPACE_MAX_BYTES, fd, true)
+    if not content then
         if code == "ENOENT" then
             return true
         end
         return false, "failed to read workspace record: " .. tostring(err)
     end
-    local valid, validation_err = validate_workspace(record, anchor)
+    local decoded, record = pcall(vim.json.decode, content)
+    if not decoded or type(record) ~= "table" then
+        return false, "invalid workspace JSON: " .. path
+    end
+    local record_path = workspace_path(record.anchor)
+    if not record_path or record_path ~= path then
+        return false, "workspace record anchor does not match " .. tostring(anchor or path)
+    end
+    local valid, validation_err = validate_workspace(record, anchor or record.anchor)
     if not valid then
         return false, validation_err
     end
-    return true, nil, record
+    local identity = { stat.dev, stat.ino, stat.ctime.sec, stat.ctime.nsec, vim.fn.sha256(content) }
+    return true, nil, record, identity
 end
 
 ---@return boolean, string?, Sess.WorkspaceRecord?
@@ -1366,79 +1378,71 @@ function M.read_workspace(anchor)
         return directory_err == nil, directory_err
     end
     local fd = descriptor_mode and directory or nil
-    local ok, read_err, record = read_workspace(path, anchor, fd)
+    local ok, read_err, record, identity = read_workspace(path, anchor, fd)
     if fd then
         local closed, close_err = close_descriptor(fd, "workspaces directory")
         if not closed then
             return false, append_error(read_err, close_err)
         end
     end
-    return ok, read_err, record
+    return ok, read_err, record, identity
 end
 
-local function inspect_workspace_entry(parent, name, fd)
-    local path = join(parent, name)
-    local record, reason, code = read_json(path, WORKSPACE_MAX_BYTES, fd)
-    local diagnostic_prefix = "cannot list workspace " .. name .. ": "
-    if not record then
-        if reason and code ~= "ENOENT" then
-            return nil, diagnostic_prefix .. reason
-        end
-        return nil
-    end
-
-    local anchor = type(record) == "table" and record.anchor or nil
-    if workspace_path(anchor) ~= path then
-        return nil, diagnostic_prefix .. "invalid workspace anchor or record filename"
-    end
-    local valid, validation_err = validate_workspace(record, anchor)
-    if not valid then
-        return nil, diagnostic_prefix .. validation_err
-    end
-    if vim.fn.isdirectory(anchor) ~= 1 then
-        return nil, "workspace directory does not exist: " .. anchor
-    end
-    return anchor
-end
-
----@return boolean, string?, string[]?, string[]?
-function M.list_workspaces()
+function M.list_workspace_entries()
     assert_initialized()
-    local parent = join(root_path, "workspaces")
-    local directory, err = open_workspace_dir(parent, false)
+    local path = join(root_path, "workspaces")
+    local directory, err = open_workspace_dir(path, false)
+    local entries, diagnostics = {}, {}
     if not directory then
-        return err == nil, err, {}
+        return entries, err, diagnostics
     end
     local fd = descriptor_mode and directory or nil
-    local scan, scan_err = vim.uv.fs_scandir(fd and descriptor_path(fd) or directory)
-    local anchors, diagnostics = {}, {}
+    local scan
+    scan, err = vim.uv.fs_scandir(fd and descriptor_path(fd) or path)
     if scan then
-        while true do
-            local name = vim.uv.fs_scandir_next(scan)
-            if not name then
-                break
-            end
-            local hash = name:match("^([0-9a-f]+)%.json$")
-            if hash and #hash == 64 then
-                local anchor, diagnostic = inspect_workspace_entry(parent, name, fd)
-                if anchor then
-                    anchors[#anchors + 1] = anchor
-                elseif diagnostic then
-                    diagnostics[#diagnostics + 1] = diagnostic
+        local name, scan_err = vim.uv.fs_scandir_next(scan)
+        while name do
+            if #name == 69 and name:match("^[0-9a-f]+%.json$") then
+                local ok, read_err, record, identity = read_workspace(join(path, name), nil, fd)
+                if record then
+                    entries[#entries + 1] = { record = record, identity = identity }
+                elseif not ok then
+                    diagnostics[#diagnostics + 1] = name .. ": " .. read_err
                 end
             end
+            name, scan_err = vim.uv.fs_scandir_next(scan)
         end
+        err = scan_err
+    else
+        err = "failed to list workspaces: " .. tostring(err)
     end
     if fd then
         local closed, close_err = close_descriptor(fd, "workspaces directory")
         if not closed then
-            return false, append_error(scan_err, close_err)
+            err = append_error(err, close_err)
         end
     end
-    if not scan then
-        return false, "failed to list workspaces: " .. tostring(scan_err)
+    table.sort(entries, function(a, b)
+        return a.record.anchor < b.record.anchor
+    end)
+    return entries, err, diagnostics
+end
+
+---@return boolean, string?, string[]?, string[]?
+function M.list_workspaces()
+    local entries, err, diagnostics = M.list_workspace_entries()
+    if err then
+        return false, err, nil, diagnostics
     end
-    table.sort(anchors)
+    local anchors = {}
+    for _, entry in ipairs(entries) do
+        local anchor = entry.record.anchor
+        if vim.fn.isdirectory(anchor) == 1 then
+            anchors[#anchors + 1] = anchor
+        else
+            diagnostics[#diagnostics + 1] = "workspace directory does not exist: " .. anchor
+        end
+    end
     return true, nil, anchors, diagnostics
 end
 
@@ -1997,7 +2001,13 @@ local function read_trash_entry(key)
         return nil, validation_err
     end
 
-    return { key = key, id = id, metadata = valid_metadata, deleted_at = deleted_at },
+    return {
+        key = key,
+        id = id,
+        metadata = valid_metadata,
+        deleted_at = deleted_at,
+        identity = { entry_stat.dev, entry_stat.ino, entry_stat.ctime.sec, entry_stat.ctime.nsec },
+    },
         nil,
         entry_stat
 end

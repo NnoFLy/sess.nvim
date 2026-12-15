@@ -391,43 +391,65 @@ local function selected_context(picker, value, options)
     return vim.tbl_extend("force", context, result)
 end
 
+local function write_preview(bufnr, lines)
+    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+        return
+    end
+    vim.bo[bufnr].modifiable = true
+    vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
+    vim.bo[bufnr].modifiable = false
+    vim.bo[bufnr].buftype = "nofile"
+    vim.bo[bufnr].bufhidden = "wipe"
+    vim.bo[bufnr].swapfile = false
+end
+
+function M.clear(picker)
+    local previewer = picker.previewer
+    if previewer and previewer.state then
+        write_preview(previewer.state.bufnr, {})
+    end
+end
+
 ---@param options table?
 ---@return table?
 function M.new(options)
     options = options or {}
-    local last_lines
     local ok, result = pcall(function()
         local previewers = require("telescope.previewers")
         return previewers.new_buffer_previewer({
-            title = "Session Preview",
+            title = "Sess Preview",
             define_preview = function(self, entry, status)
-                local generated, lines = pcall(function()
-                    local value = entry and entry.value
-                    return M.format(
-                        value,
-                        selected_context(status and status.picker, value, options)
-                    )
-                end)
-                if generated then
-                    last_lines = vim.deepcopy(lines)
-                else
-                    -- Keep the previous useful content visible when a fallible
-                    -- probe fails; append a diagnostic rather than blanking the pane.
-                    local preview_error = lines
-                    lines = last_lines and vim.deepcopy(last_lines) or { "Preview unavailable" }
-                    lines[#lines + 1] = ""
-                    lines[#lines + 1] = "Warning: " .. tostring(preview_error)
-                end
-                local bufnr = self.state.bufnr
-                if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+                local value = entry and entry.value
+                local picker = status and status.picker
+                local context = value and value.provider or "ss"
+                if
+                    not value
+                    or picker and picker._sess_context and picker._sess_context ~= context
+                then
                     return
                 end
-                vim.bo[bufnr].modifiable = true
-                vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, lines)
-                vim.bo[bufnr].modifiable = false
-                vim.bo[bufnr].buftype = "nofile"
-                vim.bo[bufnr].bufhidden = "wipe"
-                vim.bo[bufnr].swapfile = false
+                local generation = picker and picker._sess_context_generation
+                local generated, lines = pcall(function()
+                    if context ~= "ss" then
+                        return require("telescope._extensions.sess.providers").by_key[context].preview(
+                            value.data
+                        )
+                    end
+                    return M.format(value, selected_context(picker, value, options))
+                end)
+                if
+                    picker
+                    and (
+                        picker._sess_picker_closed
+                        or generation ~= picker._sess_context_generation
+                    )
+                then
+                    return
+                end
+                if not generated then
+                    lines = { "Preview unavailable", tostring(lines) }
+                end
+                write_preview(self.state.bufnr, lines)
             end,
         })
     end)

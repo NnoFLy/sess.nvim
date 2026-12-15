@@ -65,7 +65,7 @@ M.create = scope.wrap(function(command, placement)
         return false,
             "created persistent terminal "
                 .. record.id
-                .. "; reopen it with :Sess terms: "
+                .. "; reopen it with :Sess term: — "
                 .. open_err,
             record,
             diagnostics

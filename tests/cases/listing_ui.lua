@@ -42,6 +42,5 @@ fixture.equal(1, #finder.results)
 assert(#warnings > before and warnings[#warnings]:match("broken"))
 
 local extension = require("telescope._extensions.sess")
-assert(extension.exports.active == nil)
-assert(type(extension.exports.sess) == "function")
-assert(type(extension.exports.restore) == "function")
+assert(vim.tbl_isempty(extension.exports or {}))
+assert(type(extension.setup) == "function")

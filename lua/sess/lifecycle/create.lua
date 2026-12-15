@@ -55,6 +55,13 @@ function M.run(cwd, options, context)
         return false, err
     end
 
+    if context.check_workspace then
+        local safe, check_err = context.check_workspace()
+        if not safe then
+            return false, check_err, nil, diagnostics
+        end
+    end
+
     if context.check_startup_editor and not context.check_startup_editor() then
         return false, "startup editor changed before workspace restore", nil, diagnostics
     end
@@ -90,6 +97,9 @@ function M.run(cwd, options, context)
         state.switch_workspace(context.workspace_anchor)
     end
     commit.activate(created, current)
+    if context.commit_workspace then
+        context.commit_workspace(created)
+    end
     vim.list_extend(diagnostics, create_diagnostics)
     return observer.finish("create", created, callbacks, diagnostics)
 end

@@ -1,5 +1,4 @@
 local sidebar = require("sess.ui.sidebar")
-local workspace = require("sess.ui.workspace")
 
 return {
     cleanup = require("sess.ui.commands.cleanup"),
@@ -13,22 +12,14 @@ return {
     end,
     next = sidebar.next_session,
     prev = sidebar.prev_session,
-    list = require("sess.ui.commands.list"),
     load = require("sess.ui.commands.load"),
     pin = require("sess.ui.commands.pin"),
     rename = require("sess.ui.commands.rename"),
     restore = require("sess.ui.commands.restore"),
     save = require("sess.ui.commands.save"),
     term = require("sess.ui.terminal").create,
-    terms = require("sess.ui.terminal").list,
     unload = require("sess.ui.commands.unload"),
     unmark = require("sess.ui.commands.unmark"),
     sidebar = require("sess.ui.commands.sidebar"),
-    workspace = function(ctx)
-        local directory = ctx.args[1]
-        if directory then
-            return workspace.switch(directory)
-        end
-        return workspace.pick()
-    end,
+    workspace = require("sess.ui.commands.workspace"),
 }

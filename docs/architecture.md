@@ -268,8 +268,17 @@ Session row formatting only affects presentation. State, tree, mark, name, cwd,
 and metadata are separate columns measured in display cells. Finder ordinals
 retain the full searchable fields, and actions never use the truncated cwd.
 
-The search adapter normalizes fields once per entry and parses only fixed filter
-prefixes. Name matches beat path-only matches; exact names and marks rank highest.
+The command router resolves exact direct operations before loading Telescope.
+`sess.ui.picker_query` describes the six contexts and parses leading prefixes
+independently of Telescope. The unified picker owns one prompt buffer, its
+fixed context label, selection, mappings and refresh generations. Sessions
+keeps its existing finder and asynchronous agent hydration; the other providers
+adapt workspace, terminal, trash, agent and mark query results to finder rows.
+Context switches drop the previous selection and preview and cancel its
+hydration. Providers do not read storage or inspect jobs directly.
+
+The search adapter normalizes fields once per entry and parses only the current
+provider's `field=value` filters. Name matches beat path-only matches; exact names and marks rank highest.
 Recent, pinned, activity, and name sorts run before finder construction. They do
 not change default ordering or lifecycle selection. Command completion and
 Telescope share read-only directory enumeration.
@@ -287,15 +296,10 @@ rebuild display rows without changing finder ordinals or session data; narrow
 terminals collapse optional metadata and omit the preview below its configured
 minimum width.
 
-Telescope action discoverability is owned by a small presentation adapter beside
-picker construction. It derives footer and help entries from the configured
-mapping tables and action identities, rather than duplicating key descriptions
-or inspecting function source. Regular, active, and restore pickers provide
-separate action sets; insert and normal mappings are rendered independently.
-The adapter filters row-specific actions using the selected finder value and
-marks unavailable footer actions without invoking lifecycle code. A configurable
-help key is installed only when that key is not already configured in the mode,
-so custom mappings remain authoritative. The help list is a temporary floating
+Telescope help combines the context list with the current provider's filters
+and activation action. In Sessions it also derives insert- and normal-mode
+actions from the configured mappings. Session-only actions are gated by
+context; a configurable Sessions action can still own the help key in its mode. The help list is a temporary floating
 scratch buffer tied to the picker prompt buffer; closing the picker closes the
 list and restores the prompt window. It never changes prompt text, selection, or
 filter state. Mutating actions keep a local pending guard around synchronous
@@ -306,6 +310,14 @@ and expose lifecycle errors separately from successful diagnostics. Current
 layout-replacing operations retain their close-before-transition ordering;
 non-current failures leave the picker and target visible. Refresh guards prevent
 callbacks from recursively triggering refresh/lifecycle work.
+
+`sess.lifecycle.workspace` owns manual rebinding. It uses the same storage
+records and session transitions as startup, checks the selected saved record's
+identity, and publishes the outgoing writable workspace before replacing
+membership. Outgoing-only views stay parked with their jobs; the final
+selection and workspace binding commit before the workspace completion event.
+A partial switch protects saved records from exit publication rather than
+discarding views or retrying failed loads.
 
 The notification monitor starts after session startup and polls active agent
 snapshots independently of the sidebar while a UI is attached. It keeps
@@ -426,15 +438,22 @@ after individual failures, commits members in recorded order, and selects
 from successfully restored members if the recorded current cannot be loaded.
 After-operation diagnostics are distinct from replay failures.
 
-An explicit workspace switch shares the lookup and replay code. It saves the
+An explicit switch through `api.resume.switch` shares startup's lookup and
+replay code. It saves the
 outgoing current snapshot and publishes eligible outgoing membership before
 changing the editor. The first successful member transition (or a protected
 empty layout) commits the new anchor and replaces active membership; normal
 member observers then see the destination state. Per-session live views and
 agents survive this change. A partial replay keeps successful transitions but
-leaves the destination ineligible for publication. The command and Telescope
-picker both go through the guarded resume API; the picker lists validated
-anchors without loading their snapshots.
+leaves the destination ineligible for publication. The direct workspace
+command and its no-argument picker use this guarded resume API.
+
+The unified Telescope Workspaces context uses `api.workspace`. Both APIs
+share the storage scan, but the unified picker carries a record identity
+from listing through selection. Its lifecycle rejects stale selections,
+unavailable members and unmanaged editor layouts before switching, and
+respects `auto_resume` for publication. It commits membership and the anchor
+after selecting the destination layout.
 
 Managed exit applies the ordinary current-snapshot policy regardless of
 workspace eligibility. A required save must succeed before publication;
