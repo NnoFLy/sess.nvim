@@ -413,6 +413,16 @@ function M.on_resize(picker, callback)
             end
         end,
     })
+    autocmds[#autocmds + 1] = vim.api.nvim_create_autocmd("WinClosed", {
+        callback = function(event)
+            local closed_win = tonumber(event.match)
+            if closed_win and closed_win == picker.preview_win then
+                -- Telescope can close the preview after a layout update. Clear
+                -- the cached handles so its keymap help won't use a closed window.
+                picker.preview_win, picker.preview_bufnr, picker.preview_border = nil, nil, nil
+            end
+        end,
+    })
     autocmds[#autocmds + 1] = vim.api.nvim_create_autocmd({ "BufHidden", "BufWipeout" }, {
         buffer = picker.prompt_bufnr,
         callback = stop,

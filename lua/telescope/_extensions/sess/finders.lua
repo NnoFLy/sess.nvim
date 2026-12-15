@@ -384,6 +384,7 @@ local function build_new_finder(
     local mark_by_id, mark_width = mark_columns()
     local name_width = 0
     local current = state.current()
+    local hide_current = current ~= nil and not current.metadata.pinned
     local active_by_id = {}
     for _, active in ipairs(state.active()) do
         active_by_id[active.id] = true
@@ -410,8 +411,7 @@ local function build_new_finder(
             previous = previous and entry.id == previous.id,
             agents = agents_by_id[entry.id],
         })
-        -- The current session is omitted from this picker, including column sizing.
-        if not current or entry.id ~= current.id then
+        if not hide_current or entry.id ~= current.id then
             local name = entry.metadata and entry.metadata.name or entry.name
             name_width = math.max(name_width, vim.fn.strdisplaywidth(name))
         end
@@ -436,7 +436,7 @@ local function build_new_finder(
         agents_by_id = agents_by_id,
         current_id = current and current.id,
         previous_id = previous and previous.id,
-        exclude_current = true,
+        exclude_current = hide_current,
     }, vim.tbl_deep_extend("force", display, { sort = search_options.sort, now = now }))
     for _, row in ipairs(semantic_rows) do
         row_by_id[row.session_id] = row
@@ -479,7 +479,7 @@ local function build_new_finder(
                 }
             end
 
-            if current and session.id == current.id then
+            if hide_current and session.id == current.id then
                 return nil
             end
 

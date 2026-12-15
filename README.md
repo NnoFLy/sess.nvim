@@ -403,11 +403,17 @@ Type a prefix in the picker or pass it to the command: `:Sess agent:pi` and
 `:Sess term: npm session=frontend`. Extra text is fuzzy-matched. Prefixes and
 direct subcommands complete on the command line. Exact subcommands still take
 precedence: `:Sess save` saves, whereas `:Sess ss: save` searches.
+With an empty query and the default sort, pinned sessions appear first. The
+current session appears only if pinned.
 
-Use `<Tab>` / `<S-Tab>` to cycle contexts in place without changing the query,
-`<C-u>` to clear the query, and `<BS>` on an empty query to return to Sessions.
-In Sessions, `<C-l>` completes a selected directory. In Marks, `<C-e>` opens
-the mark manager. Press `?` for the active context's actions and filters.
+Use `<Tab>` and `<S-Tab>` to cycle contexts without changing the query. In
+Sessions, if the query starts with `/`, `./`, `../`, or `~/`, `<Tab>` completes
+the selected directory instead, as does `<C-l>`. Use `<C-p>` to select the
+previous item, `<C-u>` to clear the query, and `<BS>` on an empty query to
+return to Sessions. In Sessions, `<M-p>` (Alt+p) toggles the selected session's
+pin. In Marks, `<C-e>` opens the mark manager. Press `?` for the current
+context's actions and filters. Help opens in Normal mode; `q` or `<Esc>`
+returns you to your previous mode in the picker.
 
 `:Sess list`, `:Sess terms`, `:Sess terms all`, and the targetless
 `:Sess restore` picker shortcut are gone. Use `:Sess`, `:Sess term:`, and

@@ -283,7 +283,7 @@ local function restore_picker_close(prompt_bufnr)
     })
 end
 
-local function close_popup(prompt_bufnr)
+local function close_popup(prompt_bufnr, resume_insert)
     local popup = open_popups[prompt_bufnr]
     if not popup then
         return
@@ -301,6 +301,18 @@ local function close_popup(prompt_bufnr)
     if popup.picker_close_suspended then
         restore_picker_close(prompt_bufnr)
     end
+    local insert_col = popup.insert_col
+    if not resume_insert or not insert_col or vim.api.nvim_get_current_buf() ~= prompt_bufnr then
+        return
+    end
+    -- Normal mode clamps a cursor that was past the last character.
+    if insert_col >= #vim.api.nvim_get_current_line() then
+        vim.cmd.startinsert({ bang = true })
+    else
+        local row = vim.api.nvim_win_get_cursor(0)[1]
+        vim.api.nvim_win_set_cursor(0, { row, insert_col })
+        vim.cmd.startinsert()
+    end
 end
 
 function M.show(prompt_bufnr, kind, mappings, options, context, provider)
@@ -311,6 +323,7 @@ function M.show(prompt_bufnr, kind, mappings, options, context, provider)
         lines = {
             "Contexts  " .. table.concat(require("sess.ui.picker_query").prefixes(), "  "),
             "<Tab>/<S-Tab>  Next/previous context",
+            "<C-p>  Select previous item",
             "<C-u>  Clear query    <BS>  Sessions when empty",
             "",
             "Filters: "
@@ -328,7 +341,7 @@ function M.show(prompt_bufnr, kind, mappings, options, context, provider)
             end
         else
             lines[#lines + 1] = "<CR>  Load session or open directory"
-            lines[#lines + 1] = "<C-l>  Complete selected directory"
+            lines[#lines + 1] = "<Tab>/<C-l>  Complete selected directory when browsing paths"
             vim.list_extend(lines, M.lines(kind, mappings, options, value), 2)
         end
     end
@@ -347,6 +360,7 @@ function M.show(prompt_bufnr, kind, mappings, options, context, provider)
     local popup = {
         buf = buf,
         origin = origin,
+        insert_col = current_mode() == "i" and vim.api.nvim_win_get_cursor(origin)[2] or nil,
         picker_close_suspended = suspend_picker_close(prompt_bufnr),
     }
     open_popups[prompt_bufnr] = popup
@@ -367,12 +381,15 @@ function M.show(prompt_bufnr, kind, mappings, options, context, provider)
         style = "minimal",
     })
     popup.win = win
-    vim.keymap.set({ "n", "i" }, "q", function()
-        close_popup(prompt_bufnr)
-    end, { buffer = buf, silent = true, nowait = true })
-    vim.keymap.set({ "n", "i" }, "<Esc>", function()
-        close_popup(prompt_bufnr)
-    end, { buffer = buf, silent = true, nowait = true })
+    if popup.insert_col then
+        vim.cmd.stopinsert()
+    end
+    local function dismiss()
+        close_popup(prompt_bufnr, true)
+    end
+    for _, key in ipairs({ "q", "<Esc>" }) do
+        vim.keymap.set({ "n", "i" }, key, dismiss, { buffer = buf, silent = true, nowait = true })
+    end
 end
 
 function M.help_key(options)

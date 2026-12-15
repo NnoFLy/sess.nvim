@@ -895,6 +895,8 @@ picker. The native sidebar and direct commands do not require Telescope.
 Find a session or directory ~
 
 Configure search.fields, search.filters and search.sort in the extension.
+With an empty query and the default sort, pinned sessions appear first in
+Sessions. The current session appears only if pinned.
 Sort modes are default, recent, pinned, activity and name. To cycle through
 them in that order, set search.cycle_sort to true for <C-s>, a key string,
 or { i = "<key>", n = "<key>" }. Existing mappings in each mode take
@@ -906,10 +908,10 @@ compatibility, but no longer show counts, filters or sort mode there.
 Start the prompt with ~/, /, ./ or ../ to browse immediate subdirectories.
 The picker includes a ./ row for the directory itself and accepts fuzzy
 child-directory matches. Command-line completion instead matches a prefix.
-<C-l> inserts the selected directory with a trailing slash and leaves the
-picker open. <Enter> loads or creates its session. Creating a session opens
-the default file explorer at the project root. Remove the path prefix to
-return to session search.
+Use <Tab> or <C-l> to complete the selected directory with a trailing slash
+without closing the picker. <Enter> loads or creates its session. Creating a
+session opens the default file explorer at the project root. Remove the path
+prefix to return to session search.
 
 Display and preview ~
 
@@ -944,7 +946,9 @@ probe failures appear as diagnostics.
 
 Actions ~
 
-    <Tab> / <S-Tab>      Cycle contexts, wrapping without changing the query.
+    <Tab>                Next context, or complete a directory in Sessions.
+    <S-Tab>              Previous context, even when browsing paths.
+    <C-p>                Select the previous item.
     <C-u>                Clear the query without changing contexts.
     <BS>                 Return to Sessions on an empty query.
     <Enter>              Activate the selected row in the current context.
@@ -956,7 +960,7 @@ In Sessions only:
 
     <C-b>                Assign a mark to the selected session.
     <C-y>                Copy the full session path to the + register.
-    <C-p>                Toggle pin.
+    <M-p>                Toggle pin (Alt+p).
     <C-d> / dd           Delete with confirmation (insert / normal mode).
     <C-r> / rr           Rename (insert / normal mode).
     <C-x> / uu           Unload (insert / normal mode).
@@ -965,8 +969,9 @@ Regular-picker mappings can be set to false to disable them. The optional
 action_help table controls the selection-aware help. key defaults to ? in
 both modes. footer controls the prompt hint. descriptions can map a key or
 action function to a label. Set key = false or enabled = false to disable
-help. Custom actions take precedence. Help does not move the selection or
-change the prompt or filter. It marks row-specific actions as unavailable
+help. Custom actions take precedence. Help opens in Normal mode. Press q or
+<Esc> to return to your previous mode without changing the selection, prompt,
+or filter. Help marks row-specific actions as unavailable
 and gives unknown custom mappings a generic label with their key.
 
 Unload uses the same prompts as |:Sess-unload|. Unloading current closes

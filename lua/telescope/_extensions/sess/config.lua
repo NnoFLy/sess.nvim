@@ -82,7 +82,7 @@ config.values = {
         ["i"] = {
             ["<C-d>"] = actions.delete_session,
             ["<C-x>"] = actions.unload_session,
-            ["<C-p>"] = actions.toggle_pin_session,
+            ["<M-p>"] = actions.toggle_pin_session,
             ["<C-r>"] = actions.rename_session,
             ["<C-b>"] = actions.mark_session,
             ["<C-y>"] = actions.copy_path, -- false disables copy-path action
@@ -94,7 +94,7 @@ config.values = {
             ["rr"] = actions.rename_session,
             ["<C-b>"] = actions.mark_session,
             ["<C-y>"] = actions.copy_path, -- false disables copy-path action
-            ["<C-p>"] = actions.toggle_pin_session,
+            ["<M-p>"] = actions.toggle_pin_session,
             ["<CR>"] = actions.enter,
         },
     },

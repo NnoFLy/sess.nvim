@@ -117,6 +117,13 @@ config.values.preview = preview_config
 config.values.mappings = { i = {}, n = {} }
 config.values.action_help = false
 config.values.layout_config = {}
+package.loaded["telescope.config"] = {
+    values = {
+        tiebreak = function(entry, existing)
+            return #entry.ordinal < #existing.ordinal
+        end,
+    },
+}
 package.loaded["telescope.actions"] = {}
 package.loaded["telescope.actions.state"] = {
     get_selected_entry = function()

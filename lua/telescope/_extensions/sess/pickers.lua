@@ -429,10 +429,11 @@ local function make_picker(opts)
             local hint = help.footer("regular", mode, {}, help_options)
             local status = picker and picker._sess_action_status
                 or picker and picker.finder and picker.finder._sess_listing
+            local tab_hint = path_mode and "<Tab> complete path" or "<Tab> contexts"
             return table.concat(
                 vim.tbl_filter(function(part)
                     return part ~= ""
-                end, { status or "", "<Tab> contexts", hint or "" }),
+                end, { status or "", tab_hint, hint or "" }),
                 "  "
             )
         end
@@ -505,6 +506,13 @@ local function make_picker(opts)
         return value
     end
 
+    local function complete_selected_directory(buf)
+        local value = path_mode and selected_value()
+        if value and value.directory then
+            actions.complete_path(buf)
+        end
+    end
+
     local function activate(buf)
         if query.split(current_line()) or picker._sess_action_pending then
             return
@@ -563,7 +571,10 @@ local function make_picker(opts)
         end
         for _, mode in ipairs({ "i", "n" }) do
             local common = {
-                ["<Tab>"] = function()
+                ["<Tab>"] = function(buf)
+                    if is_session() and path.is_path(current_line()) then
+                        return complete_selected_directory(buf)
+                    end
                     switch(query.cycle(context, 1))
                 end,
                 ["<S-Tab>"] = function()
@@ -572,11 +583,7 @@ local function make_picker(opts)
                 ["<C-u>"] = function()
                     picker:reset_prompt("")
                 end,
-                ["<C-l>"] = function(buf)
-                    if is_session() and path_mode and selected_value() then
-                        actions.complete_path(buf)
-                    end
-                end,
+                ["<C-l>"] = complete_selected_directory,
                 ["<BS>"] = function()
                     if current_line() == "" then
                         if not is_session() then
@@ -625,6 +632,9 @@ local function make_picker(opts)
                     require("sess.ui.marks").edit_marks()
                 end
             end
+            if key ~= "<C-p>" and (mappings[mode] or {})["<C-p>"] == nil then
+                common["<C-p>"] = telescope_actions.move_selection_previous
+            end
             for binding, callback in pairs(common) do
                 map(mode, binding, callback)
             end
@@ -667,6 +677,15 @@ local function make_picker(opts)
     picker_opts.action_help = nil
     picker_opts.default_text = initial
     picker_opts.prompt_prefix = label()
+    local fallback_tiebreak = picker_opts.tiebreak or require("telescope.config").values.tiebreak
+    picker_opts.tiebreak = function(entry, existing, prompt)
+        if is_session() and prompt == "" then
+            -- Telescope's default tie-break prefers shorter ordinals. Keep
+            -- the finder's order when browsing sessions without a query.
+            return false
+        end
+        return fallback_tiebreak ~= nil and fallback_tiebreak(entry, existing, prompt)
+    end
     -- A caller's explicit previewer, including false, wins over the generated
     -- Sess previewer. The generated value is only a fallback when omitted.
     local configured_previewer

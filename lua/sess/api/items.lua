@@ -14,14 +14,14 @@ end
 ---@param active_ids table<Sess.SessionId, boolean>
 ---@return boolean
 local function compare_sessions(a, b, active_ids)
+    if a.metadata.pinned ~= b.metadata.pinned then
+        return a.metadata.pinned
+    end
+
     local a_active = active_ids[a.id] == true
     local b_active = active_ids[b.id] == true
     if a_active ~= b_active then
         return a_active
-    end
-
-    if a.metadata.pinned ~= b.metadata.pinned then
-        return a.metadata.pinned
     end
 
     if a.metadata.last_used_at ~= b.metadata.last_used_at then
