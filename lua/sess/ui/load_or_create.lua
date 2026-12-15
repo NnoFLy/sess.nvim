@@ -3,14 +3,10 @@ local path = require("sess.ui.path")
 
 local M = {}
 
----@param cwd string
+-- Load a directory obtained from the filesystem, not an escaped command argument.
+---@param normalized string
 ---@return boolean, string?, Sess.Session?, string[]?
-function M.run(cwd)
-    local normalized, path_err = path.normalize_existing(cwd)
-    if not normalized then
-        return false, path_err
-    end
-
+function M.run_directory(normalized)
     local found, lookup_err, existing = api.session.get_by_path(normalized)
     if not found then
         return false, lookup_err
@@ -36,6 +32,16 @@ function M.run(cwd)
     end
 
     return ok, err, item, diagnostics
+end
+
+---@param cwd string
+---@return boolean, string?, Sess.Session?, string[]?
+function M.run(cwd)
+    local normalized, path_err = path.normalize_existing(cwd)
+    if not normalized then
+        return false, path_err
+    end
+    return M.run_directory(normalized)
 end
 
 return M

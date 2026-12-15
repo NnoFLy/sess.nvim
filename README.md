@@ -209,6 +209,7 @@ require("sess").setup({
     },
     exclude_filetypes = { "gitcommit" },
     trash_retention_days = false, -- keep trash indefinitely, or set a number of days
+    worktree = { root = false }, -- false uses the sibling <repo>.worktrees directory
     marks = {
         enabled = true,
         keymaps = {
@@ -259,6 +260,8 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess sidebar` | Toggle the native sidebar. |
 | `:Sess [context:] [query]` | Open the Telescope picker, starting in Sessions unless a prefix selects another context. |
 | `:Sess workspace {directory}` | Switch to that directory's workspace, or open its session on a clean miss. |
+| `:Sess worktree [target]` | Choose a Git worktree or open an exact target. Offers to create a worktree for an available or new branch. |
+| `:Sess worktree remove` | Choose a clean, inactive linked worktree to remove. Keeps its branch and saved session. |
 | `:Sess term [command]` | Start a tmux-backed terminal. |
 
 Use `:Sess pin [target]` and `:Sess rename [target] [name]` to organize sessions.
@@ -396,6 +399,7 @@ native sidebar work without Telescope. To apply custom picker settings from
 | `trash:` | Deleted snapshots | Restore the snapshot without loading it |
 | `agent:` | Live terminal agents | Focus the agent's terminal |
 | `mark:` | Assigned session marks | Load the marked session |
+| `wt:` | Git worktrees and locally known branches | Open the selected worktree or confirm creation |
 
 Type a prefix in the picker or pass it to the command: `:Sess agent:pi` and
 `:Sess agent: pi` are equivalent. Use `field=value` filters, for example
@@ -420,6 +424,34 @@ returns you to your previous mode in the picker.
 `:Sess trash:` instead. Colon-style search filters such as `status:working`
 are now ordinary search text. See [`:help sess-telescope`](doc/sessionizer.txt)
 for picker options and `:help sess-resume` for workspace switching behavior.
+
+### Git worktrees
+
+Run `:Sess wt:` from a Git repository, including from a linked worktree.
+Sess looks in the current session's directory, or the editor's working
+directory if there is no session. A worktree opens as a directory session
+in the current workspace, not as a new workspace.
+
+Type a branch or path to search, then press `<Enter>` on a result. An
+existing worktree opens immediately. Local and remote-only branches ask for a
+destination before creating a worktree. For a valid name with no exact match,
+`+ Create {name}` appears last, even if other branches match the search.
+`<C-n>` and `<C-p>` move selection; `<C-r>` refreshes without clearing the
+query. Git is not needed for the other picker contexts.
+
+New worktrees default to `../<repo>.worktrees/<branch>` relative to the main
+worktree. Branch names like `feat/auth` keep their subdirectories. Set
+`worktree.root` to an absolute path to change the default parent, or edit the
+destination when confirming. For a new branch, Sess shows the default branch
+if it can determine it from local remote HEAD refs. Otherwise it asks for a
+starting ref. Sess never fetches.
+
+Without Telescope, use `:Sess worktree` to choose or enter a new branch,
+or `:Sess worktree feat/auth` to match exactly. In Worktrees, `<C-d>` requests
+removal, as does `:Sess worktree remove` without Telescope. Removal defaults to
+Cancel. Sess refuses dirty, locked, current or in-use worktrees and keeps the
+branch and any saved Sess snapshot. See `:help sess-worktrees` for the
+checks and what to do if they fail.
 
 ## Lua API
 

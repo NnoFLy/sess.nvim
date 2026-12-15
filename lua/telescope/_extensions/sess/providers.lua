@@ -1,6 +1,8 @@
 local api = require("sess.api")
 local finders = require("telescope.finders")
 local log = require("sess.log")
+local worktree = require("sess.worktree")
+local search = require("sess.ui.search")
 
 local function label(session)
     return session.metadata.name .. " · " .. session.metadata.cwd
@@ -156,6 +158,13 @@ local providers = {
         available = api.agent.live_available,
         enter = api.agent.focus_live,
     },
+    wt = {
+        filters = { "branch", "path", "status" },
+        action = "Open or confirm creation of the selected Git worktree",
+        preview = function(data)
+            return worktree.preview(data.repo, data.row)
+        end,
+    },
     mark = {
         filters = { "mark", "name", "path" },
         action = "Jump to marked session",
@@ -196,6 +205,47 @@ local providers = {
 }
 
 local M = { by_key = providers }
+
+local worktree_fields = { branch = true, cwd = true, status = true }
+
+function M.worktree_finder(repo, prompt, status, search_options)
+    local rows = repo and worktree.rows(repo) or {}
+    local filters = search.parse(prompt, search_options, worktree_fields)
+    local new = repo and #filters == 0 and worktree.new_row(repo, prompt)
+    if new then
+        rows[#rows + 1] = new
+    end
+    local rank = 0
+    local finder = finders.new_table({
+        results = rows,
+        entry_maker = function(entry)
+            rank = rank + 1
+            local name, detail = worktree.label(entry), worktree.status(entry)
+            local cwd = entry.path or (worktree.destination_root(repo) .. "/" .. entry.branch)
+            local branch = entry.branch and (entry.branch .. " " .. name) or (entry.oid or "")
+            local marker = ({
+                worktree = (entry.current or entry.active) and "◉" or "○",
+                remote = "↓",
+            })[entry.kind]
+            return {
+                value = {
+                    provider = "wt",
+                    id = entry.path or entry.ref or ("new:" .. entry.branch),
+                    data = { repo = repo, row = entry, prompt = prompt },
+                },
+                display = vim.fn.strtrans(
+                    (marker and marker .. " " or "") .. name .. "  " .. detail
+                ),
+                ordinal = table.concat({ name, branch, cwd, detail }, " "),
+                search_fields = { branch = branch, cwd = cwd, status = detail },
+                provider_fields = worktree_fields,
+                wt_rank = rank,
+            }
+        end,
+    })
+    finder._sess_listing = status
+    return finder
+end
 
 function M.finder(key)
     local provider = providers[key]

@@ -56,6 +56,7 @@ use the defaults below. Unknown options are rejected.
         log_level = "info", -- debug | info | warn | error
         store_path = vim.fn.stdpath("data") .. "/sess.nvim",
         trash_retention_days = false,
+        worktree = { root = false },
         hooks = {},
         marks = {
             enabled = true,
@@ -313,6 +314,19 @@ Commands                                                     *sess-commands*
 
     Omit the directory to pick a saved workspace with Telescope. Use the
     directory form to open a new workspace or to switch without Telescope.
+
+:Sess worktree [target]                                 *:Sess-worktree*
+    Choose a Git worktree or branch without Telescope. With a target, use
+    an exact branch name, remote name/branch, full ref, or registered
+    absolute worktree path. Multiple exact matches open a chooser. If
+    nothing matches and the argument is a valid new branch name, offer
+    creation. Completion lists known targets and the remove subcommand.
+    The exact argument remove is reserved; a branch of that name remains
+    selectable through the chooser or wt:.
+
+:Sess worktree remove                            *:Sess-worktree-remove*
+    Choose an existing worktree and request removal. See |sess-worktrees|
+    for confirmation and blockers.
 
 :Sess save                                                   *:Sess-save*
     Save only the current session's snapshot. Takes no arguments, never
@@ -871,6 +885,7 @@ For example, agent:pi and agent: pi both open Agents with the query pi.
     trash:  Trash       name=, path=, deleted=; restore without loading.
     agent:  Agents      tool=, status=, session=, path=; focus its terminal.
     mark:   Marks       mark=, name=, path=; load the marked session.
+    wt:     Worktrees   branch=, path=, status=; open or confirm creation.
 
 Terminals lists running persistent panes and this Neovim's running built-in
 jobs across saved sessions. If tmux discovery fails, available built-in jobs
@@ -891,6 +906,49 @@ Migrating: :Sess list, :Sess terms, :Sess terms all and the targetless
 :Sess restore picker shortcut have been removed. Use :Sess, :Sess term:
 and :Sess trash: instead. Use :Sess ws: to browse workspaces in the unified
 picker. The native sidebar and direct commands do not require Telescope.
+
+Git worktrees                                            *sess-worktrees*
+
+:Sess wt: and |:Sess-worktree| resolve Git from the current session
+directory, or from the invoking editor's working directory when there is
+no session. The source directory is captured before opening a chooser.
+Results include the repository's main and linked worktrees, including
+detached checkouts, followed by available local and remote-only branches.
+Checked-out branches are not listed again. Remote refs come from local
+Git metadata. The browser does not fetch or change a checkout.
+
+Use :Sess wt:feat/auth to start with a query. <CR> acts on the highlighted
+row. <C-n> and <C-p> only move selection. <C-r> refreshes Git discovery
+without changing the query. A valid new branch name with no exact match
+adds a last row, + Create {name}. With failed discovery or invalid input no
+creation row is offered. Stale registrations are reported, not pruned.
+
+Opening a worktree uses the standard directory session transition in the
+current workspace. An already-current session is left alone. To create a
+worktree, confirm or edit the destination. By default, the destination is
+../<repo>.worktrees/<branch> from the main checkout, with branch separators
+preserved. Set worktree.root to an absolute parent directory to override
+this. Sess rejects occupied destinations, overlaps with registered
+worktrees, and unsafe path components. A local branch starts at its
+selected ref; a remote-only branch creates a local tracking branch. For
+a new branch, Sess shows the starting ref inferred from a local remote
+HEAD, or asks for a ref if there is no unambiguous default.
+
+A stale selection or Git error requires fresh discovery, not a different
+action. If Git succeeds but opening the session fails, the error includes
+the created path. The branch and worktree remain; select that worktree to
+retry opening it. Directory session hooks and diagnostics still apply.
+
+<C-d> in Worktrees and |:Sess-worktree-remove| ask separately to remove an
+existing checkout, with Cancel as the default. Sess refuses the main,
+current, locked, dirty, stale or in-use worktree. Checks include untracked
+and ignored files, editor buffers and working directories, active sessions
+and parked views, registered agents, and observable local terminal and
+managed tmux workloads. If a workload cannot be inspected, Sess refuses
+removal rather than stopping it. Resolve the blocker and try again. These
+checks do not inspect arbitrary external editors or detached processes.
+Sess rechecks before running non-forced Git removal. The Git branch and
+any saved session snapshot remain even though the directory is gone.
 
 Find a session or directory ~
 

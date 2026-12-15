@@ -71,6 +71,12 @@ local specs = {
         completion = "path",
         reports_failure = true,
     },
+    worktree = {
+        handler = commands.worktree,
+        max_args = 1,
+        completion = "worktree",
+        reports_failure = true,
+    },
 }
 
 local function command_available(name)
@@ -247,6 +253,31 @@ local function complete(arg_lead, cmdline, cursorpos)
     local completion_kind = type(spec.completion) == "table" and spec.completion.kind
         or spec.completion
     local completion_arg = type(spec.completion) == "table" and spec.completion.arg or 1
+    if completion_kind == "worktree" then
+        if count_completed_arguments(rest) > 0 then
+            return {}
+        end
+        local worktree = require("sess.worktree")
+        local repo = worktree.discover(worktree.origin())
+        local seen, targets = { remove = true }, { "remove" }
+        local function add(value)
+            if value and not seen[value] and not value:find("[%c]") then
+                seen[value] = true
+                targets[#targets + 1] = value
+            end
+        end
+        if repo then
+            for _, row in ipairs(worktree.rows(repo)) do
+                add(row.branch)
+                add(row.path)
+                if row.kind == "remote" then
+                    add(worktree.label(row))
+                end
+            end
+        end
+        table.sort(targets)
+        return escaped_matches(targets, path.unescape(arg_lead))
+    end
     if completion_kind == "move-direction" then
         if count_completed_arguments(rest) == 0 then
             return filter_by_pattern({ "down", "up" }, arg_lead)

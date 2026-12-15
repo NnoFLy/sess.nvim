@@ -269,11 +269,11 @@ and metadata are separate columns measured in display cells. Finder ordinals
 retain the full searchable fields, and actions never use the truncated cwd.
 
 The command router resolves exact direct operations before loading Telescope.
-`sess.ui.picker_query` describes the six contexts and parses leading prefixes
+`sess.ui.picker_query` describes the contexts and parses leading prefixes
 independently of Telescope. The unified picker owns one prompt buffer, its
 fixed context label, selection, mappings and refresh generations. Sessions
 keeps its existing finder and asynchronous agent hydration; the other providers
-adapt workspace, terminal, trash, agent and mark query results to finder rows.
+adapt workspace, terminal, trash, agent, mark and worktree queries to finder rows.
 Context switches drop the previous selection and preview and cancel its
 hydration. Providers do not read storage or inspect jobs directly.
 
@@ -409,6 +409,28 @@ never persisted.
 ### Save
 
 Capture the current editor view, write the session snapshot, update usage metadata, update runtime state, then run observers. A metadata warning does not hide a successful snapshot save; it is returned as a diagnostic.
+
+### Git worktrees
+
+Git owns branch refs and worktree registration. `sess.worktree.git` reads
+the invoking repository's Git inventory and revalidates the selected ref,
+directory and registration before mutating it. Sess does not store a
+worktree registry or key a session by branch name. It joins worktree roots
+to the existing directory session catalog and opens them through the
+regular load-or-create path without rebinding the workspace.
+
+The native command and Telescope use the same confirmation and action
+adapter. Each Telescope picker captures its repository source directory
+and owns its discovery generation; stale callbacks do not replace the
+visible results or authorize an action. Session hooks run during the actual
+session transition. A failed transition does not roll back Git creation.
+
+Removal checks Git status and editor resources separately. It checks paths
+without relying on resource ownership by the root session, and inspects
+running terminal and managed tmux workloads for local process references.
+The final editor check runs inside the lifecycle guard, after fresh Git
+preflight and before non-forced removal. Sess never unloads a session,
+stops a job, or deletes a snapshot as part of Git removal.
 
 ### Load or create
 

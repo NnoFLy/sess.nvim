@@ -34,8 +34,8 @@ assert(
 )
 
 local state = require("telescope.actions.state")
-local labels = { "Sessions", "Terminals", "Workspaces", "Trash", "Agents", "Marks" }
-local prefix = { "ss", "term", "ws", "trash", "agent", "mark" }
+local labels = { "Sessions", "Terminals", "Workspaces", "Trash", "Agents", "Marks", "Worktrees" }
+local prefix = { "ss", "term", "ws", "trash", "agent", "mark", "wt" }
 local prompt
 local function picker()
     return state.get_current_picker(prompt)
@@ -113,9 +113,9 @@ local steps = coroutine.create(function()
         expect(i, "frntend")
     end
     press("<S-Tab>")
-    expect(6, "frntend")
+    expect(7, "frntend")
     press("<C-u>")
-    expect(6, "")
+    expect(7, "")
     press("<BS>")
     expect(1, "")
 
@@ -272,6 +272,137 @@ local steps = coroutine.create(function()
     wait_for(function()
         return api.state.current().id == session.id and vim.api.nvim_get_current_buf() == builtin
     end, "agent activation did not focus the live terminal")
+
+    local function git(...)
+        local result =
+            vim.system(vim.list_extend({ "git", "-C", frontend }, { ... }), { text = true }):wait()
+        assert(result.code == 0, result.stderr)
+        return vim.trim(result.stdout)
+    end
+    git("init", "-b", "main")
+    git(
+        "-c",
+        "user.name=Sess Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "initial"
+    )
+    git("branch", "feat/authentication")
+    git("remote", "add", "origin", frontend)
+    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+
+    local worktree = require("sess.worktree")
+    local discover = worktree.discover
+    local requests = {}
+    worktree.discover = function(directory, callback)
+        assert(directory == frontend, directory)
+        requests[#requests + 1] = callback
+    end
+    local repo = assert(discover(frontend))
+    open("Sess wt:feat/auth")
+    expect(7, "feat/auth")
+    press("<C-r>")
+    assert(#requests == 2, "refresh must issue one new discovery request")
+    requests[2](repo)
+    select_provider("wt")
+    local function selected_worktree()
+        return picker():get_selection().value.data.row
+    end
+    assert(
+        selected_worktree().kind == "local" and selected_worktree().branch == "feat/authentication"
+    )
+    requests[1](nil, "stale discovery failure")
+    coroutine.yield()
+    assert(selected_worktree().kind == "local", "stale callback changed the refreshed results")
+    preview_contains("refs/heads/feat/authentication")
+    press("<C-n>")
+    assert(selected_worktree().kind == "new", "virtual row must follow fuzzy matches")
+    preview_contains("Proposed path: " .. frontend .. ".worktrees/feat/auth")
+    press("<C-p>")
+    assert(selected_worktree().kind == "local")
+    press("<C-n>")
+    local prompted = 0
+    local input = vim.ui.input
+    vim.ui.input = function(_, callback)
+        prompted = prompted + 1
+        callback(nil)
+    end
+    press("<CR>")
+    expect(7, "feat/auth")
+    assert(prompted == 1 and not vim.uv.fs_stat(frontend .. ".worktrees"))
+    press("<C-r>")
+    assert(#requests == 3)
+    press("<Tab>")
+    expect(1, "feat/auth")
+    requests[3](nil, "stale callback after leaving Worktrees")
+    coroutine.yield()
+    expect(1, "feat/auth")
+
+    worktree.discover = discover
+    local executable_path = vim.env.PATH
+    vim.env.PATH = root .. "/no executables"
+    press("<S-Tab>")
+    expect(7, "feat/auth")
+    wait_for(function()
+        local listing = picker().finder._sess_listing
+        return listing and listing:find("Cannot run Git", 1, true)
+    end, "missing Git was not reported by the Worktrees picker")
+    local unavailable = picker():get_selection()
+    assert(not unavailable or unavailable.value.provider ~= "wt")
+    press("<Tab>")
+    expect(1, "feat/auth")
+    press("<C-u>")
+    press("other")
+    expect(1, "other")
+    wait_for(function()
+        local row = picker():get_selection()
+        return row and row.value.id == other_session.id
+    end, "Sessions picker did not find the other session while Git was unavailable")
+    vim.env.PATH = executable_path
+
+    vim.ui.input = function(options, callback)
+        assert(options.prompt:find("refs/heads/main", 1, true))
+        callback(options.default)
+    end
+    press("<Tab>") -- keep cycling in the same window and retain the query
+    for _ = 3, #labels do
+        press("<Tab>")
+    end
+    expect(7, "other")
+    press("<C-u>")
+    press("fix=parser")
+    wait_for(function()
+        local entry = picker():get_selection()
+        local row = entry and entry.value.provider == "wt" and entry.value.data.row
+        return row and row.kind == "new" and row.branch == "fix=parser"
+    end, "an unknown filter field should be treated as part of the branch name")
+    press("<C-u>")
+    press("branch=nonexistent")
+    expect(7, "branch=nonexistent")
+    wait_for(function()
+        return picker().manager and picker().manager:num_results() == 0
+    end, "a supported worktree filter must not offer a creation row")
+    -- Worktree searches include paths, so a short query can match the random temp directory.
+    local new_branch = "feat/novel-worktree-probe"
+    press("<C-u>")
+    press(new_branch)
+    wait_for(function()
+        local entry = picker():get_selection()
+        local row = entry and entry.value.provider == "wt" and entry.value.data.row
+        return row
+            and row.kind == "new"
+            and row.branch == new_branch
+            and picker().manager:num_results() == 1
+    end, "a sole creation row must be selected")
+    press("<CR>")
+    wait_for(function()
+        return api.state.current().metadata.cwd == frontend .. ".worktrees/" .. new_branch
+    end, "selected creation row did not open its new worktree")
+    vim.ui.input = input
 end)
 
 local function tick()
