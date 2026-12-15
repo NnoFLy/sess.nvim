@@ -1,13 +1,15 @@
 local M = {}
 
 local actions = require("telescope._extensions.sess.actions")
+local query = require("sess.ui.picker_query")
+local headings = vim.api.nvim_create_namespace("sess_telescope_help")
 
 local descriptors = {
     regular = {
         [actions.enter] = {
             id = "enter",
             short = "switch",
-            label = "Switch or create session",
+            label = "Load session / open directory",
         },
         [actions.toggle_pin_session] = {
             id = "pin",
@@ -203,50 +205,181 @@ function M.footer(kind, mode, mappings, options)
     return key .. " - help"
 end
 
-function M.lines(kind, mappings, options, value)
-    local action_help = get_action_help(options)
-    local custom = type(action_help) == "table" and action_help.descriptions or nil
-    local lines = { "Session actions" }
-    local insert = entries(kind, "i", mappings, custom, value, false)
-    local normal = entries(kind, "n", mappings, custom, value, false)
+local action_order = {
+    enter = 1,
+    pin = 2,
+    mark = 3,
+    copy_path = 4,
+    rename = 5,
+    unload = 6,
+    delete = 7,
+    density = 8,
+    cycle_sort = 9,
+}
 
-    local function same(left, right)
-        if #left ~= #right then
-            return false
+local function shared(label, ...)
+    local keys = { ... }
+    return { label = label, i = keys, n = keys }
+end
+
+local function action_rows(kind, mappings, options, value, context, provider)
+    local rows = {}
+    if provider then
+        rows[1] = shared(provider.action, "<CR>")
+        if context == "mark" then
+            rows[2] = shared("Edit marks", "<C-e>")
+        elseif context == "term" then
+            rows[2] = shared("Remove current-session persistent terminal (confirm)", "<C-d>")
+        elseif context == "wt" then
+            rows[2] = shared("Remove selected worktree (confirm)", "<C-d>")
+            rows[3] = shared("Refresh Git worktrees and branches", "<C-r>")
         end
-        for index, item in ipairs(left) do
-            local other = right[index]
-            if
-                item.key ~= other.key
-                or item.action ~= other.action
-                or item.label ~= other.label
-            then
-                return false
+        return rows
+    end
+
+    local by_action = {}
+    for _, mode in ipairs({ "i", "n" }) do
+        local mode_mappings = mappings and mappings[mode] or {}
+        if context == "ss" then
+            -- The unified picker always owns Enter, regardless of session mappings.
+            mode_mappings = vim.tbl_extend("force", mode_mappings, { ["<CR>"] = actions.enter })
+        end
+        for _, item in ipairs(M.entries(kind, mode, { [mode] = mode_mappings }, options, value)) do
+            local labels = by_action[item.action] or {}
+            by_action[item.action] = labels
+            local row = labels[item.label]
+            if not row then
+                row = {
+                    label = item.label,
+                    i = {},
+                    n = {},
+                    order = action_order[item.id] or math.huge,
+                }
+                rows[#rows + 1] = row
+                labels[item.label] = row
+            end
+            row[mode][#row[mode] + 1] = item.key
+        end
+    end
+    table.sort(rows, function(a, b)
+        if a.order ~= b.order then
+            return a.order < b.order
+        end
+        if a.label ~= b.label then
+            return a.label < b.label
+        end
+        return (a.i[1] or a.n[1]) < (b.i[1] or b.n[1])
+    end)
+    return rows
+end
+
+local function pad(text, width)
+    return text .. string.rep(" ", width - display_width(text))
+end
+
+local function shortcut_lines(title, rows, width)
+    local label_width = display_width(title)
+    local insert_width, normal_width, shared_width = 6, 6, 3
+    local split_modes = false
+    for _, row in ipairs(rows) do
+        row.insert = table.concat(row.i, ", ")
+        row.normal = table.concat(row.n, ", ")
+        label_width = math.max(label_width, display_width(row.label))
+        if row.insert == row.normal then
+            shared_width = math.max(shared_width, display_width(row.insert))
+        else
+            split_modes = true
+            insert_width = math.max(insert_width, display_width(row.insert))
+            normal_width = math.max(normal_width, display_width(row.normal))
+        end
+    end
+
+    local key_width = split_modes and math.max(shared_width + 7, insert_width + 2 + normal_width)
+        or shared_width
+    local columns = label_width + 2 + key_width <= width
+    local lines = { title }
+    if columns then
+        local header = split_modes and (pad("Insert", insert_width) .. "  Normal") or "Key"
+        lines[1] = pad(title, label_width) .. "  " .. header
+    end
+    for _, row in ipairs(rows) do
+        if row.insert == row.normal then
+            local key = split_modes and (row.insert .. " (both)") or row.insert
+            if columns then
+                lines[#lines + 1] = pad(row.label, label_width) .. "  " .. key
+            else
+                lines[#lines + 1] = row.label
+                lines[#lines + 1] = "  " .. key
+            end
+        elseif columns then
+            local keys = row.normal == "" and row.insert
+                or (pad(row.insert, insert_width) .. "  " .. row.normal)
+            lines[#lines + 1] = pad(row.label, label_width) .. "  " .. keys
+        else
+            lines[#lines + 1] = row.label
+            if row.insert ~= "" then
+                lines[#lines + 1] = "  Insert  " .. row.insert
+            end
+            if row.normal ~= "" then
+                lines[#lines + 1] = "  Normal  " .. row.normal
             end
         end
-        return true
-    end
-
-    local function append(mode, mode_entries)
-        if #mode_entries == 0 then
-            return
-        end
-        if not same(insert, normal) then
-            lines[#lines + 1] = mode == "i" and "  Insert mode" or "  Normal mode"
-        end
-        for _, item in ipairs(mode_entries) do
-            lines[#lines + 1] = "    " .. item.key .. "  " .. item.label
-        end
-    end
-
-    append("i", insert)
-    if not same(insert, normal) then
-        append("n", normal)
-    end
-    if #lines == 1 then
-        lines[#lines + 1] = "  No actions available for this row"
     end
     return lines
+end
+
+function M.lines(kind, mappings, options, value, width, context, provider)
+    width = width or 68
+    local rows = action_rows(kind, mappings, options, value, context, provider)
+    local lines = #rows > 0 and shortcut_lines("Actions", rows, width)
+        or { "Actions", "  No actions available for this row" }
+    local headings = { 1 }
+    if not context then
+        return lines, headings
+    end
+
+    local function append_section(section)
+        lines[#lines + 1] = ""
+        headings[#headings + 1] = #lines + 1
+        vim.list_extend(lines, section)
+    end
+
+    append_section({ "Search" })
+    if provider then
+        lines[#lines + 1] = "  " .. table.concat(provider.filters, "=  ") .. "="
+    else
+        vim.list_extend(lines, {
+            "  name=  path=  cwd=  mark=  pinned=  last=",
+            "  current=  active=  agent=  status=  info=  @a",
+            "  e.g. agent=pi status=working",
+        })
+    end
+    append_section(shortcut_lines("Contexts", {
+        shared("Next context", "<Tab>"),
+        shared("Previous context", "<S-Tab>"),
+        shared("Return to Sessions if query is empty", "<BS>"),
+    }, width))
+    lines[#lines + 1] = "  Prefixes: " .. table.concat(query.prefixes(), "  ")
+
+    local picker_keys = { shared("Clear query", "<C-u>") }
+    local next_item = shared("Select next item", "<C-n>")
+    if context ~= "wt" then
+        for _, mode in ipairs({ "i", "n" }) do
+            if mappings and mappings[mode] and mappings[mode]["<C-n>"] then
+                next_item[mode] = {}
+            end
+        end
+    end
+    if #next_item.i > 0 or #next_item.n > 0 then
+        picker_keys[#picker_keys + 1] = next_item
+    end
+    picker_keys[#picker_keys + 1] = shared("Select previous item", "<C-p>")
+    if context == "ss" or context == "ws" then
+        picker_keys[#picker_keys + 1] =
+            shared("Complete directory when browsing paths", "<Tab>", "<C-l>")
+    end
+    append_section(shortcut_lines("Picker keys", picker_keys, width))
+    return lines, headings
 end
 
 local open_popups = {}
@@ -318,45 +451,27 @@ end
 function M.show(prompt_bufnr, kind, mappings, options, context, provider)
     close_popup(prompt_bufnr)
     local value = selected_value()
-    local lines = M.lines(kind, mappings, options, value)
-    if context then
-        lines = {
-            "Contexts  " .. table.concat(require("sess.ui.picker_query").prefixes(), "  "),
-            "<Tab>/<S-Tab>  Next/previous context",
-            "<C-p>  Select previous item",
-            "<C-u>  Clear query    <BS>  Sessions when empty",
-            "",
-            "Filters: "
-                .. (
-                    provider and table.concat(provider.filters, "=  ") .. "="
-                    or "name=  path=  cwd=  mark=  pinned=  last=  current=  active=  agent=  status=  info=  @a"
-                ),
-        }
-        if provider then
-            lines[#lines + 1] = "<CR>  " .. provider.action
-            if context == "mark" then
-                lines[#lines + 1] = "<C-e>  Edit marks"
-            elseif context == "term" then
-                lines[#lines + 1] = "<C-d>  Remove current-session persistent terminal (confirm)"
-            elseif context == "wt" then
-                lines[#lines + 1] = "<C-n>/<C-p>  Move selection"
-                lines[#lines + 1] = "<C-d>  Remove selected worktree (confirm)"
-                lines[#lines + 1] = "<C-r>  Refresh Git worktrees and branches"
-            end
-        else
-            lines[#lines + 1] = "<CR>  Load session or open directory"
-            lines[#lines + 1] = "<Tab>/<C-l>  Complete selected directory when browsing paths"
-            vim.list_extend(lines, M.lines(kind, mappings, options, value), 2)
+    local max_width = math.min(68, math.max(1, vim.o.columns - 4))
+    local lines, section_headings =
+        M.lines(kind, mappings, options, value, max_width, context, provider)
+    local title = "Sessions help"
+    for _, item in ipairs(query.contexts) do
+        if item.key == context then
+            title = item.label .. " help"
+            break
         end
     end
-    local width = 0
+    local width = 24
     for _, line in ipairs(lines) do
         width = math.max(width, display_width(line))
     end
-    width = math.min(width + 2, math.max(20, (vim.o.columns or 80) - 4))
-    local height = math.min(#lines + 2, math.max(3, (vim.o.lines or 24) - 4))
+    width = math.min(width, max_width)
+    local height = math.min(#lines, math.max(1, vim.o.lines - 4))
     local buf = vim.api.nvim_create_buf(false, true)
     vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    for _, index in ipairs(section_headings) do
+        vim.api.nvim_buf_set_extmark(buf, headings, index - 1, 0, { line_hl_group = "Title" })
+    end
     vim.bo[buf].buftype = "nofile"
     vim.bo[buf].bufhidden = "wipe"
     vim.bo[buf].modifiable = false
@@ -377,14 +492,18 @@ function M.show(prompt_bufnr, kind, mappings, options, context, provider)
     })
     local win = vim.api.nvim_open_win(buf, true, {
         relative = "editor",
-        row = math.max(0, math.floor(((vim.o.lines or 24) - height) / 2)),
-        col = math.max(0, math.floor(((vim.o.columns or 80) - width) / 2)),
+        row = math.max(0, math.floor((vim.o.lines - height - 2) / 2)),
+        col = math.max(0, math.floor((vim.o.columns - width - 2) / 2)),
         width = width,
         height = height,
         border = "rounded",
+        title = width >= #title + 2 and (" " .. title .. " ") or " Help ",
+        footer = width >= 24 and " q / Esc back to picker " or " q/Esc ",
         style = "minimal",
     })
     popup.win = win
+    vim.wo[win].wrap = true
+    vim.wo[win].linebreak = true
     if popup.insert_col then
         vim.cmd.stopinsert()
     end

@@ -52,9 +52,8 @@ switch back. Use an explicit path (`./`, `../`, `~/`, or `/`) for a directory
 that already exists. A bare name like `project` looks up a saved session.
 
 - `:Sess workspace ~/.config/nvim` restores that directory's workspace. If none
-  is saved, Sess opens the directory's own session. Run `:Sess workspace`
-  without a path for the workspace picker, or use `:Sess ws:` to browse in
-  the unified Telescope picker.
+  is saved, Sess opens the directory's own session. `:Sess workspace`
+  without a path is shorthand for `:Sess ws:` in the unified Telescope picker.
 - `:Sess save` saves the current session's layout, not unsaved file edits.
 - `:Sess sidebar` shows active sessions, tabs, and agents. No Telescope needed.
 - `:Sess unload` closes the current session but keeps its saved snapshot.
@@ -259,8 +258,8 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess cleanup` | Permanently remove expired sessions from trash. |
 | `:Sess sidebar` | Toggle the native sidebar. |
 | `:Sess [context:] [query]` | Open the Telescope picker, starting in Sessions unless a prefix selects another context. |
-| `:Sess workspace {directory}` | Switch to that directory's workspace, or open its session on a clean miss. |
-| `:Sess worktree [target]` | Choose a Git worktree or open an exact target. Offers to create a worktree for an available or new branch. |
+| `:Sess workspace [directory]` | Open the Workspaces picker (`ws:`), or switch directly to a directory's workspace or session. |
+| `:Sess worktree [target]` | Open the Worktrees picker (`wt:`), or open an exact Git target. Offers to create a worktree for an available or new branch. |
 | `:Sess worktree remove` | Choose a clean, inactive linked worktree to remove. Keeps its branch and saved session. |
 | `:Sess term [command]` | Start a tmux-backed terminal. |
 
@@ -395,7 +394,7 @@ native sidebar work without Telescope. To apply custom picker settings from
 | --- | --- | --- |
 | `ss:` (default) | Sessions | Load the session or open the selected directory |
 | `term:` | Running terminals across saved sessions | Attach to the terminal |
-| `ws:` | Saved directory workspaces | Switch to the selected workspace |
+| `ws:` | Saved directory workspaces or matching directories | Switch to the selected workspace |
 | `trash:` | Deleted snapshots | Restore the snapshot without loading it |
 | `agent:` | Live terminal agents | Focus the agent's terminal |
 | `mark:` | Assigned session marks | Load the marked session |
@@ -410,14 +409,23 @@ precedence: `:Sess save` saves, whereas `:Sess ss: save` searches.
 With an empty query and the default sort, pinned sessions appear first. The
 current session appears only if pinned.
 
+`:Sess workspace` opens a compact, list-only switcher. Rows show the directory
+name, parent path, and saved session count. The current workspace uses the same
+`●` marker as the current session (`*` with ASCII symbols). The other contexts
+use the same compact columns for names, paths, and details such as terminal
+type, agent status, deletion time, or a session's mark.
+
 Use `<Tab>` and `<S-Tab>` to cycle contexts without changing the query. In
-Sessions, if the query starts with `/`, `./`, `../`, or `~/`, `<Tab>` completes
-the selected directory instead, as does `<C-l>`. Use `<C-p>` to select the
-previous item, `<C-u>` to clear the query, and `<BS>` on an empty query to
-return to Sessions. In Sessions, `<M-p>` (Alt+p) toggles the selected session's
-pin. In Marks, `<C-e>` opens the mark manager. Press `?` for the current
-context's actions and filters. Help opens in Normal mode; `q` or `<Esc>`
-returns you to your previous mode in the picker.
+Sessions and Workspaces, start the query with `/`, `./`, `../`, or `~/` to
+browse directories. `<Tab>` or `<C-l>` completes the selected directory.
+In Workspaces, `<Enter>` switches to that directory's workspace, even if it
+isn't saved yet. By default, `<C-n>` and `<C-p>` select the next and previous
+items in both Insert and Normal mode. Use `<C-u>` to clear the query and `<BS>`
+on an empty query to return to Sessions. In Sessions, `<M-p>` (Alt+p) toggles
+the selected session's pin. In Marks, `<C-e>` opens the mark manager.
+Press `?` for actions, search filters, context shortcuts, and picker keys.
+Where Insert and Normal bindings differ, help lists them separately. Scroll
+with `j` and `k`; press `q` or `<Esc>` to return to your previous picker mode.
 
 `:Sess list`, `:Sess terms`, `:Sess terms all`, and the targetless
 `:Sess restore` picker shortcut are gone. Use `:Sess`, `:Sess term:`, and
@@ -427,15 +435,19 @@ for picker options and `:help sess-resume` for workspace switching behavior.
 
 ### Git worktrees
 
-Run `:Sess wt:` from a Git repository, including from a linked worktree.
+Run `:Sess wt:` or `:Sess worktree` from a Git repository or linked worktree
+to open the Worktrees picker.
 Sess looks in the current session's directory, or the editor's working
 directory if there is no session. A worktree opens as a directory session
 in the current workspace, not as a new workspace.
 
-Type a branch or path to search, then press `<Enter>` on a result. An
-existing worktree opens immediately. Local and remote-only branches ask for a
-destination before creating a worktree. For a valid name with no exact match,
-`+ Create {name}` appears last, even if other branches match the search.
+Type a branch or path to search. As in `:Sess ss:`, `●` marks the current
+worktree, `○` an active one, and `·` another existing checkout. `+` marks a
+branch that needs a worktree. If a valid name has no exact match, its `+` row
+appears last, even if other branches match the search. The prompt shows what
+`<Enter>` will do for the selected row. In narrow windows, the markers stay
+visible even when the status column is hidden.
+
 `<C-n>` and `<C-p>` move selection; `<C-r>` refreshes without clearing the
 query. Git is not needed for the other picker contexts.
 
@@ -446,12 +458,14 @@ destination when confirming. For a new branch, Sess shows the default branch
 if it can determine it from local remote HEAD refs. Otherwise it asks for a
 starting ref. Sess never fetches.
 
-Without Telescope, use `:Sess worktree` to choose or enter a new branch,
-or `:Sess worktree feat/auth` to match exactly. In Worktrees, `<C-d>` requests
-removal, as does `:Sess worktree remove` without Telescope. Removal defaults to
-Cancel. Sess refuses dirty, locked, current or in-use worktrees and keeps the
-branch and any saved Sess snapshot. See `:help sess-worktrees` for the
-checks and what to do if they fail.
+Without Telescope, specify a target such as `:Sess worktree feat/auth`.
+In the picker, `<C-d>` requests removal. You can also use
+`:Sess worktree remove` without Telescope. Confirmations default to Cancel.
+If unmodified file buffers still refer to the checkout, Sess asks a second
+time and leaves those buffers open. Scratch buffers do not block removal.
+Sess refuses dirty or locked worktrees, as well as worktrees used by modified
+file buffers, live sessions, or running jobs. The branch and any saved Sess
+snapshot are kept. See `:help sess-worktrees` for all checks.
 
 ## Lua API
 

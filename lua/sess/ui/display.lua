@@ -1,4 +1,5 @@
 local icons = require("sess.ui.icons")
+local path = require("sess.path")
 
 local M = {}
 
@@ -7,6 +8,14 @@ local function display_width(value)
 end
 
 M.display_width = display_width
+
+function M.format_path(value, style)
+    if style == "full" or style == "relative" then
+        local text = value == nil and "" or tostring(value)
+        return style == "full" and text or vim.fn.fnamemodify(text, ":~:.")
+    end
+    return path.display(value) or ""
+end
 
 function M.truncate_end(value, width, ellipsis)
     value = value or ""
@@ -43,14 +52,14 @@ function M.truncate_middle(value, width, ellipsis)
     local left_width = math.floor((width - 1) / 2)
     local right_width = width - 1 - left_width
     local left_chars = chars
-    while left_chars > 0
-        and display_width(vim.fn.strcharpart(value, 0, left_chars)) > left_width
-    do
+    while left_chars > 0 and display_width(vim.fn.strcharpart(value, 0, left_chars)) > left_width do
         left_chars = left_chars - 1
     end
     local right_chars = chars
-    while right_chars > 0
-        and display_width(vim.fn.strcharpart(value, chars - right_chars, right_chars)) > right_width
+    while
+        right_chars > 0
+        and display_width(vim.fn.strcharpart(value, chars - right_chars, right_chars))
+            > right_width
     do
         right_chars = right_chars - 1
     end
@@ -173,7 +182,8 @@ function M.fit_parts(parts, width)
             local part = fitted[index]
             local current = part_width(part)
             if current > 0 then
-                part.text = M.truncate_end(part.text or "", math.max(0, current - deficit), part.ellipsis)
+                part.text =
+                    M.truncate_end(part.text or "", math.max(0, current - deficit), part.ellipsis)
                 deficit = total_width(fitted) - width
             end
         end

@@ -1,9 +1,16 @@
-local workspace = require("sess.ui.workspace")
+local resume = require("sess.api.resume")
+local log = require("sess.log")
 
 return function(context)
     local directory = context.args[1]
-    if directory then
-        return workspace.switch(directory)
+    if not directory then
+        return require("sess.ui.telescope")("ws:")
     end
-    return workspace.pick()
+
+    local ok, err, _, diagnostics = resume.switch(directory)
+    log.diagnostics(diagnostics)
+    if not ok then
+        log.error(err)
+    end
+    return ok
 end

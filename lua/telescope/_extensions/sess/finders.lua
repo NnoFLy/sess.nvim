@@ -23,9 +23,11 @@ local search = require("telescope._extensions.sess.search")
 local rows = require("sess.ui.rows")
 local layout = require("telescope._extensions.sess.layout")
 local icons = require("telescope._extensions.sess.icons")
+local result_display = require("telescope._extensions.sess.result_display")
 
 local items = api.items
 local state = api.state
+local workspace_state = require("sess.state")
 
 local M = {}
 
@@ -96,48 +98,7 @@ local function display_parts_text(parts)
     return table.concat(values)
 end
 
-local function highlighted_display(parts, fallback)
-    if type(parts) ~= "table" then
-        return fallback
-    end
-    local ok, entry_display = pcall(require, "telescope.pickers.entry_display")
-    if not ok or type(entry_display.create) ~= "function" then
-        return fallback
-    end
-
-    -- Telescope pads every configured item to its declared width. Omitted
-    -- parts must therefore be left out of both the displayer definition and
-    -- its values, or an empty part would still consume a cell.
-    local rendered_parts = {}
-    for _, part in ipairs(parts) do
-        if layout.display_width(part.text) > 0 then
-            rendered_parts[#rendered_parts + 1] = part
-        end
-    end
-    if #rendered_parts == 0 then
-        return fallback
-    end
-
-    local items = {}
-    for index, part in ipairs(rendered_parts) do
-        items[index] = { width = layout.display_width(part.text) }
-    end
-    local ok_displayer, displayer = pcall(entry_display.create, {
-        separator = "",
-        items = items,
-    })
-    if not ok_displayer then
-        return fallback
-    end
-
-    return function()
-        local values = {}
-        for index, part in ipairs(rendered_parts) do
-            values[index] = { part.text, part.highlight }
-        end
-        return displayer(values)
-    end
-end
+local highlighted_display = result_display.highlighted
 
 -- Keep regular session columns aligned in the flat picker.
 function M.format_session_display(session, opts)
@@ -161,8 +122,22 @@ local function mark_columns()
     return by_id, width
 end
 
+---@param provider string?
 ---@return table
-function M.directory_context()
+function M.directory_context(provider)
+    if provider == "ws" then
+        -- Workspace paths are anchors, not sessions named after those paths.
+        return {
+            provider = provider,
+            workspace_anchor = workspace_state.get_workspace_anchor(),
+            by_path = {},
+            mark_by_id = {},
+            mark_width = 0,
+            active_by_id = {},
+            name_width = 0,
+        }
+    end
+
     local ok, list_err, sessions, diagnostics = api.session.list()
     if not ok then
         log.error(list_err)
@@ -226,14 +201,17 @@ local function build_directory_finder(
     local previous = context.previous
     local name_width = context.name_width
 
-    for _, candidate in ipairs(candidates) do
-        local candidate_path = path_utils.identity(candidate.path) or candidate.path
-        local session = by_path[candidate_path]
-        local name = session and session.metadata.name or candidate.name
-        name_width = math.max(name_width, vim.fn.strdisplaywidth(name))
+    local workspace = context.provider == "ws"
+    if not workspace then
+        for _, candidate in ipairs(candidates) do
+            local candidate_path = path_utils.identity(candidate.path) or candidate.path
+            local session = by_path[candidate_path]
+            local name = session and session.metadata.name or candidate.name
+            name_width = math.max(name_width, vim.fn.strdisplaywidth(name))
+        end
     end
 
-    local results = {}
+    local results, workspace_columns = {}, {}
     search_options = search_options or configured_search_options()
     agents_by_id = agents_by_id or {}
     for _, candidate in ipairs(candidates) do
@@ -251,15 +229,16 @@ local function build_directory_finder(
             id = session and session.id,
             metadata = metadata,
         }
-        local display_parts = session_display_parts(display_session, {
-            active = session and active_by_id[session.id] == true,
-            current_id = current and current.id,
-            previous_id = previous and previous.id,
-            mark = session and mark_by_id[session.id],
-            mark_width = mark_width,
-            name_width = name_width,
-            display = display,
-        })
+        local display_parts = not workspace
+            and session_display_parts(display_session, {
+                active = session and active_by_id[session.id] == true,
+                current_id = current and current.id,
+                previous_id = previous and previous.id,
+                mark = session and mark_by_id[session.id],
+                mark_width = mark_width,
+                name_width = name_width,
+                display = display,
+            })
         local session_id = session and session.id
         local search_fields = search.fields_for_session(display_session, {
             mark = mark_by_id[session_id],
@@ -271,20 +250,40 @@ local function build_directory_finder(
         -- Directory prompts use aliases such as ./, ../, and ~/. Keep the
         -- typed form searchable alongside the canonical path used by sessions.
         search_fields.cwd = search_fields.cwd .. " " .. candidate.prompt
-        results[#results + 1] = {
+        local entry = {
+            provider = context.provider,
             path = candidate.path,
             prompt = candidate.prompt,
             is_self = candidate.is_self,
             directory = true,
             id = session and session.id or nil,
             metadata = metadata,
-            display = display_parts_text(display_parts),
+            display = display_parts and display_parts_text(display_parts) or nil,
             display_parts = display_parts,
             search_fields = search_fields,
             ordinal = search.ordinal(search_fields),
         }
+        results[#results + 1] = entry
+        if workspace then
+            workspace_columns[entry] =
+                result_display.workspace(candidate.path, candidate_path == context.workspace_anchor)
+        end
     end
     results = search.sort_results(results, search_options.sort)
+    if workspace then
+        local render = result_display.columns(workspace_columns, display)
+        return finders.new_table({
+            results = results,
+            entry_maker = function(entry)
+                return {
+                    value = entry,
+                    display = render(entry),
+                    ordinal = entry.ordinal,
+                    search_fields = entry.search_fields,
+                }
+            end,
+        })
+    end
     local row_by_key = {}
     local semantic_rows = rows.build(
         { mode = "directory", directories = results },

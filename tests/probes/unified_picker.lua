@@ -80,6 +80,18 @@ local function preview_contains(needle)
     end)
 end
 
+local function status_contains(needle)
+    wait_for(function()
+        for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(prompt, -1, 0, -1, { details = true })) do
+            for _, chunk in ipairs(mark[4].virt_text or {}) do
+                if chunk[1]:find(needle, 1, true) then
+                    return true
+                end
+            end
+        end
+    end, "missing picker status: " .. needle)
+end
+
 local function open(command)
     vim.cmd(command)
     prompt = vim.api.nvim_get_current_buf()
@@ -105,6 +117,11 @@ local steps = coroutine.create(function()
     for i = 2, #labels do
         press("<Tab>")
         expect(i, "frntend")
+        if i == 3 then
+            assert(not picker().preview_win, "Workspaces must use the full result width")
+        elseif i == 4 then
+            assert(picker().preview_win, "leaving Workspaces must restore the preview")
+        end
     end
     press("<Tab>")
     expect(1, "frntend")
@@ -206,11 +223,46 @@ local steps = coroutine.create(function()
     open("Sess ws: other")
     expect(3, "other")
     select_provider("ws")
-    preview_contains("Empty workspace")
+    assert(not picker().preview_win)
+    status_contains("<CR> Switch")
+    local workspace_display = picker():get_selection().display()
+    assert(workspace_display:match("^· other%s+.*0 sessions$"), workspace_display)
     press("<CR>")
     wait_for(function()
         return api.state.current() == nil
     end, "empty workspace did not clear current session")
+
+    local workspace = root .. "/workspace with spaces"
+    vim.fn.mkdir(workspace, "p")
+    local absolute_query = root .. "/worksp"
+    open("Sess ws: " .. absolute_query)
+    expect(3, absolute_query)
+    local function expect_workspace_directory()
+        wait_for(function()
+            local row = picker():get_selection()
+            return row and row.value.directory and row.value.path == workspace
+        end, "no workspace directory selected")
+    end
+    expect_workspace_directory()
+    assert(not picker().preview_win)
+    press("<C-u>")
+    expect(3, "")
+    select_provider("ws")
+    local active_display = picker():get_selection().display()
+    assert(active_display:match("^● other%s+.*0 sessions$"), active_display)
+    press("../worksp")
+    expect(3, "../worksp")
+    expect_workspace_directory()
+    press("<Tab>")
+    expect(3, "../workspace with spaces/")
+    expect_workspace_directory()
+    press("<CR>")
+    wait_for(function()
+        return require("sess.state").get_workspace_anchor() == workspace
+            and api.state.current()
+            and api.state.current().metadata.cwd == workspace
+    end, "directory activation did not switch to a new workspace")
+    assert(api.workspace.switch(other))
 
     open("Sess mark: a")
     expect(6, "a")
@@ -292,7 +344,9 @@ local steps = coroutine.create(function()
     )
     git("branch", "feat/authentication")
     git("remote", "add", "origin", frontend)
-    git("update-ref", "refs/remotes/origin/main", git("rev-parse", "HEAD"))
+    local head = git("rev-parse", "HEAD")
+    git("update-ref", "refs/remotes/origin/main", head)
+    git("update-ref", "refs/remotes/origin/feat/preview", head)
     git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
 
     local worktree = require("sess.worktree")
@@ -303,6 +357,29 @@ local steps = coroutine.create(function()
         requests[#requests + 1] = callback
     end
     local repo = assert(discover(frontend))
+    local worktree_finder = require("telescope._extensions.sess.providers").worktree_finder
+    local function rows_by_kind(display)
+        local by_kind = {}
+        for _, entry in ipairs(worktree_finder(repo, "feat/auth", nil, nil, display).results) do
+            by_kind[entry.value.data.row.kind] = entry
+        end
+        return by_kind
+    end
+    local wide = rows_by_kind({ available_width = 80 })
+    local narrow = rows_by_kind({ available_width = 22 })
+    local ascii = rows_by_kind({ available_width = 80, ascii_fallback = true })
+    assert(wide.worktree.display:match("^● main%s+current"))
+    assert(wide["local"].display:match("^%+ feat/authentication%s+local branch"))
+    assert(wide.remote.display:match("^%+ origin/feat/preview%s+remote branch"))
+    assert(wide.new.display:match("^%+ feat/auth%s+new branch"))
+    assert(ascii.worktree.display:match("^%* main"))
+    assert(ascii.new.display:match("^%+ feat/auth"))
+    assert(narrow["local"].display:match("^%+ feat/"))
+    assert(not narrow["local"].display:find("local branch", 1, true))
+    assert(vim.fn.strdisplaywidth(narrow["local"].display) <= 22)
+    assert(narrow["local"].ordinal == wide["local"].ordinal)
+    assert(vim.deep_equal(narrow["local"].search_fields, wide["local"].search_fields))
+
     open("Sess wt:feat/auth")
     expect(7, "feat/auth")
     press("<C-r>")
@@ -319,12 +396,25 @@ local steps = coroutine.create(function()
     coroutine.yield()
     assert(selected_worktree().kind == "local", "stale callback changed the refreshed results")
     preview_contains("refs/heads/feat/authentication")
+    assert(picker().prompt_title == "Worktrees · frontend")
+    status_contains("<CR> Review creation")
     press("<C-n>")
     assert(selected_worktree().kind == "new", "virtual row must follow fuzzy matches")
     preview_contains("Proposed path: " .. frontend .. ".worktrees/feat/auth")
     press("<C-p>")
     assert(selected_worktree().kind == "local")
+    press("<C-u>")
+    expect(7, "")
+    status_contains("<CR> Open")
     press("<C-n>")
+    assert(selected_worktree().kind == "local")
+    status_contains("<CR> Review creation")
+    press("<C-p>")
+    status_contains("<CR> Open")
+    press("feat/auth")
+    expect(7, "feat/auth")
+    press("<C-n>")
+    assert(selected_worktree().kind == "new")
     local prompted = 0
     local input = vim.ui.input
     vim.ui.input = function(_, callback)
@@ -341,6 +431,8 @@ local steps = coroutine.create(function()
     requests[3](nil, "stale callback after leaving Worktrees")
     coroutine.yield()
     expect(1, "feat/auth")
+    assert(picker().prompt_title:match("^Sess"))
+    status_contains("<Tab> contexts")
 
     worktree.discover = discover
     local executable_path = vim.env.PATH

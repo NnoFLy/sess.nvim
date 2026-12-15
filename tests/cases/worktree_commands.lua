@@ -92,10 +92,6 @@ vim.ui.select = function(rows, _, callback)
 end
 vim.cmd("Sess worktree feat/shared")
 assert(#selected == 2 and selected[1].remote ~= selected[2].remote)
-vim.cmd("Sess worktree")
-assert(vim.iter(selected):any(function(row)
-    return row.branch == "remove"
-end))
 
 local prompts = 0
 vim.ui.input = function(options, callback)
@@ -202,12 +198,48 @@ if proc_available then
     check_running_job({ executable, "30" }, "exe", executable, "executable")
 end
 
-vim.fn.confirm = function()
-    return 2
+local scratch = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_buf_set_name(scratch, saved_path .. "/[Cmd]")
+vim.api.nvim_buf_set_lines(scratch, 0, -1, false, { "command UI" })
+vim.bo[scratch].modified = true
+local clean = vim.fn.bufadd(saved_path .. "/not-written.txt")
+vim.fn.bufload(clean)
+
+local function answer_removal(second_choice, before_second)
+    local calls = 0
+    vim.fn.confirm = function(message, _, default)
+        fixture.equal(1, default)
+        calls = calls + 1
+        if calls == 1 then
+            return 2
+        end
+        assert(calls == 2 and message:find("Unmodified", 1, true), message)
+        if before_second then
+            before_second()
+        end
+        return second_choice
+    end
+    vim.cmd("Sess worktree remove")
+    fixture.equal(2, calls)
 end
-vim.cmd("Sess worktree remove")
+
+answer_removal(1)
+assert(vim.uv.fs_stat(saved_path))
+answer_removal(2, function()
+    vim.api.nvim_buf_set_lines(clean, 0, -1, false, { "keep these edits" })
+end)
+assert(vim.uv.fs_stat(saved_path) and errors[#errors]:find("modified buffer", 1, true))
+assert(vim.bo[clean].modified)
+fixture.equal({ "keep these edits" }, vim.api.nvim_buf_get_lines(clean, 0, -1, false))
+vim.bo[clean].modified = false
+answer_removal(2)
 vim.fn.confirm = confirm
 assert(not vim.uv.fs_stat(saved_path), errors[#errors])
+assert(vim.api.nvim_buf_is_loaded(clean) and vim.api.nvim_buf_is_loaded(scratch))
+vim.api.nvim_buf_delete(clean, { force = false })
+fixture.equal({ "command UI" }, vim.api.nvim_buf_get_lines(scratch, 0, -1, false))
+vim.bo[scratch].modified = false
+vim.api.nvim_buf_delete(scratch, { force = false })
 assert(git("rev-parse", "refs/heads/saved") == initial)
 assert(require("sess.storage").validate_snapshot(saved.id))
 fixture.equal(main_id, api.state.current().id)

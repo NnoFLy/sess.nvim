@@ -181,7 +181,6 @@ local function make_picker(opts)
     local help_options = { action_help = action_help }
 
     local picker
-    local path_mode = false
     local finder_generation = 0
     local finder_cancel
     local previous_finder_snapshot
@@ -191,10 +190,29 @@ local function make_picker(opts)
     local worktree_generation = 0
     local worktree_repo, worktree_status, pending_worktree
     local regular_sorting, regular_selection, regular_scroller, worktree_scroller
-    local current_line
+    local regular_prompt_title
+    local current_line, selected_value
+    local configured_previewer
 
     local function context_key()
         return query.contexts[context].key
+    end
+
+    local function preview_settings()
+        -- Workspaces are a list-only switcher unless a caller supplies a previewer.
+        if context_key() == "ws" then
+            return { enabled = false }
+        end
+        return config.values.preview or {}
+    end
+
+    local function sync_preview()
+        update_preview_layout(
+            picker,
+            configured_previewer,
+            preview_settings(),
+            opts.previewer ~= nil
+        )
     end
 
     local function label()
@@ -204,6 +222,13 @@ local function make_picker(opts)
     local function is_session()
         return context == 1
     end
+
+    local function is_directory_query(prompt)
+        return (is_session() or context_key() == "ws") and path.is_path(prompt)
+    end
+
+    local path_mode = is_directory_query(initial)
+    local initial_directory_context = path_mode and finders.directory_context(context_key()) or nil
 
     local function invalidate_hydration()
         finder_generation = finder_generation + 1
@@ -301,8 +326,11 @@ local function make_picker(opts)
     end
 
     local function directory_context()
+        if not picker then
+            return initial_directory_context
+        end
         if not picker._sess_directory_context then
-            picker._sess_directory_context = finders.directory_context()
+            picker._sess_directory_context = finders.directory_context(context_key())
         end
         return picker._sess_directory_context
     end
@@ -385,16 +413,20 @@ local function make_picker(opts)
                 worktree_repo,
                 prompt,
                 worktree_status,
-                picker and picker._sess_search_options or search_options
+                picker and picker._sess_search_options or search_options,
+                vim.tbl_extend("force", display_config, display_opts)
             )
-        end
-        if not is_session() then
-            return providers.finder(context_key())
         end
         if path_mode then
             return directory_finder(prompt, display_opts)
         end
-        return session_finder(display_opts, hydrate)
+        if is_session() then
+            return session_finder(display_opts, hydrate)
+        end
+        return providers.finder(
+            context_key(),
+            vim.tbl_extend("force", display_config, display_opts)
+        )
     end
 
     local function refresh_view(prompt)
@@ -424,6 +456,27 @@ local function make_picker(opts)
         end
     end
 
+    local function update_worktree_title()
+        if opts.prompt_title ~= nil or regular_prompt_title == false then
+            return
+        end
+        local title = regular_prompt_title
+        if context_key() == "wt" then
+            title = "Worktrees"
+            if worktree_repo then
+                title = title .. " · " .. vim.fn.strtrans(vim.fs.basename(worktree_repo.root))
+            end
+        end
+        if picker.prompt_title == title then
+            return
+        end
+        picker.prompt_title = title
+        local border = picker.layout and picker.layout.prompt and picker.layout.prompt.border
+        if border then
+            pcall(border.change_title, border, title)
+        end
+    end
+
     local function discover_worktrees()
         invalidate_worktrees()
         worktree_status = "Discovering Git worktrees…"
@@ -441,6 +494,7 @@ local function make_picker(opts)
                 worktree_status = not repo and vim.fn.strtrans(tostring(err))
                     or #repo.diagnostics > 0 and vim.fn.strtrans(repo.diagnostics[1])
                     or nil
+                update_worktree_title()
                 refresh_view(current_line())
             end)
         end)
@@ -460,15 +514,20 @@ local function make_picker(opts)
 
     local function set_context(index, prompt, rewrite_query)
         invalidate_worktrees()
+        local was_workspace = context_key() == "ws"
         context = index
         apply_sorting()
+        update_worktree_title()
         context_generation = context_generation + 1
         picker._sess_context = context_key()
         picker._sess_context_generation = context_generation
-        path_mode = is_session() and path.is_path(prompt)
+        path_mode = is_directory_query(prompt)
         picker._sess_path_mode = path_mode
         picker._sess_directory_context = nil
         clear_view()
+        if was_workspace ~= (context_key() == "ws") then
+            sync_preview()
+        end
         if picker.change_prompt_prefix then
             local cursor = vim.api.nvim_win_get_cursor(picker.prompt_win)[2]
             local old_prefix = #picker.prompt_prefix
@@ -490,26 +549,42 @@ local function make_picker(opts)
     local trimming_prefix_space = false
     picker_opts.prompt_prefix = label()
     picker_opts.default_text = initial
-    picker_opts.finder = is_session()
-            and session_finder({
-                available_width = layout.initial_width(
-                    config.values.preview,
-                    preview_context(opts)
-                ),
-                result_width = layout.initial_width(config.values.preview, preview_context(opts)),
-            }, false)
-        or finder_for(initial)
+    if is_session() then
+        local initial_width = layout.initial_width(preview_settings(), preview_context(opts))
+        picker_opts.finder = finder_for(initial, {
+            available_width = initial_width,
+            result_width = initial_width,
+        })
+    else
+        -- List once the actual result width is known, without a second provider scan.
+        picker_opts.finder = require("telescope.finders").new_table({ results = {} })
+    end
     if opts.get_status_text == nil then
         picker_opts.get_status_text = function()
             local mode = vim.fn.mode(1)
             local hint = help.footer("regular", mode, {}, help_options)
             local status = picker and picker._sess_action_status
                 or picker and picker.finder and picker.finder._sess_listing
-            local tab_hint = path_mode and "<Tab> complete path" or "<Tab> contexts"
+            local parts = { status or "" }
+            if context_key() == "wt" then
+                local value = picker and selected_value()
+                local data = value and value.data
+                if data and data.repo == worktree_repo and data.prompt == current_line() then
+                    parts[#parts + 1] = data.row.kind == "worktree" and "<CR> Open"
+                        or "<CR> Review creation"
+                end
+                parts[#parts + 1] = "<C-r> Refresh"
+            else
+                if context_key() == "ws" then
+                    parts[#parts + 1] = "<CR> Switch"
+                end
+                parts[#parts + 1] = path_mode and "<Tab> complete path" or "<Tab> contexts"
+            end
+            parts[#parts + 1] = hint or ""
             return table.concat(
                 vim.tbl_filter(function(part)
                     return part ~= ""
-                end, { status or "", tab_hint, hint or "" }),
+                end, parts),
                 "  "
             )
         end
@@ -532,12 +607,9 @@ local function make_picker(opts)
             end
         end
         if context_key() == "wt" then
-            return { prompt = prompt, updated_finder = finder_for(prompt) }
+            return { prompt = prompt, updated_finder = finder_for(prompt, display_options()) }
         end
-        if not is_session() then
-            return { prompt = prompt }
-        end
-        if path.is_path(prompt) then
+        if is_directory_query(prompt) then
             invalidate_hydration()
             local updated_finder = directory_finder(prompt, display_options())
             selection.queue(picker, updated_finder, path_selection_key(prompt, picker))
@@ -549,7 +621,7 @@ local function make_picker(opts)
             path_mode = false
             picker._sess_path_mode = false
             picker._sess_directory_context = nil
-            local updated_finder = session_finder(display_options(), true)
+            local updated_finder = finder_for(prompt, display_options(), true)
             selection.queue(picker, updated_finder, selection.current_key(picker))
             return { prompt = prompt, updated_finder = updated_finder }
         end
@@ -571,7 +643,7 @@ local function make_picker(opts)
         picker:refresh(finder, { reset_prompt = false })
     end
 
-    local function selected_value()
+    selected_value = function()
         local selected
         if picker.get_selection then
             selected = picker:get_selection()
@@ -579,7 +651,11 @@ local function make_picker(opts)
             selected = action_state.get_selected_entry()
         end
         local value = selected and selected.value
-        if not value or (value.provider or "ss") ~= context_key() then
+        if
+            not value
+            or (value.provider or "ss") ~= context_key()
+            or (value.directory == true) ~= path_mode
+        then
             return nil
         end
         return value
@@ -645,20 +721,28 @@ local function make_picker(opts)
         if context_key() == "wt" then
             return run_worktree_action(buf, value, false)
         end
-        if is_session() then
-            local available, err
-            if value.directory then
-                available = path.normalize_existing(value.path) == value.path
-                err = "selected directory is no longer available"
-            else
-                local found, failure, item = api.session.get(value)
-                available = found and item.metadata.created_at == value.metadata.created_at
-                err = failure or "selected session changed"
+        if value.directory then
+            if path.normalize_existing(value.path) ~= value.path then
+                log.error("selected directory is no longer available")
+                return refresh_view(current_line())
             end
-            if available then
+            if is_session() then
                 return actions.enter(buf)
             end
-            log.error(err)
+            telescope_actions.close(buf)
+            local ok, err, _, diagnostics = api.workspace.switch(value.path)
+            log.diagnostics(diagnostics)
+            if not ok then
+                log.error(err)
+            end
+            return
+        end
+        if is_session() then
+            local found, failure, item = api.session.get(value)
+            if found and item.metadata.created_at == value.metadata.created_at then
+                return actions.enter(buf)
+            end
+            log.error(failure or "selected session changed")
             return refresh_view(current_line())
         end
         local provider = providers.by_key[context_key()]
@@ -696,7 +780,7 @@ local function make_picker(opts)
         for _, mode in ipairs({ "i", "n" }) do
             local common = {
                 ["<Tab>"] = function(buf)
-                    if is_session() and path.is_path(current_line()) then
+                    if is_directory_query(current_line()) then
                         return complete_selected_directory(buf)
                     end
                     switch(query.cycle(context, 1))
@@ -743,7 +827,7 @@ local function make_picker(opts)
                         if is_session() and not query.split(current_line()) then
                             return session_action(mode, binding, buf)
                         end
-                    elseif mode == "i" then
+                    elseif binding == "<C-n>" or mode == "i" then
                         return move(buf)
                     else
                         vim.api.nvim_feedkeys(vim.keycode(binding), "in", false)
@@ -808,7 +892,7 @@ local function make_picker(opts)
                         help.show(
                             buf,
                             "regular",
-                            is_session() and mappings or {},
+                            mappings,
                             help_options,
                             context_key(),
                             providers.by_key[context_key()]
@@ -845,7 +929,6 @@ local function make_picker(opts)
     end
     -- A caller's explicit previewer, including false, wins over the generated
     -- Sess previewer. The generated value is only a fallback when omitted.
-    local configured_previewer
     if opts.previewer ~= nil then
         -- tbl_deep_extend recursively copies table-valued previewers. Restore
         -- the explicit object so Telescope receives exactly what the caller
@@ -857,7 +940,32 @@ local function make_picker(opts)
         configured_previewer = generated_previewer
     end
 
+    if context_key() == "ws" and opts.previewer == nil then
+        picker_opts.previewer = false
+    end
     picker = pickers.new(picker_opts)
+    if
+        generated_previewer
+        and opts.previewer == nil
+        and picker.all_previewers
+        and #picker.all_previewers == 0
+    then
+        -- A previewer mounted later still needs Telescope's normal teardown.
+        picker.all_previewers[1] = generated_previewer
+    end
+    regular_prompt_title = picker.prompt_title
+    update_worktree_title()
+    if opts.get_status_text == nil and picker.set_selection and picker.get_status_updater then
+        -- Telescope updates the prompt status when results change, not when
+        -- the cursor moves between rows with different actions.
+        local set_selection = picker.set_selection
+        picker.set_selection = function(self, row)
+            set_selection(self, row)
+            if context_key() == "wt" then
+                self:get_status_updater(self.prompt_win, self.prompt_bufnr)()
+            end
+        end
+    end
     regular_sorting, regular_selection, regular_scroller =
         picker.sorting_strategy, picker.selection_strategy, picker.scroller
     worktree_scroller = regular_scroller
@@ -869,6 +977,9 @@ local function make_picker(opts)
     selection.attach(picker)
     picker._sess_context = context_key()
     picker._sess_context_generation = context_generation
+    picker._sess_path_mode = path_mode
+    picker._sess_directory_context = initial_directory_context
+    initial_directory_context = nil
     picker._sess_help_kind = "regular"
     picker._sess_help_mappings = mappings
     picker._sess_help_options = help_options
@@ -876,16 +987,19 @@ local function make_picker(opts)
     picker._sess_sort_mode = search_options.sort or "default"
     picker:find()
     install_hydration_close_hooks()
-    local preview_config = config.values.preview or {}
-    update_preview_layout(picker, configured_previewer, preview_config, opts.previewer ~= nil)
+    sync_preview()
     if context_key() == "wt" then
         discover_worktrees()
-        refresh_view(initial)
-    elseif is_session() and type(picker.refresh) == "function" then
+    end
+    if type(picker.refresh) == "function" then
         refresh_preserving_selection(finder_for(initial, display_options(), not path_mode))
     end
     picker._sess_layout_stop = layout.on_resize(picker, function(width, result_width)
-        update_preview_layout(picker, configured_previewer, preview_config, opts.previewer ~= nil)
+        local before = picker.previewer
+        sync_preview()
+        if before ~= picker.previewer then
+            width, result_width = nil, nil
+        end
         local prompt = action_state.get_current_line and current_line() or initial
         refresh_preserving_selection(finder_for(prompt, display_options(width, result_width), true))
     end)

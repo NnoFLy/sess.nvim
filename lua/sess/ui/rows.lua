@@ -13,14 +13,7 @@ local function text(value)
     return value == nil and "" or tostring(value)
 end
 
-local function display_path(value, style)
-    if style == "full" then
-        return text(value)
-    elseif style == "relative" then
-        return vim.fn.fnamemodify(text(value), ":~:.")
-    end
-    return path.display(value) or ""
-end
+local display_path = display.format_path
 
 local function copy(value)
     if type(value) ~= "table" then

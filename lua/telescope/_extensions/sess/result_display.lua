@@ -1,0 +1,121 @@
+local display = require("sess.ui.display")
+local icons = require("sess.ui.icons")
+
+local M = {}
+
+function M.highlighted(parts, text)
+    if type(parts) ~= "table" then
+        return text
+    end
+    -- Sess fits rows in screen cells; Telescope's highlight offsets are bytes.
+    local highlights = {}
+    local offset = 0
+    for _, part in ipairs(parts) do
+        if part.highlight then
+            local length = #part.text:gsub("%s+$", "")
+            if length > 0 then
+                highlights[#highlights + 1] = { { offset, offset + length }, part.highlight }
+            end
+        end
+        offset = offset + #part.text
+    end
+    if #highlights == 0 then
+        return text
+    end
+    return function()
+        return text, highlights
+    end
+end
+
+function M.workspace(anchor, current, detail)
+    local name = vim.fs.basename(anchor)
+    return {
+        name = name ~= "" and name or anchor,
+        path = vim.fs.dirname(anchor),
+        state = current and "current" or "inactive",
+        detail = detail,
+    }
+end
+
+local function pad(text, width)
+    return text .. string.rep(" ", width - display.display_width(text))
+end
+
+--- Render the same compact columns for non-session results: state, name, context, detail.
+--- Only display values are abbreviated; action payloads and search text stay intact.
+function M.columns(items, options)
+    local symbols = icons.for_display(options)
+    local highlights = options.highlights or {}
+    local ellipsis = vim.o.ambiwidth == "double" and "." or symbols.ellipsis
+    local max_name, max_context, max_detail, marker_width = 0, 0, 0, 0
+    local formatted = {}
+    for key, item in pairs(items) do
+        local name = vim.fn.strtrans(item.name)
+        local context = display.format_path(item.path, options.path_style)
+        if item.owner then
+            context = context ~= "" and (item.owner .. " " .. symbols.separator .. " " .. context)
+                or item.owner
+        end
+        context = vim.fn.strtrans(context)
+        local detail = vim.fn.strtrans(item.detail or "")
+        local marker = symbols.state[item.state] or ""
+        max_name = math.max(max_name, display.display_width(name))
+        max_context = math.max(max_context, display.display_width(context))
+        max_detail = math.max(max_detail, display.display_width(detail))
+        marker_width = math.max(marker_width, display.display_width(marker))
+        formatted[key] = { name = name, context = context, detail = detail, marker = marker }
+    end
+
+    local width = math.max(0, options.available_width or vim.o.columns)
+    if width <= marker_width + 1 then
+        marker_width = 0
+    end
+    local content_width = width - (marker_width > 0 and marker_width + 1 or 0)
+    local name_width =
+        math.min(max_name, math.max(16, math.floor(content_width / 2)), content_width)
+    local detail_width = max_detail
+    if name_width + 2 + detail_width > content_width then
+        detail_width = 0
+    end
+    local context_width = math.min(
+        max_context,
+        content_width - name_width - (detail_width > 0 and detail_width + 2 or 0) - 2
+    )
+    if context_width < math.min(8, max_context) then
+        context_width = 0
+    end
+    if context_width <= 0 then
+        name_width =
+            math.min(max_name, content_width - (detail_width > 0 and detail_width + 2 or 0))
+    end
+
+    return function(key)
+        local item, value = items[key], formatted[key]
+        local parts = {}
+        local function add(text, highlight)
+            parts[#parts + 1] = { text = text, highlight = highlight }
+        end
+        if marker_width > 0 then
+            add(pad(value.marker, marker_width) .. " ", highlights[item.state])
+        end
+        local name = display.truncate_middle(value.name, name_width, ellipsis)
+        local show_context = context_width > 0 and value.context ~= ""
+        local show_detail = detail_width > 0 and value.detail ~= ""
+        add((show_context or show_detail) and pad(name, name_width) or name, highlights.name)
+        if show_context or show_detail and context_width > 0 then
+            local context = display.truncate_middle(value.context, context_width, ellipsis)
+            add("  ")
+            add(show_detail and pad(context, context_width) or context, highlights.cwd)
+        end
+        if show_detail then
+            add("  ")
+            add(value.detail, highlights[item.detail_highlight or "metadata"] or highlights.cwd)
+        end
+        local text = table.concat(vim.tbl_map(function(part)
+            return part.text
+        end, parts))
+        return M.highlighted(parts, text)
+    end
+end
+
+return M

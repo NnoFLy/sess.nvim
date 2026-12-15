@@ -52,46 +52,8 @@ fixture.equal({ "unsaved" }, vim.api.nvim_buf_get_lines(file, 0, -1, false))
 assert(vim.bo[file].modified and vim.bo[file].bufhidden == "wipe")
 fixture.equal({ -1 }, vim.fn.jobwait({ job }, 0))
 
--- Switch back through the command's Telescope picker. Selection must use the
--- absolute anchor (not the displayed label) after closing the prompt.
-local picker, select, entry
-package.loaded.telescope = {}
-package.loaded["telescope.finders"] = {
-    new_table = function(spec)
-        fixture.equal({ alpha }, spec.results)
-        entry = spec.entry_maker(alpha)
-        return spec
-    end,
-}
-package.loaded["telescope.config"] = { values = { generic_sorter = function() end } }
-package.loaded["telescope.pickers"] = {
-    new = function(_, spec)
-        return {
-            find = function()
-                picker = spec
-            end,
-        }
-    end,
-}
-package.loaded["telescope.actions"] = {
-    select_default = {
-        replace = function(_, action)
-            select = action
-        end,
-    },
-    close = function(prompt)
-        fixture.equal(42, prompt)
-        fixture.equal(beta, state.get_workspace_anchor())
-    end,
-}
-package.loaded["telescope.actions.state"] = {
-    get_selected_entry = function()
-        return entry
-    end,
-}
-vim.cmd("Sess workspace")
-assert(picker and picker.attach_mappings(42))
-select()
+-- Switch back through the explicit directory command, without Telescope.
+vim.cmd("Sess workspace " .. vim.fn.fnameescape(alpha))
 fixture.equal({ a }, ids())
 fixture.equal(2, #vim.fn.win_findbuf(file) + #vim.fn.win_findbuf(terminal))
 fixture.equal({ -1 }, vim.fn.jobwait({ job }, 0))

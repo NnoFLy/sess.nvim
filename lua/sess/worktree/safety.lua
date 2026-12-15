@@ -32,8 +32,9 @@ local function fail(message)
     error(message, 0)
 end
 
-local function check_resources(root, registered_path)
-    local function inspect(value, resource)
+local function check_resources(root, registered_path, approved_buffers)
+    local clean_buffers = {}
+    local function inspect(value, resource, on_use)
         if value == nil then
             return
         end
@@ -41,14 +42,19 @@ local function check_resources(root, registered_path)
         if not lexical then
             fail("cannot verify the path of " .. resource)
         end
-        if below(lexical, root) or below(lexical, registered_path) then
-            fail(resource .. " uses the worktree: " .. value)
+        local uses_worktree = below(lexical, root) or below(lexical, registered_path)
+        if not uses_worktree then
+            local real = physical(value)
+            if not real then
+                fail("cannot verify the path of " .. resource .. ": " .. value)
+            end
+            uses_worktree = below(real, root)
         end
-        local real = physical(value)
-        if not real then
-            fail("cannot verify the path of " .. resource .. ": " .. value)
-        end
-        if below(real, root) then
+        if not uses_worktree then
+            return
+        elseif on_use then
+            on_use()
+        else
             fail(resource .. " uses the worktree: " .. value)
         end
     end
@@ -139,7 +145,8 @@ local function check_resources(root, registered_path)
 
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
         local name = vim.api.nvim_buf_get_name(buf)
-        if vim.bo[buf].buftype == "terminal" then
+        local buftype = vim.bo[buf].buftype
+        if buftype == "terminal" then
             if not views.is_managed(buf) then
                 local job = vim.b[buf].terminal_job_id
                 local status = job and vim.fn.jobwait({ job }, 0)[1]
@@ -159,12 +166,21 @@ local function check_resources(root, registered_path)
                     fail("cannot verify whether terminal " .. buf .. " is still running")
                 end
             end
-        elseif path.is_absolute(name) then
-            inspect(name, "buffer " .. buf)
-        else
-            local file = name:match("^[%w+.-]+://(/.*)$")
-            if file then
-                inspect(file, "buffer " .. buf)
+        elseif buftype ~= "nofile" then
+            local resource = "buffer " .. buf
+            if buftype == "" and path.is_absolute(name) then
+                inspect(name, resource, function()
+                    if vim.bo[buf].modified then
+                        fail("modified " .. resource .. " uses the worktree: " .. name)
+                    end
+                    if approved_buffers and approved_buffers[buf] ~= name then
+                        fail(resource .. " uses the worktree and was not confirmed: " .. name)
+                    end
+                    clean_buffers[buf] = name
+                end)
+            else
+                local file = path.is_absolute(name) and name or name:match("^[%w+.-]+://(/.*)$")
+                inspect(file, resource)
             end
         end
     end
@@ -205,19 +221,20 @@ local function check_resources(root, registered_path)
             inspect(by_id[id], "registered agent's session")
         end
     end
+    return clean_buffers
 end
 
-function M.check(row)
+function M.check(row, approved_buffers)
     local root = uv.fs_realpath(row.path)
     local registered_path = path.normalize_absolute(row.path)
     if not root or not registered_path then
         return nil, "cannot inspect the worktree directory: " .. row.path
     end
-    local ok, err = pcall(check_resources, root, registered_path)
+    local ok, result = pcall(check_resources, root, registered_path, approved_buffers)
     if not ok then
-        return nil, tostring(err)
+        return nil, tostring(result)
     end
-    return true
+    return true, nil, result
 end
 
 return M

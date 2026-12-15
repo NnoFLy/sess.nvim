@@ -45,10 +45,11 @@ assert(
 )
 vim.cmd("Sess sidebar")
 assert(#errors == 0)
-vim.cmd("Sess")
-assert(errors[#errors]:find("requires telescope.nvim"))
-vim.cmd("Sess workspace")
-assert(errors[#errors]:find("Sess ws:"))
+for _, command in ipairs({ "Sess", "Sess workspace", "Sess worktree" }) do
+    local before = #errors
+    vim.cmd(command)
+    assert(#errors == before + 1 and errors[#errors]:find("requires telescope.nvim"))
+end
 vim.cmd("Sess restore")
 assert(errors[#errors]:find("Sess trash:"))
 
@@ -74,9 +75,18 @@ for _, text in ipairs({
     fixture.equal(text, requests[#requests])
 end
 
+for _, route in ipairs({ { "workspace", "ws:" }, { "worktree", "wt:" } }) do
+    local subcommand, prefix = route[1], route[2]
+    local first_request = #requests + 1
+    vim.cmd("Sess " .. subcommand)
+    vim.cmd("Sess " .. prefix)
+    fixture.equal({ prefix, prefix }, vim.list_slice(requests, first_request))
+end
+
 local completions = vim.fn.getcompletion("Sess ", "cmdline")
 for _, prefix in ipairs(expected) do
     assert(vim.list_contains(completions, prefix))
 end
 assert(vim.list_contains(completions, "workspace"))
+assert(vim.list_contains(completions, "worktree"))
 assert(not vim.list_contains(completions, "list") and not vim.list_contains(completions, "terms"))

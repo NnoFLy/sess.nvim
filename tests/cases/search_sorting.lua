@@ -312,18 +312,19 @@ local regular_finder = hydrated_finder
 local previous_entry_display = package.loaded["telescope.pickers.entry_display"]
 package.loaded["telescope.pickers.entry_display"] = {
     create = function()
-        return function(values)
-            return values
+        return function()
+            error("no Telescope layout for the current buffer (keymap help)")
         end
     end,
 }
 local regular_entry = regular_finder.entry_maker(regular_finder.results[1])
 assert(type(regular_entry.display) == "function")
-local rendered_parts = regular_entry.display()
+local rendered, highlights = regular_entry.display()
 local name_highlight
-for _, part in ipairs(rendered_parts) do
-    if part[1]:find("frontend", 1, true) then
-        name_highlight = part[2]
+for _, highlight in ipairs(highlights) do
+    local range = highlight[1]
+    if rendered:sub(range[1] + 1, range[2]) == "frontend" then
+        name_highlight = highlight[2]
         break
     end
 end

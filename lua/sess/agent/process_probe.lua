@@ -85,31 +85,38 @@ function M.identify(value)
     return identify_token(value:match("^%s*([^%s%z]+)"))
 end
 
-local function values(command)
+local function values(command, allow_prefix)
     if type(command) == "table" then
         local result = {}
-        local bytes = 0
-        for key in pairs(command) do
-            if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > #command then
-                return nil, probe_diagnostic("process command argv is malformed")
+        local bytes, count = 0, #command
+        local function truncated(message)
+            return allow_prefix and result or nil, probe_diagnostic(message)
+        end
+        if count <= MAX_COMMAND_TOKENS then
+            for key in pairs(command) do
+                if type(key) ~= "number" or key % 1 ~= 0 or key < 1 or key > count then
+                    return nil, probe_diagnostic("process command argv is malformed")
+                end
             end
+        elseif not allow_prefix then
+            return truncated("process command argv was truncated")
         end
-        if #command > MAX_COMMAND_TOKENS then
-            return nil, probe_diagnostic("process command argv was truncated")
-        end
-        for index = 1, #command do
+        for index = 1, math.min(count, MAX_COMMAND_TOKENS) do
             local value = command[index]
             if type(value) ~= "string" then
                 return nil, probe_diagnostic("process command argv contains a malformed token")
             end
             bytes = bytes + #value
             if #value > MAX_TOKEN_BYTES then
-                return nil, probe_diagnostic("process command argv token is too long")
+                return truncated("process command argv token is too long")
             end
             if bytes > MAX_COMMAND_BYTES then
-                return nil, probe_diagnostic("process command argv was truncated")
+                return truncated("process command argv was truncated")
             end
             result[#result + 1] = value
+        end
+        if count > MAX_COMMAND_TOKENS then
+            return truncated("process command argv was truncated")
         end
         return result
     end
@@ -134,10 +141,10 @@ local function values(command)
     return result
 end
 
-function M.command_agent(command)
-    local parts, parse_diagnostic = values(command)
-    if parse_diagnostic then return nil, parse_diagnostic end
-    if #parts == 0 then return nil end
+local function agent_from_parts(parts, incomplete)
+    if #parts == 0 then
+        return nil, incomplete
+    end
     local executable = basename(parts[1]):lower()
     local agent = identify_token(parts[1])
     if agent then return agent end
@@ -221,6 +228,7 @@ function M.command_agent(command)
                 return index
             end
         end
+        return index
     end
 
     local command_index
@@ -246,8 +254,11 @@ function M.command_agent(command)
         end
         command_index = next_command(2, mode)
     end
-    if not command_index or command_index > #parts then
+    if not command_index then
         return nil
+    end
+    if command_index > #parts then
+        return nil, incomplete
     end
 
     local candidate = identify_token(parts[command_index])
@@ -258,12 +269,31 @@ function M.command_agent(command)
     if wrappers[nested] then
         local nested_parts = {}
         for index = command_index, #parts do nested_parts[#nested_parts + 1] = parts[index] end
-        return M.command_agent(nested_parts)
+        return agent_from_parts(nested_parts, incomplete)
     end
     return nil
 end
 
-local function read_file(path)
+local function command_agent(command, allow_prefix, read_diagnostic)
+    local parts, incomplete = values(command, allow_prefix)
+    if not parts then
+        return nil, incomplete
+    end
+    return agent_from_parts(parts, incomplete or read_diagnostic)
+end
+
+function M.command_agent(command)
+    return command_agent(command, false)
+end
+
+local function discovery_command_agent(command, read_diagnostic)
+    -- Job discovery only needs the structural command position. An oversized
+    -- payload after that position does not make the identity probe incomplete.
+    -- Foreground verification continues to require fully validated argv.
+    return command_agent(command, true, read_diagnostic)
+end
+
+local function read_file(path, allow_prefix)
     local fd = vim.uv.fs_open(path, "r", 0)
     if not fd then
         return nil
@@ -271,20 +301,26 @@ local function read_file(path)
     local raw = vim.uv.fs_read(fd, MAX_COMMAND_BYTES + 1, 0)
     vim.uv.fs_close(fd)
     if raw and #raw > MAX_COMMAND_BYTES then
-        return nil, probe_diagnostic("process file contents were truncated")
+        return allow_prefix and raw:sub(1, MAX_COMMAND_BYTES) or nil,
+            probe_diagnostic("process file contents were truncated")
     end
     return raw
 end
 
-local function read_argv(pid)
-    local raw, diagnostic = read_file("/proc/" .. pid .. "/cmdline")
+local function read_argv(pid, allow_prefix)
+    local raw, diagnostic = read_file("/proc/" .. pid .. "/cmdline", allow_prefix)
+    if diagnostic and raw then
+        -- Drop any argument cut by the byte limit. A partial script path or
+        -- executable name is not evidence of an agent.
+        raw = raw:match("^(.*%z)")
+    end
     if not raw or raw == "" then
         return nil, diagnostic
     end
     if raw:sub(-1) ~= "\0" then
         return nil, probe_diagnostic("process argv is not NUL-terminated")
     end
-    return vim.split(raw:sub(1, -2), "\0", { plain = true })
+    return vim.split(raw:sub(1, -2), "\0", { plain = true }), diagnostic
 end
 
 local function valid_pid(pid)
@@ -301,7 +337,7 @@ function M.process(pid)
         -- Supplement the bounded process record with /proc cmdline when it is
         -- available so wrapper-launched agents can still be identified.
         if process.cmdline == nil and process.cmd == nil then
-            local command, read_diagnostic = read_argv(pid)
+            local command, read_diagnostic = read_argv(pid, true)
             if command then
                 process.cmdline = command
             end
@@ -312,12 +348,15 @@ function M.process(pid)
         process.executable = vim.uv.fs_readlink("/proc/" .. pid .. "/exe")
         return process
     end
-    local command, read_diagnostic = read_argv(pid)
-    if read_diagnostic then
+    local command, read_diagnostic = read_argv(pid, true)
+    if not command and read_diagnostic then
         return nil, read_diagnostic
     end
     local executable = vim.uv.fs_readlink("/proc/" .. pid .. "/exe")
-    return (command or executable) and { cmdline = command, executable = executable } or nil
+    if not command and not executable then
+        return nil
+    end
+    return { cmdline = command, executable = executable, cmdline_diagnostic = read_diagnostic }
 end
 
 function M.children(pid)
@@ -487,13 +526,14 @@ function M.tree_agent(pid, resolve_client)
         visited = visited + 1
         local process, process_diagnostic = M.process(current)
         add_diagnostic(process_diagnostic)
-        local agent, command_diagnostic
         if process then
             local command = process.cmdline or process.cmd
+            local agent
+            local command_diagnostic = process.cmdline_diagnostic
             if command then
-                agent, command_diagnostic = M.command_agent(command)
+                agent, command_diagnostic = discovery_command_agent(command, command_diagnostic)
             end
-            add_diagnostic(command_diagnostic or process.cmdline_diagnostic)
+            add_diagnostic(command_diagnostic)
             agent = agent or identify_token(process.executable) or identify_token(process.name)
             if agent then
                 return agent
@@ -507,12 +547,17 @@ function M.tree_agent(pid, resolve_client)
                     and basename(command[1]) == "tmux"
                 )
             if follow_client and tmux and client_probes < MAX_TMUX_CLIENT_PROBES then
-                client_probes = client_probes + 1
-                local pane = resolve_client(current, command)
-                if pane then
-                    -- Follow one client into its active pane. The pane's tree
-                    -- can contain another tmux client with a different screen.
-                    return visit(pane.pid, depth + 1, false), pane
+                if process.cmdline_diagnostic then
+                    -- A partial command line cannot establish the client's socket.
+                    add_diagnostic(process.cmdline_diagnostic)
+                else
+                    client_probes = client_probes + 1
+                    local pane = resolve_client(current, command)
+                    if pane then
+                        -- Follow one client into its active pane. The pane's tree
+                        -- can contain another tmux client with a different screen.
+                        return visit(pane.pid, depth + 1, false), pane
+                    end
                 end
             end
         end
@@ -543,7 +588,7 @@ function M.job_agent(job_id, resolve_client)
         if info.status and info.status ~= "run" and info.status ~= "running" then
             return nil
         end
-        local agent, command_diagnostic = M.command_agent(info.cmd)
+        local agent, command_diagnostic = discovery_command_agent(info.cmd)
         diagnostic = command_diagnostic
         if agent then
             return agent, diagnostic

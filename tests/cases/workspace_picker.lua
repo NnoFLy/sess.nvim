@@ -34,13 +34,43 @@ local by_anchor = {}
 for _, entry in ipairs(entries) do
     by_anchor[entry.record.anchor] = entry
 end
-local selected = by_anchor[two]
-assert(api.workspace.available(two, selected.identity))
+package.loaded["telescope.finders"] = {
+    new_table = function(spec)
+        return spec
+    end,
+}
+local providers = require("telescope._extensions.sess.providers")
+local function result_for(finder, anchor)
+    for _, entry in ipairs(finder.results) do
+        local result = finder.entry_maker(entry)
+        if result.value.id == anchor then
+            return result
+        end
+    end
+    error("missing workspace row: " .. anchor)
+end
+
+local finder = providers.finder("ws", { available_width = 100 })
+fixture.equal("Listing warnings", finder._sess_listing)
+local result = result_for(finder, two)
+assert(result.display:match("^· two%s+"))
+assert(result.display:find(vim.fs.dirname(two), 1, true))
+assert(result.display:find("2 sessions", 1, true))
+assert(not result.display:find(b.metadata.name .. ", ", 1, true))
+fixture.equal(b.metadata.name .. " " .. a.metadata.name, result.search_fields.session)
+local selected = result.value.data
+local provider = providers.by_key.ws
+assert(provider.available(selected))
+assert(
+    table
+        .concat(provider.preview(selected), "\n")
+        :find(a.metadata.name .. " (opens focused)", 1, true)
+)
 
 -- Park the outgoing layout and preserve modified, non-file buffers.
 local buf = vim.api.nvim_get_current_buf()
 vim.api.nvim_buf_set_lines(buf, 0, -1, false, { "unsaved work" })
-local switched, switch_err = api.workspace.switch_saved(two, selected.identity)
+local switched, switch_err = provider.enter(selected)
 assert(switched, switch_err)
 fixture.equal(
     { b.id, a.id },
@@ -50,6 +80,9 @@ fixture.equal(
 )
 assert(api.state.current().id == a.id)
 assert(api.state.prev().id == b.id)
+local active = result_for(providers.finder("ws", { ascii_fallback = true }), two)
+assert(active.display:match("^%* two%s+"), "current workspace must not follow the focused session")
+fixture.equal(result.ordinal, active.ordinal)
 assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified)
 assert(state.get_view(c.id) ~= nil)
 
@@ -77,6 +110,8 @@ fixture.equal({
     active = {},
 }, observed)
 assert(#api.state.active() == 0 and not api.state.current())
+local active_empty = result_for(providers.finder("ws", { available_width = 100 }), empty)
+assert(active_empty.display:match("^● empty%s+.*0 sessions$"))
 assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified)
 assert(not state.get_writable_workspace_anchor(), "opt-out must also cover manual switches")
 

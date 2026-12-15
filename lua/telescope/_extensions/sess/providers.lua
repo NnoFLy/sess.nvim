@@ -1,6 +1,8 @@
 local api = require("sess.api")
 local finders = require("telescope.finders")
+local result_display = require("telescope._extensions.sess.result_display")
 local log = require("sess.log")
+local state = require("sess.state")
 local worktree = require("sess.worktree")
 local search = require("sess.ui.search")
 
@@ -8,10 +10,16 @@ local function label(session)
     return session.metadata.name .. " · " .. session.metadata.cwd
 end
 
-local function row(id, name, detail, fields, value)
+local function row(id, name, detail, fields, value, columns)
     fields.name = fields.name or name
     fields.cwd = fields.cwd or ""
-    return { id = id, name = name, detail = detail, fields = fields, data = value }
+    return {
+        id = id,
+        ordinal = name .. "  " .. detail .. " " .. (fields.info or ""),
+        fields = fields,
+        data = value,
+        columns = columns,
+    }
 end
 
 local function terminal_name(entry)
@@ -33,11 +41,23 @@ local providers = {
         list = api.terminal.list,
         entry = function(entry)
             local name, owner = terminal_name(entry), entry.session
-            return row(terminal_id(entry), name, label(owner), {
-                command = name,
-                session = owner.metadata.name,
-                cwd = owner.metadata.cwd,
-            }, entry)
+            return row(
+                terminal_id(entry),
+                name,
+                label(owner),
+                {
+                    command = name,
+                    session = owner.metadata.name,
+                    cwd = owner.metadata.cwd,
+                },
+                entry,
+                {
+                    name = entry.kind == "builtin" and name:match("^term://.*//%d+:(.+)$") or name,
+                    owner = owner.metadata.name,
+                    path = owner.metadata.cwd,
+                    detail = entry.kind == "persistent" and "tmux" or "Neovim",
+                }
+            )
         end,
         preview = function(entry)
             local lines =
@@ -73,10 +93,22 @@ local providers = {
                 return entry.names[id] or id
             end, record.active_ids)
             local detail = #members == 0 and "Empty workspace" or table.concat(members, ", ")
-            return row(record.anchor, record.anchor, detail, {
-                cwd = record.anchor,
-                session = table.concat(members, " "),
-            }, entry)
+            local count = #members .. (#members == 1 and " session" or " sessions")
+            return row(
+                record.anchor,
+                record.anchor,
+                detail,
+                {
+                    cwd = record.anchor,
+                    session = table.concat(members, " "),
+                },
+                entry,
+                result_display.workspace(
+                    record.anchor,
+                    record.anchor == state.get_workspace_anchor(),
+                    count
+                )
+            )
         end,
         preview = function(entry)
             local record = entry.record
@@ -88,7 +120,7 @@ local providers = {
                 lines[#lines + 1] = ("%d. %s%s"):format(
                     i,
                     entry.names[id] or id,
-                    id == record.current_id and " (current)" or ""
+                    id == record.current_id and " (opens focused)" or ""
                 )
             end
             if #record.active_ids > 0 and not record.current_id then
@@ -109,10 +141,21 @@ local providers = {
         list = api.session.list_deleted,
         entry = function(entry)
             local deleted = os.date("%Y-%m-%d %H:%M:%S", entry.deleted_at)
-            return row(entry.key, entry.metadata.name, entry.metadata.cwd .. " · " .. deleted, {
-                cwd = entry.metadata.cwd,
-                deleted = deleted,
-            }, entry)
+            return row(
+                entry.key,
+                entry.metadata.name,
+                entry.metadata.cwd .. " · " .. deleted,
+                {
+                    cwd = entry.metadata.cwd,
+                    deleted = deleted,
+                },
+                entry,
+                {
+                    name = entry.metadata.name,
+                    path = entry.metadata.cwd,
+                    detail = deleted:sub(1, 16),
+                }
+            )
         end,
         preview = function(entry)
             return {
@@ -143,7 +186,13 @@ local providers = {
                     cwd = owner.metadata.cwd,
                     info = agent.info,
                 },
-                entry
+                entry,
+                {
+                    name = agent.name,
+                    owner = owner.metadata.name,
+                    path = owner.metadata.cwd,
+                    detail = agent.status,
+                }
             )
         end,
         preview = function(entry)
@@ -174,11 +223,23 @@ local providers = {
                 return nil
             end
             local target = entry.session
-            return row(entry.mark .. ":" .. entry.id, "@" .. entry.mark, label(target), {
-                mark = "@" .. entry.mark,
-                name = target.metadata.name,
-                cwd = target.metadata.cwd,
-            }, entry)
+            return row(
+                entry.mark .. ":" .. entry.id,
+                "@" .. entry.mark,
+                label(target),
+                {
+                    mark = "@" .. entry.mark,
+                    name = target.metadata.name,
+                    cwd = target.metadata.cwd,
+                },
+                entry,
+                {
+                    name = target.metadata.name,
+                    path = target.metadata.cwd,
+                    detail = "@" .. entry.mark,
+                    detail_highlight = "mark",
+                }
+            )
         end,
         preview = function(entry)
             return {
@@ -208,13 +269,34 @@ local M = { by_key = providers }
 
 local worktree_fields = { branch = true, cwd = true, status = true }
 
-function M.worktree_finder(repo, prompt, status, search_options)
+function M.worktree_finder(repo, prompt, status, search_options, display_options)
     local rows = repo and worktree.rows(repo) or {}
     local filters = search.parse(prompt, search_options, worktree_fields)
     local new = repo and #filters == 0 and worktree.new_row(repo, prompt)
     if new then
         rows[#rows + 1] = new
     end
+    local columns = {}
+    for _, entry in ipairs(rows) do
+        local state_name = "new"
+        if entry.kind == "worktree" then
+            if entry.current then
+                state_name = "current"
+            elseif entry.active then
+                state_name = "active"
+            else
+                state_name = "inactive"
+            end
+        end
+        local detail = worktree.status(entry)
+        columns[entry] = {
+            name = entry.kind == "new" and entry.branch or worktree.label(entry),
+            state = state_name,
+            detail = (entry.kind == "local" or entry.kind == "remote") and detail .. " branch"
+                or detail,
+        }
+    end
+    local display = result_display.columns(columns, display_options or {})
     local rank = 0
     local finder = finders.new_table({
         results = rows,
@@ -223,19 +305,13 @@ function M.worktree_finder(repo, prompt, status, search_options)
             local name, detail = worktree.label(entry), worktree.status(entry)
             local cwd = entry.path or (worktree.destination_root(repo) .. "/" .. entry.branch)
             local branch = entry.branch and (entry.branch .. " " .. name) or (entry.oid or "")
-            local marker = ({
-                worktree = (entry.current or entry.active) and "◉" or "○",
-                remote = "↓",
-            })[entry.kind]
             return {
                 value = {
                     provider = "wt",
                     id = entry.path or entry.ref or ("new:" .. entry.branch),
                     data = { repo = repo, row = entry, prompt = prompt },
                 },
-                display = vim.fn.strtrans(
-                    (marker and marker .. " " or "") .. name .. "  " .. detail
-                ),
+                display = display(entry),
                 ordinal = table.concat({ name, branch, cwd, detail }, " "),
                 search_fields = { branch = branch, cwd = cwd, status = detail },
                 provider_fields = worktree_fields,
@@ -247,7 +323,7 @@ function M.worktree_finder(repo, prompt, status, search_options)
     return finder
 end
 
-function M.finder(key)
+function M.finder(key, display_options)
     local provider = providers[key]
     local called, ok, err, entries, diagnostics = pcall(provider.list)
     if not called then
@@ -261,18 +337,25 @@ function M.finder(key)
     for _, field in ipairs(provider.filters) do
         fields[field == "path" and "cwd" or field] = true
     end
+    local items, columns = {}, {}
+    for _, entry in ipairs(entries or {}) do
+        local item = provider.entry(entry)
+        if item then
+            items[entry], columns[entry] = item, item.columns
+        end
+    end
+    local display = result_display.columns(columns, display_options or {})
     local finder = finders.new_table({
         results = entries or {},
         entry_maker = function(entry)
-            local item = provider.entry(entry)
+            local item = items[entry]
             if not item then
                 return nil
             end
-            local text = item.name .. "  " .. item.detail
             return {
                 value = { provider = key, id = item.id, data = item.data },
-                display = vim.fn.strtrans(text),
-                ordinal = text .. " " .. (item.fields.info or ""),
+                display = display(entry),
+                ordinal = item.ordinal,
                 search_fields = item.fields,
                 provider_fields = fields,
             }

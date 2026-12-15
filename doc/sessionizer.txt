@@ -312,17 +312,19 @@ Commands                                                     *sess-commands*
     workspace membership is saved under the newly selected anchor when
     eligible. See |sess-resume| for partial restore and publication behavior.
 
-    Omit the directory to pick a saved workspace with Telescope. Use the
-    directory form to open a new workspace or to switch without Telescope.
+    Omit the directory to open the unified Workspaces picker (:Sess ws:).
+    Start its query with /, ./, ../ or ~/ to browse directories, including
+    ones without saved workspaces. Use the directory form to switch without
+    Telescope.
 
 :Sess worktree [target]                                 *:Sess-worktree*
-    Choose a Git worktree or branch without Telescope. With a target, use
-    an exact branch name, remote name/branch, full ref, or registered
-    absolute worktree path. Multiple exact matches open a chooser. If
-    nothing matches and the argument is a valid new branch name, offer
-    creation. Completion lists known targets and the remove subcommand.
-    The exact argument remove is reserved; a branch of that name remains
-    selectable through the chooser or wt:.
+    Omit the target to open the Worktrees picker (:Sess wt:).
+    To open a worktree without Telescope, pass an exact branch name,
+    remote name/branch, full ref, or registered absolute worktree path.
+    Multiple exact matches open a chooser. If a valid new branch name
+    has no match, Sess offers to create it.
+    Completion lists known targets and the remove subcommand. The argument
+    remove is reserved; use wt: to select a branch named remove.
 
 :Sess worktree remove                            *:Sess-worktree-remove*
     Choose an existing worktree and request removal. See |sess-worktrees|
@@ -902,10 +904,20 @@ filter is ordinary search text. Input is never run as an editor or shell
 command. Session matches by name rank above path-only hits. The full
 ordinal is available to custom session sorters.
 
+Press ? for the current context's cheat sheet. Actions appear once, with
+separate Insert and Normal bindings where they differ. Search lists filters;
+Contexts lists context shortcuts and prefixes; Picker keys lists controls
+such as <C-u> to clear the query. By default <C-n> and <C-p> select the next
+and previous items in both Insert and Normal mode. All shortcut sections put
+bindings below their descriptions when columns do not fit. Scroll with j
+and k; q or <Esc> closes help and restores focus and mode in the picker.
+
 Migrating: :Sess list, :Sess terms, :Sess terms all and the targetless
 :Sess restore picker shortcut have been removed. Use :Sess, :Sess term:
-and :Sess trash: instead. Use :Sess ws: to browse workspaces in the unified
-picker. The native sidebar and direct commands do not require Telescope.
+and :Sess trash: instead. :Sess workspace and :Sess worktree without
+arguments open the unified picker at ws: and wt:, respectively. The native
+sidebar and direct operations such as :Sess workspace {directory} and
+:Sess worktree {target} do not require Telescope.
 
 Git worktrees                                            *sess-worktrees*
 
@@ -917,11 +929,15 @@ detached checkouts, followed by available local and remote-only branches.
 Checked-out branches are not listed again. Remote refs come from local
 Git metadata. The browser does not fetch or change a checkout.
 
-Use :Sess wt:feat/auth to start with a query. <CR> acts on the highlighted
-row. <C-n> and <C-p> only move selection. <C-r> refreshes Git discovery
-without changing the query. A valid new branch name with no exact match
-adds a last row, + Create {name}. With failed discovery or invalid input no
-creation row is offered. Stale registrations are reported, not pruned.
+Use :Sess wt:feat/auth to start with a query. The row markers match Sessions:
+● is the current worktree, ○ is an active one, and · is another existing
+checkout. + indicates creation from an available branch or a new name.
+The same ASCII display settings apply. The prompt shows what <CR> will do
+for the selected row. Narrow windows keep the markers and hide the status.
+<C-n> and <C-p> only move selection. <C-r> refreshes Git discovery without
+changing the query. A valid new branch name with no exact match adds a last
+row, + {name}. With failed discovery or invalid input no creation row is
+offered. Stale registrations are reported, not pruned.
 
 Opening a worktree uses the standard directory session transition in the
 current workspace. An already-current session is left alone. To create a
@@ -939,16 +955,21 @@ action. If Git succeeds but opening the session fails, the error includes
 the created path. The branch and worktree remain; select that worktree to
 retry opening it. Directory session hooks and diagnostics still apply.
 
-<C-d> in Worktrees and |:Sess-worktree-remove| ask separately to remove an
-existing checkout, with Cancel as the default. Sess refuses the main,
-current, locked, dirty, stale or in-use worktree. Checks include untracked
-and ignored files, editor buffers and working directories, active sessions
-and parked views, registered agents, and observable local terminal and
-managed tmux workloads. If a workload cannot be inspected, Sess refuses
-removal rather than stopping it. Resolve the blocker and try again. These
-checks do not inspect arbitrary external editors or detached processes.
-Sess rechecks before running non-forced Git removal. The Git branch and
-any saved session snapshot remain even though the directory is gone.
+<C-d> in Worktrees and |:Sess-worktree-remove| ask before removing an
+existing checkout. If unmodified file buffers still refer to the checkout,
+Sess asks a second time and leaves those buffers open even though the files
+are removed from disk. Both prompts default to Cancel. Scratch buffers with
+'buftype' set to "nofile" do not block removal.
+
+Sess refuses main, current, locked, dirty or stale worktrees. It also checks
+untracked and ignored files, modified file buffers, working directories,
+active sessions and parked views, registered agents, and observable local
+terminal and managed tmux workloads. If a workload cannot be inspected,
+Sess refuses removal rather than stopping it. Resolve the blocker and try
+again. These checks do not inspect arbitrary external editors or detached
+processes. Sess rechecks before running non-forced Git removal, including
+for buffers not covered by the confirmations. The Git branch and any saved
+session snapshot remain even though the directory is gone.
 
 Find a session or directory ~
 
@@ -963,13 +984,16 @@ session or directory by identity. The prompt shows only the `? - help` hint
 by default. search.show_count and search.show_sort accept booleans for
 compatibility, but no longer show counts, filters or sort mode there.
 
-Start the prompt with ~/, /, ./ or ../ to browse immediate subdirectories.
-The picker includes a ./ row for the directory itself and accepts fuzzy
-child-directory matches. Command-line completion instead matches a prefix.
-Use <Tab> or <C-l> to complete the selected directory with a trailing slash
-without closing the picker. <Enter> loads or creates its session. Creating a
-session opens the default file explorer at the project root. Remove the path
-prefix to return to session search.
+In Sessions and Workspaces, start the prompt with ~/, /, ./ or ../ to browse
+immediate subdirectories. The picker includes a ./ row for the directory
+itself and accepts fuzzy child-directory matches. Command-line completion
+instead matches a prefix. Use <Tab> or <C-l> to complete the selected
+directory with a trailing slash without closing the picker.
+
+In Sessions, <Enter> loads or creates the directory's session. Creating a
+session opens the default file explorer at the project root. In Workspaces,
+<Enter> switches to the directory's workspace, even if it is not saved yet.
+Remove the path prefix to return to the current context's usual search.
 
 Display and preview ~
 
@@ -978,6 +1002,12 @@ result-window width and switches to compact below compact_width (positive
 integer, default 100). Rows measure screen cells and recompute on resize.
 Marks and names stay aligned for Unicode text. Long paths shorten from the
 middle; secondary labels turn into symbols or disappear when space is tight.
+
+Saved workspaces show their directory name, parent path and session count.
+The current workspace uses the same marker as the current session, even
+when it has no current session. The other contexts use compact, aligned
+columns for names, paths and per-context details. Display shortening does
+not change the values used for search or selection.
 
 Set display.icons to false or display.ascii_fallback to true for ASCII
 symbols. display.toggle_key is a non-empty key, false to disable the mapping,
@@ -991,8 +1021,10 @@ display.highlights can override Telescope group names for fields including
 current, active, inactive, new, mark, name, cwd and metadata. Sess uses
 plain text if Telescope's entry display module is unavailable.
 
+Workspaces have no preview pane by default. In other contexts,
 preview.enabled controls the pane, preview.width is a fraction of the picker
 width, and preview.min_width (default 80) hides it below that result width.
+An explicit Telescope previewer takes precedence.
 The options show_snapshot_summary, show_agents, show_editor_summary and
 show_action_hint control the snapshot summary, agent list, in-memory editor
 statistics and Enter hint separately. max_agents is a positive integer
@@ -1004,13 +1036,13 @@ probe failures appear as diagnostics.
 
 Actions ~
 
-    <Tab>                Next context, or complete a directory in Sessions.
+    <Tab>                Next context, or complete a directory when browsing.
     <S-Tab>              Previous context, even when browsing paths.
     <C-p>                Select the previous item.
     <C-u>                Clear the query without changing contexts.
     <BS>                 Return to Sessions on an empty query.
     <Enter>              Activate the selected row in the current context.
-    <C-l>                Complete a directory in Sessions.
+    <C-l>                Complete a directory in Sessions or Workspaces.
     <C-e>                Edit marks in the Marks context.
     ?                    Show prefixes and context-specific filters/actions.
 

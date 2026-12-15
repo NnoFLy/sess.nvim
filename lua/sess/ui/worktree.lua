@@ -118,13 +118,13 @@ function M.activate(repo, row, options)
     return confirm()
 end
 
-local function check_resources(row)
-    return require("sess.worktree.safety").check(row)
+local function check_resources(row, approved_buffers)
+    return require("sess.worktree.safety").check(row, approved_buffers)
 end
 
-local remove = scope.wrap(function(repo, row)
+local remove = scope.wrap(function(repo, row, approved_buffers)
     return git.remove(repo, row, function()
-        return check_resources(row)
+        return check_resources(row, approved_buffers)
     end)
 end, true)
 
@@ -137,8 +137,9 @@ function M.remove(repo, row, options)
         return finish(options, "failed", "session transition already in progress")
     end
     local ok, err = git.check_remove(repo, row)
+    local clean_buffers
     if ok then
-        ok, err = check_resources(row)
+        ok, err, clean_buffers = check_resources(row)
     end
     if not ok then
         return finish(options, "failed", err)
@@ -154,7 +155,20 @@ function M.remove(repo, row, options)
     if choice ~= 2 or not valid(options) then
         return finish(options, "cancelled")
     end
-    ok, err = remove(repo, row)
+    if next(clean_buffers) then
+        choice = vim.fn.confirm(
+            "Unmodified file buffers still refer to this worktree.\n"
+                .. "They will stay open, but the checkout files will be removed from disk.\n"
+                .. "Remove the worktree anyway?",
+            "&Cancel\n&Remove anyway",
+            1,
+            "Warning"
+        )
+        if choice ~= 2 or not valid(options) then
+            return finish(options, "cancelled")
+        end
+    end
+    ok, err = remove(repo, row, clean_buffers)
     if not ok then
         return finish(options, "failed", err)
     end

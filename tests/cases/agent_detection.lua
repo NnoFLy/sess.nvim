@@ -44,7 +44,40 @@ detected, _, detected_pane = process.tree_agent(1, function(pid)
 end)
 fixture.equal("opencode", detected)
 fixture.equal(sibling_pane, detected_pane)
+local function long_argv(prefix, tail)
+    local command = vim.deepcopy(prefix)
+    for _ = 1, 64 do
+        command[#command + 1] = tail
+    end
+    return command
+end
+
+process.children = function()
+    return {}
+end
+argv[1] = long_argv({ "env", "exec", "codex" }, "--payload")
+local agent, identity_diagnostic = process.tree_agent(1)
+fixture.equal("codex", agent)
+fixture.equal(nil, identity_diagnostic)
+argv[1] = long_argv({ "sh", "-c", "echo" }, "codex")
+agent, identity_diagnostic = process.tree_agent(1)
+fixture.equal(nil, agent)
+fixture.equal(nil, identity_diagnostic)
+argv[1] = long_argv({ "env" }, "FLAG=value")
+argv[1][#argv[1] + 1] = "codex"
+agent, identity_diagnostic = process.tree_agent(1)
+fixture.equal(nil, agent)
+fixture.equal("process command argv was truncated", identity_diagnostic)
 process.process, process.children = original_process, original_children
+
+local original_job_info = vim.fn.job_info
+vim.fn.job_info = function()
+    return { status = "run", cmd = long_argv({ "codex" }, "--payload") }
+end
+agent, identity_diagnostic = process.job_agent(77)
+vim.fn.job_info = original_job_info
+fixture.equal("codex", agent)
+fixture.equal(nil, identity_diagnostic)
 
 local original_jobpid = vim.fn.jobpid
 local uv = vim.uv
@@ -346,6 +379,35 @@ files["/proc/1/cmdline"] = "/usr/bin/node\0/opt/bin/codex-cli\0"
 files["/proc/1/task/1/children"] = ""
 uv.fs_open, uv.fs_read, uv.fs_close = open_fixture, read_fixture, close_fixture
 local fallback_agent = process_probe.tree_agent(1)
+
+local large_payload = string.rep("x", 32768)
+local function expect_identity(cmdline, expected_agent, expected_diagnostic, resolve_client)
+    files["/proc/1/cmdline"] = cmdline
+    local agent, diagnostic = process_probe.tree_agent(1, resolve_client)
+    fixture.equal(expected_agent, agent)
+    fixture.equal(expected_diagnostic, diagnostic)
+end
+local truncated = "process file contents were truncated"
+expect_identity("/usr/bin/node\0/opt/bin/codex-cli\0" .. large_payload .. "\0", "codex", nil)
+expect_identity("/bin/sh\0-c\0" .. large_payload .. "\0", nil, nil)
+expect_identity("tmux\0" .. large_payload .. "\0", nil, truncated, function()
+    error("must not resolve a tmux pane from incomplete argv")
+end)
+
+-- The first 32 KiB end in 'codex', but that argument continues beyond
+-- the read boundary. Only complete NUL-terminated arguments are evidence.
+local assignments = "env\0" .. string.rep("OPT=" .. string.rep("x", 4000) .. "\0", 8) .. "OPT="
+local partial_command = assignments
+    .. string.rep("x", 32768 - #assignments - #"\0codex")
+    .. "\0codex"
+expect_identity(partial_command .. "-unrelated\0", nil, truncated)
+
+vim.api.nvim_get_proc = function()
+    return nil
+end
+expect_identity("/usr/bin/node\0/opt/bin/codex-cli\0" .. large_payload .. "\0", "codex", nil)
+expect_identity(large_payload .. "-unrelated\0", nil, truncated)
+
 uv.fs_open, uv.fs_read, uv.fs_close = original_open, original_read, original_close
 files["/proc/1/cmdline"], files["/proc/1/task/1/children"] = nil, nil
 uv.fs_readlink = original_readlink

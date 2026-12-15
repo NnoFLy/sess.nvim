@@ -1,6 +1,12 @@
 fixture.setup()
 
-package.loaded["telescope.actions"] = { close = function() end }
+local next_selections = {}
+package.loaded["telescope.actions"] = {
+    close = function() end,
+    move_selection_next = function(buf)
+        next_selections[#next_selections + 1] = buf
+    end,
+}
 local action_state = {
     get_selected_entry = function()
         return nil
@@ -90,15 +96,110 @@ assert(help.footer("regular", "i", custom_mappings, action_help) == "? - help")
 
 assert(help.footer("regular", "i", { i = { ["?"] = actions.mark_session } }, action_help) == nil)
 
-local same_label_lines = table.concat(
-    help.lines("regular", {
-        i = { ["<C-x>"] = actions.mark_session },
-        n = { ["<C-x>"] = actions.rename_session },
-    }, { action_help = { descriptions = { ["<C-x>"] = "Same label" } } }),
+local function line_with(lines, text)
+    for _, line in ipairs(lines) do
+        if line:find(text, 1, true) then
+            return line
+        end
+    end
+    error("missing help text: " .. text)
+end
+
+local session_lines =
+    help.lines("regular", config.values.mappings, action_help, { id = "session" }, 68, "ss")
+assert(session_lines[1]:match("^Actions%s+Insert%s+Normal$"))
+assert(session_lines[2]:match("^Load session / open directory%s+<CR> %(both%)$"))
+assert(line_with(session_lines, "Copy session path"):match("<C%-y> %(both%)$"))
+assert(line_with(session_lines, "Rename"):match("^Rename%s+<C%-r>%s+rr$"))
+assert(line_with(session_lines, "agent=pi status=working"))
+assert(line_with(session_lines, "ss:  term:  ws:"))
+assert(line_with(session_lines, "Contexts"):match("^Contexts%s+Key$"))
+assert(line_with(session_lines, "Next context"):match("^Next context%s+<Tab>$"))
+assert(line_with(session_lines, "Picker keys"):match("^Picker keys%s+Key$"))
+assert(line_with(session_lines, "Select next item"):match("^Select next item%s+<C%-n>$"))
+assert(line_with(session_lines, "Complete directory when browsing paths"):match("%s<Tab>, <C%-l>$"))
+local function section(lines, title)
+    local start
+    for i, line in ipairs(lines) do
+        if line == title or line:sub(1, #title + 2) == title .. "  " then
+            start = i
+            break
+        end
+    end
+    assert(start, "missing section: " .. title)
+    local result = {}
+    for i = start + 1, #lines do
+        if lines[i] == "" then
+            break
+        end
+        result[#result + 1] = lines[i]
+    end
+    return result
+end
+assert(not table.concat(section(session_lines, "Search"), "\n"):find("<C-u>", 1, true))
+assert(
+    line_with(section(session_lines, "Picker keys"), "Clear query"):match("^Clear query%s+<C%-u>$")
+)
+
+local narrow =
+    help.lines("regular", config.values.mappings, action_help, { id = "session" }, 28, "ss")
+fixture.equal("Actions", narrow[1])
+fixture.equal("  Insert  <C-r>", line_with(narrow, "Insert  <C-r>"))
+fixture.equal("  Normal  rr", line_with(narrow, "Normal  rr"))
+local narrow_contexts = section(narrow, "Contexts")
+fixture.equal("Next context", narrow_contexts[1])
+fixture.equal("  <Tab>", narrow_contexts[2])
+local narrow_keys = section(narrow, "Picker keys")
+fixture.equal("Clear query", narrow_keys[1])
+fixture.equal("  <C-u>", narrow_keys[2])
+fixture.equal("Select next item", narrow_keys[3])
+fixture.equal("  <C-n>", narrow_keys[4])
+
+local directory = table.concat(
+    help.lines("regular", config.values.mappings, action_help, { directory = true }, 68, "ss"),
     "\n"
 )
-assert(same_label_lines:find("Insert mode", 1, true))
-assert(same_label_lines:find("Normal mode", 1, true))
+assert(directory:find("Copy session path", 1, true))
+assert(not directory:find("Rename", 1, true))
+
+local worktree_lines = help.lines("regular", {}, action_help, nil, 68, "wt", {
+    filters = { "branch", "path", "status" },
+    action = "Open or create worktree",
+})
+assert(worktree_lines[1]:match("^Actions%s+Key$"))
+assert(worktree_lines[2]:match("^Open or create worktree%s+<CR>$"))
+assert(line_with(worktree_lines, "<C-r>"):find("Refresh Git worktrees and branches", 1, true))
+assert(line_with(worktree_lines, "branch=  path=  status="))
+assert(line_with(worktree_lines, "Picker keys"):match("^Picker keys%s+Key$"))
+assert(line_with(worktree_lines, "Select next item"):match("^Select next item%s+<C%-n>$"))
+assert(not table.concat(worktree_lines, "\n"):find("<C-l>", 1, true))
+
+local overridden_lines = help.lines(
+    "regular",
+    { i = { ["<C-n>"] = custom_action } },
+    action_help,
+    nil,
+    68,
+    "ws",
+    {
+        filters = { "path", "session" },
+        action = "Switch to workspace",
+    }
+)
+local picker_header = line_with(overridden_lines, "Picker keys")
+local next_item = line_with(overridden_lines, "Select next item")
+assert(picker_header:match("^Picker keys%s+Insert%s+Normal$"))
+assert(next_item:match("^Select next item%s+<C%-n>$"))
+fixture.equal(picker_header:find("Normal", 1, true), next_item:find("<C-n>", 1, true))
+
+local same_label_lines = help.lines("regular", {
+    i = { ["<C-x>"] = actions.mark_session },
+    n = { ["<C-x>"] = actions.rename_session },
+}, { action_help = { descriptions = { ["<C-x>"] = "Same label" } } })
+assert(same_label_lines[2]:match("^Same label%s+<C%-x>$"))
+assert(same_label_lines[3]:match("^Same label%s+<C%-x>$"))
+assert(not same_label_lines[2]:find("(both)", 1, true))
+assert(same_label_lines[3]:find("<C-x>", 1, true) > same_label_lines[2]:find("<C-x>", 1, true))
 
 -- Help remains a single, stable hint regardless of the picker width.
 local original_columns = vim.o.columns
@@ -117,6 +218,12 @@ vim.api.nvim_open_win(prompt_buf, true, {
     height = 3,
 })
 vim.api.nvim_create_augroup("PickerInsert", { clear = true })
+local closed_prompt
+package.loaded["telescope.pickers"] = {
+    on_close_prompt = function(buf)
+        closed_prompt = buf
+    end,
+}
 vim.api.nvim_create_autocmd("BufLeave", {
     group = "PickerInsert",
     buffer = prompt_buf,
@@ -124,9 +231,31 @@ vim.api.nvim_create_autocmd("BufLeave", {
         vim.api.nvim_buf_delete(prompt_buf, { force = true })
     end,
 })
-help.show(prompt_buf, "regular", config.values.mappings, action_help)
+help.show(prompt_buf, "regular", {}, action_help, "ws", {
+    filters = { "path", "session" },
+    action = "Switch to workspace",
+})
 assert(vim.api.nvim_buf_is_valid(prompt_buf))
+local popup = vim.api.nvim_get_current_win()
+local popup_config = vim.api.nvim_win_get_config(popup)
+fixture.equal(" Workspaces help ", popup_config.title[1][1])
+fixture.equal(" q / Esc back to picker ", popup_config.footer[1][1])
+assert(vim.wo[popup].wrap)
+local help_buf = vim.api.nvim_win_get_buf(popup)
+local buffer_lines = vim.api.nvim_buf_get_lines(help_buf, 0, -1, false)
+local highlighted = {}
+for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(help_buf, -1, 0, -1, { details = true })) do
+    if mark[4].line_hl_group == "Title" then
+        local line = buffer_lines[mark[2] + 1]
+        highlighted[#highlighted + 1] = line:match("^(.-)  ") or line
+    end
+end
+fixture.equal({ "Actions", "Search", "Contexts", "Picker keys" }, highlighted)
+vim.fn.maparg("q", "n", false, true).callback()
+assert(not vim.api.nvim_win_is_valid(popup))
+fixture.equal(prompt_buf, vim.api.nvim_get_current_buf())
 vim.api.nvim_buf_delete(prompt_buf, { force = true })
+fixture.equal(prompt_buf, closed_prompt)
 
 -- A configured action owns its key in that mode; help is only installed in
 -- the mode where the key remains free.
@@ -148,6 +277,9 @@ picker_options[1].attach_mappings(1, function(mode, key, callback)
 end)
 assert(type(mapped["i:?"]) == "function")
 assert(type(mapped["n:?"]) == "function")
+mapped["i:<C-n>"](11)
+mapped["n:<C-n>"](12)
+fixture.equal({ 11, 12 }, next_selections)
 
 -- Keep the context/help hint visible alongside an operation failure.
 created_picker.manager = {

@@ -430,6 +430,13 @@ function M.new(options)
                 end
                 local generation = picker and picker._sess_context_generation
                 local generated, lines = pcall(function()
+                    if context == "ws" and value.directory then
+                        return {
+                            "Workspace: " .. value.path,
+                            "",
+                            "Enter switches to this workspace",
+                        }
+                    end
                     if context ~= "ss" then
                         return require("telescope._extensions.sess.providers").by_key[context].preview(
                             value.data
