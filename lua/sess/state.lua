@@ -215,6 +215,10 @@ function M.get_workspace_record(anchor)
     return record
 end
 
+function M.get_agent_owners()
+    return vim.tbl_keys(state.agents_by_session)
+end
+
 function M.get_agents(id)
     local agents = state.agents_by_session[id] or {}
     local result = {}

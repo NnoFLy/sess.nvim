@@ -7,6 +7,7 @@ M.contexts = {
     { key = "trash", label = "Trash" },
     { key = "agent", label = "Agents" },
     { key = "mark", label = "Marks" },
+    { key = "wt", label = "Worktrees" },
 }
 
 function M.split(query)

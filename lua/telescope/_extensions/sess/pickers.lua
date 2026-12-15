@@ -16,6 +16,8 @@ local layout = require("telescope._extensions.sess.layout")
 local selection = require("telescope._extensions.sess.selection")
 local path = require("sess.ui.path")
 local state = require("sess.api").state
+local worktree = require("sess.worktree")
+local worktree_ui = require("sess.ui.worktree")
 
 local function add_cycle_sort_mapping(mappings, search_options)
     local cycle_sort = search_options and search_options.cycle_sort
@@ -134,6 +136,22 @@ local function picker_options(options)
     return opts
 end
 
+local function with_worktree_sorting(base)
+    local sorter = setmetatable(vim.tbl_extend("force", {}, base), getmetatable(base))
+    local filter = search.new_sorter().scoring_function
+    -- Keep Git groups in discovery order, regardless of fuzzy relevance or a
+    -- caller-supplied sorter. The virtual row always has the largest rank.
+    sorter.scoring_function = function(self, prompt, ordinal, entry, ...)
+        if entry and entry.wt_rank then
+            return (entry.value.data.row.kind == "new" or filter(prompt, entry) >= 0)
+                    and entry.wt_rank
+                or -1
+        end
+        return base.scoring_function(self, prompt, ordinal, entry, ...)
+    end
+    return sorter
+end
+
 local function make_picker(opts)
     opts = opts or {}
     local picker_opts = picker_options(opts)
@@ -169,6 +187,11 @@ local function make_picker(opts)
     local previous_finder_snapshot
     local hydration_close_autocmds = {}
     local context_generation = 0
+    local worktree_origin = worktree.origin()
+    local worktree_generation = 0
+    local worktree_repo, worktree_status, pending_worktree
+    local regular_sorting, regular_selection, regular_scroller, worktree_scroller
+    local current_line
 
     local function context_key()
         return query.contexts[context].key
@@ -295,6 +318,11 @@ local function make_picker(opts)
         )
     end
 
+    local function invalidate_worktrees()
+        worktree_generation = worktree_generation + 1
+        worktree_repo, worktree_status, pending_worktree = nil, nil, nil
+    end
+
     local function install_hydration_close_hooks()
         picker._sess_invalidate_finder_hydration = invalidate_hydration
         local close_handled = false
@@ -303,6 +331,7 @@ local function make_picker(opts)
                 return
             end
             close_handled = true
+            invalidate_worktrees()
             stop_hydration()
             actions.on_picker_close(picker)
         end
@@ -351,6 +380,14 @@ local function make_picker(opts)
     end
 
     local function finder_for(prompt, display_opts, hydrate)
+        if context_key() == "wt" then
+            return providers.worktree_finder(
+                worktree_repo,
+                prompt,
+                worktree_status,
+                picker and picker._sess_search_options or search_options
+            )
+        end
         if not is_session() then
             return providers.finder(context_key())
         end
@@ -387,8 +424,44 @@ local function make_picker(opts)
         end
     end
 
+    local function discover_worktrees()
+        invalidate_worktrees()
+        worktree_status = "Discovering Git worktrees…"
+        local generation = worktree_generation
+        worktree.discover(worktree_origin, function(repo, err)
+            vim.schedule(function()
+                if
+                    generation ~= worktree_generation
+                    or context_key() ~= "wt"
+                    or not picker_is_alive()
+                then
+                    return
+                end
+                worktree_repo = repo
+                worktree_status = not repo and vim.fn.strtrans(tostring(err))
+                    or #repo.diagnostics > 0 and vim.fn.strtrans(repo.diagnostics[1])
+                    or nil
+                refresh_view(current_line())
+            end)
+        end)
+    end
+
+    local function apply_sorting()
+        if context_key() == "wt" then
+            picker.sorting_strategy = "ascending"
+            picker.selection_strategy = "reset"
+            picker.scroller = worktree_scroller
+        else
+            picker.sorting_strategy = regular_sorting
+            picker.selection_strategy = regular_selection
+            picker.scroller = regular_scroller
+        end
+    end
+
     local function set_context(index, prompt, rewrite_query)
+        invalidate_worktrees()
         context = index
+        apply_sorting()
         context_generation = context_generation + 1
         picker._sess_context = context_key()
         picker._sess_context_generation = context_generation
@@ -408,6 +481,9 @@ local function make_picker(opts)
                 })
             end
         end
+        if context_key() == "wt" then
+            discover_worktrees()
+        end
         return finder_for(prompt, display_options(), true)
     end
 
@@ -422,7 +498,7 @@ local function make_picker(opts)
                 ),
                 result_width = layout.initial_width(config.values.preview, preview_context(opts)),
             }, false)
-        or providers.finder(context_key())
+        or finder_for(initial)
     if opts.get_status_text == nil then
         picker_opts.get_status_text = function()
             local mode = vim.fn.mode(1)
@@ -454,6 +530,9 @@ local function make_picker(opts)
                 prompt = trimmed
             end
         end
+        if context_key() == "wt" then
+            return { prompt = prompt, updated_finder = finder_for(prompt) }
+        end
         if not is_session() then
             return { prompt = prompt }
         end
@@ -476,7 +555,7 @@ local function make_picker(opts)
         return { prompt = prompt }
     end
 
-    local function current_line()
+    current_line = function()
         if picker.prompt_bufnr and picker.prompt_prefix then
             local line = vim.api.nvim_buf_get_lines(picker.prompt_bufnr, 0, 1, false)[1]
             return line and line:sub(#picker.prompt_prefix + 1) or ""
@@ -505,6 +584,48 @@ local function make_picker(opts)
         return value
     end
 
+    local function run_worktree_action(buf, value, remove)
+        local data = value and value.data
+        local prompt = current_line()
+        if not data or data.repo ~= worktree_repo or data.prompt ~= prompt or pending_worktree then
+            return
+        end
+        if remove and data.row.kind ~= "worktree" then
+            return
+        end
+
+        local token = {}
+        pending_worktree = token
+        local function valid()
+            return pending_worktree == token and picker_is_alive() and current_line() == prompt
+        end
+        vim.schedule(function()
+            if not valid() then
+                if pending_worktree == token then
+                    pending_worktree = nil
+                end
+                return
+            end
+            local action = remove and worktree_ui.remove or worktree_ui.activate
+            action(data.repo, data.row, {
+                valid = valid,
+                before_open = function()
+                    telescope_actions.close(buf)
+                end,
+                done = function(status)
+                    if pending_worktree == token then
+                        pending_worktree = nil
+                        if picker_is_alive() and (status == "failed" or status == "removed") then
+                            clear_view()
+                            discover_worktrees()
+                            refresh_view(current_line())
+                        end
+                    end
+                end,
+            })
+        end)
+    end
+
     local function activate(buf)
         if query.split(current_line()) or picker._sess_action_pending then
             return
@@ -512,6 +633,9 @@ local function make_picker(opts)
         local value = selected_value()
         if not value then
             return
+        end
+        if context_key() == "wt" then
+            return run_worktree_action(buf, value, false)
         end
         if is_session() then
             local available, err
@@ -590,12 +714,43 @@ local function make_picker(opts)
                 end,
                 ["<CR>"] = activate,
             }
+            common["<C-r>"] = function(buf)
+                if context_key() == "wt" then
+                    clear_view()
+                    discover_worktrees()
+                    refresh_view(current_line())
+                elseif is_session() and mappings[mode] and mappings[mode]["<C-r>"] then
+                    return session_action(mode, "<C-r>", buf)
+                else
+                    vim.api.nvim_feedkeys(vim.keycode("<C-r>"), "in", false)
+                end
+            end
+            for binding, move in pairs({
+                ["<C-n>"] = telescope_actions.move_selection_next,
+                ["<C-p>"] = telescope_actions.move_selection_previous,
+            }) do
+                common[binding] = function(buf)
+                    if context_key() == "wt" then
+                        return move(buf)
+                    elseif mappings[mode] and mappings[mode][binding] then
+                        if is_session() and not query.split(current_line()) then
+                            return session_action(mode, binding, buf)
+                        end
+                    elseif mode == "i" then
+                        return move(buf)
+                    else
+                        vim.api.nvim_feedkeys(vim.keycode(binding), "in", false)
+                    end
+                end
+            end
             common["<C-d>"] = function(buf)
                 if query.split(current_line()) or picker._sess_action_pending then
                     return
                 end
                 if is_session() then
                     return session_action(mode, "<C-d>", buf)
+                elseif context_key() == "wt" then
+                    return run_worktree_action(buf, selected_value(), true)
                 elseif context_key() == "term" then
                     local value = selected_value()
                     local data = value and value.data
@@ -659,8 +814,10 @@ local function make_picker(opts)
 
     picker_opts.mappings = nil
 
+    local sorter = opts.sorter or picker_opts.sorter
     ---@diagnostic disable-next-line: cast-local-type
     picker_opts = vim.tbl_deep_extend("force", picker_opts, opts)
+    picker_opts.sorter = with_worktree_sorting(sorter)
     -- Mappings are installed by attach_mappings so the help key can never
     -- replace a configured action.
     picker_opts.mappings = nil
@@ -682,6 +839,14 @@ local function make_picker(opts)
     end
 
     picker = pickers.new(picker_opts)
+    regular_sorting, regular_selection, regular_scroller =
+        picker.sorting_strategy, picker.selection_strategy, picker.scroller
+    worktree_scroller = regular_scroller
+    if regular_scroller and regular_sorting ~= "ascending" then
+        worktree_scroller =
+            require("telescope.pickers.scroller").create(picker.scroll_strategy, "ascending")
+    end
+    apply_sorting()
     selection.attach(picker)
     picker._sess_context = context_key()
     picker._sess_context_generation = context_generation
@@ -694,7 +859,10 @@ local function make_picker(opts)
     install_hydration_close_hooks()
     local preview_config = config.values.preview or {}
     update_preview_layout(picker, configured_previewer, preview_config, opts.previewer ~= nil)
-    if is_session() and type(picker.refresh) == "function" then
+    if context_key() == "wt" then
+        discover_worktrees()
+        refresh_view(initial)
+    elseif is_session() and type(picker.refresh) == "function" then
         refresh_preserving_selection(finder_for(initial, display_options(), not path_mode))
     end
     picker._sess_layout_stop = layout.on_resize(picker, function(width, result_width)

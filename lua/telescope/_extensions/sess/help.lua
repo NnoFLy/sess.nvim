@@ -325,6 +325,10 @@ function M.show(prompt_bufnr, kind, mappings, options, context, provider)
                 lines[#lines + 1] = "<C-e>  Edit marks"
             elseif context == "term" then
                 lines[#lines + 1] = "<C-d>  Remove current-session persistent terminal (confirm)"
+            elseif context == "wt" then
+                lines[#lines + 1] = "<C-n>/<C-p>  Move selection"
+                lines[#lines + 1] = "<C-d>  Remove selected worktree (confirm)"
+                lines[#lines + 1] = "<C-r>  Refresh Git worktrees and branches"
             end
         else
             lines[#lines + 1] = "<CR>  Load session or open directory"

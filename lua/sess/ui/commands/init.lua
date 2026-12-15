@@ -22,4 +22,5 @@ return {
     unmark = require("sess.ui.commands.unmark"),
     sidebar = require("sess.ui.commands.sidebar"),
     workspace = require("sess.ui.commands.workspace"),
+    worktree = require("sess.ui.commands.worktree"),
 }

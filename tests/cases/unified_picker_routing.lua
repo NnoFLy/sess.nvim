@@ -3,7 +3,7 @@ require("sess.ui.command").setup()
 local query = require("sess.ui.picker_query")
 local search = require("sess.ui.search")
 
-local expected = { "ss:", "term:", "ws:", "trash:", "agent:", "mark:" }
+local expected = { "ss:", "term:", "ws:", "trash:", "agent:", "mark:", "wt:" }
 fixture.equal(expected, query.prefixes())
 for index, prefix in ipairs(expected) do
     for _, text in ipairs({ prefix .. "frontend", prefix .. " frontend" }) do
@@ -19,7 +19,7 @@ local index = 1
 for _ = 1, #expected do
     index = query.cycle(index, 1)
 end
-assert(index == 1 and query.cycle(1, -1) == 6 and query.cycle(6, 1) == 1)
+assert(index == 1 and query.cycle(1, -1) == #expected and query.cycle(#expected, 1) == 1)
 local filters, text = search.parse("front agent=pi status=working path=personal @a x=y")
 assert(#filters == 4 and filters[3].field == "cwd" and filters[4].field == "mark")
 assert(text == "front x=y")

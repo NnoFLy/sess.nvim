@@ -15,6 +15,7 @@ local defaults = {
     store_path = vim.fn.stdpath("data") .. "/sess.nvim",
     trash_retention_days = false,
     hooks = {},
+    worktree = { root = false },
     integrations = {
         git = { enabled = true },
         tmux = {
@@ -436,6 +437,25 @@ function M.setup(user_opts)
 
     if not ({ debug = true, info = true, warn = true, error = true })[candidate.log_level] then
         return false, "log_level must be debug, info, warn or error"
+    end
+
+    if type(candidate.worktree) ~= "table" then
+        return false, "worktree must be a table"
+    end
+    for key in pairs(candidate.worktree) do
+        if key ~= "root" then
+            return false, "unknown worktree option: " .. tostring(key)
+        end
+    end
+    local worktree_root = candidate.worktree.root
+    if
+        worktree_root ~= false
+        and (
+            not require("sess.path").is_absolute(worktree_root)
+            or vim.tbl_contains(vim.split(worktree_root, "/", { plain = true }), "..")
+        )
+    then
+        return false, "worktree.root must be false or an absolute path without parent traversal"
     end
 
     if type(candidate.auto_save) ~= "boolean" then
