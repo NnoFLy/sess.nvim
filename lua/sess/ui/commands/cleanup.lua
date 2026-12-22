@@ -1,12 +1,12 @@
-local api = require("sess.api")
+local opts_api = require("sess.api.opts")
 local log = require("sess.log")
 
 return function()
-    if api.opts.get().trash_retention_days == false then
+    if opts_api.get().trash_retention_days == false then
         log.info("Trash cleanup is disabled; set trash_retention_days to enable it")
         return true
     end
-    local ok, err, removed, diagnostics = api.session.cleanup_deleted()
+    local ok, err, removed, diagnostics = require("sess.api.session").cleanup_deleted()
     log.diagnostics(diagnostics)
     if not ok then
         log.error(

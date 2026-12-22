@@ -1,4 +1,3 @@
-local active = require("sess.api.active")
 local scope = require("sess.lifecycle.operation_scope")
 local state = require("sess.api.state")
 
@@ -172,6 +171,7 @@ function M.setup(group, opts)
             return
         end
 
+        local active = require("sess.api.active")
         local request = {}
         pending = request
         local function finish()

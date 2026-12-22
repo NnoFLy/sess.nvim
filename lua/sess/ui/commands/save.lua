@@ -1,8 +1,8 @@
-local api = require("sess.api")
+local session_api = require("sess.api.session")
 local log = require("sess.log")
 
 return function()
-    local ok, err, _, diagnostics = api.session.save()
+    local ok, err, _, diagnostics = session_api.save()
     if not ok then
         log.error(err)
 

@@ -250,6 +250,13 @@ Storage owns the on-disk representation, including metadata, snapshots, session 
 
 Storage failures must be visible to callers. Corrupt records are skipped with diagnostics and are not automatically repaired or removed. On Linux, Darwin, and FreeBSD with an exposed `/proc/self/fd` or `/dev/fd` namespace, reads and writes walk opened storage-directory descriptors with `O_DIRECTORY|O_NOFOLLOW`; regular-file reads add `O_NOFOLLOW`, and temporary snapshot writes use the opened file descriptor itself. Other platforms, and restricted POSIX environments without these primitives, retain compatibility through a private-store path fallback: every existing component is checked as a directory and symlinked components are rejected, but a concurrent pathname replacement can still race between checks. The fallback does not claim descriptor-level containment; users must keep the store private, and operation-specific filesystem failures remain visible as errors (or diagnostics when the operation can complete) rather than making initialization fail.
 
+Catalog reads share one directory enumeration and reuse metadata checks within
+that read. A rebuild records the stamp of the descriptor that supplied the
+metadata, not a later observation of the path. Separate reads still check the
+store for additions, removals, and replacements. Once metadata is published,
+a catalog maintenance failure invalidates the cache and returns an error;
+it does not roll back the published metadata or delete the session directory.
+
 ### UI adapters
 
 Commands and picker adapters handle input, targeting, confirmation,
@@ -268,8 +275,10 @@ Session row formatting only affects presentation. State, tree, mark, name, cwd,
 and metadata are separate columns measured in display cells. Finder ordinals
 retain the full searchable fields, and actions never use the truncated cwd.
 
-The command router resolves exact direct operations before loading Telescope.
-`sess.ui.picker_query` describes the contexts and parses leading prefixes
+The plugin registers `:Sess` without loading command handlers or the API
+facade. Completion reads only the data its argument needs, and execution loads
+the selected handler. The router resolves exact direct operations before
+loading Telescope. `sess.ui.picker_query` describes the contexts and parses leading prefixes
 independently of Telescope. The unified picker owns one prompt buffer, its
 fixed context label, selection, mappings and refresh generations. Sessions
 keeps its existing finder and asynchronous agent hydration; the other providers
@@ -289,7 +298,13 @@ availability without sourcing the Vimscript snapshot or entering lifecycle code.
 The preview uses Telescope's private nofile scratch buffer, and Telescope owns
 its cleanup with the picker. Agent hydration is shown as loading or stale; a
 preview error is content in the pane and never prevents picker filtering or
-refresh. The pure `telescope._extensions.sess.layout` helper measures the active
+refresh. The persistent-terminal provider captures asynchronously using the
+running pane's server-side identity guard. Changing selection or context, or
+closing the picker, cancels the outstanding capture. A reply is ignored if
+its preview buffer is no longer current. If only the active session generation
+changed, the preview reports that it is unavailable instead of displaying the
+stale output.
+The pure `telescope._extensions.sess.layout` helper measures the active
 result window in display cells, allocates identity/path/metadata columns, and
 truncates paths from the middle and agent info from the end. Resize callbacks
 rebuild display rows without changing finder ordinals or session data; narrow
@@ -320,8 +335,11 @@ A partial switch protects saved records from exit publication rather than
 discarding views or retrying failed loads.
 
 The notification monitor starts after session startup and polls active agent
-snapshots independently of the sidebar while a UI is attached. It keeps
-runtime-only transition history and leaves the picker snapshot cache alone.
+snapshots on its own interval while a UI is attached. `api.active` can share a
+pending agent query across asynchronous snapshot consumers in the same active
+generation. Each consumer owns its marks, fallbacks, and returned snapshot.
+Notifications keep their own transition history and do not read or populate the
+completed picker cache. Cancelling one consumer leaves the others' query active.
 Status arbitration and discovery remain in the agent API.
 
 The native sidebar owns its window and polling for each open instance and
@@ -329,7 +347,11 @@ retains its expansion and cursor view across close/reopen in memory.
 The event adapter restores width at setup and visibility after session startup.
 Once the sidebar has opened successfully, exit saves changed preferences. The
 sidebar consumes shared active snapshots and semantic rows in snapshot order.
-Row actions resolve the actual cursor row and revalidate live parent IDs.
+It skips rebuilding rows when the inputs are unchanged. With stable row positions,
+it updates only lines whose text or highlights changed. Reattachment restores the
+view without rewriting intact text, and a cleared sidebar namespace is restored
+without rebuilding rows. Row actions resolve the actual cursor row and revalidate
+live parent IDs; a failed redraw leaves those actions disabled until repair.
 Pending tokens span complete input prompts, reject competing refresh/actions,
 and invalidate late callbacks on close/reopen. Mutations remain
 API/lifecycle-owned. Shared mark assignment

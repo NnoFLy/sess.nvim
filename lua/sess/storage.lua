@@ -386,6 +386,23 @@ local function same_file(left, right)
         and left.ino == right.ino
 end
 
+local function file_stamp(stat)
+    local mtime, ctime = stat.mtime or {}, stat.ctime or {}
+    return {
+        size = stat.size,
+        sec = mtime.sec,
+        nsec = mtime.nsec,
+        dev = stat.dev,
+        ino = stat.ino,
+        ctime_sec = ctime.sec,
+        ctime_nsec = ctime.nsec,
+    }
+end
+
+local function stamp_matches(left, right)
+    return left and right and vim.deep_equal(left, right)
+end
+
 local function unlink_with_error(path, previous)
     local removed, remove_err = vim.uv.fs_unlink(path)
     if not removed then
@@ -617,6 +634,14 @@ local function read_file(path, max_size, borrowed_parent, include_stat)
         read_err = "file is too large: " .. path
     else
         content, read_err = read_all(fd, actual.size)
+        if content and include_stat then
+            -- Pair the bytes with the descriptor's stamp, never a later
+            -- stat of the pathname, which could name a different file.
+            local after = vim.uv.fs_fstat(fd)
+            if not after or not stamp_matches(file_stamp(actual), file_stamp(after)) then
+                content, read_err = nil, "file changed while reading: " .. path
+            end
+        end
     end
     local closed, close_err = close_descriptor(fd, "file")
     if closed then
@@ -682,7 +707,7 @@ end
 ---@param path string
 ---@param content string
 ---@param borrowed_parent integer? Trusted parent descriptor owned by the caller.
----@return boolean, string?
+---@return boolean, string?, boolean? committed_on_failure
 local function write_file_atomic(path, content, borrowed_parent)
     if not descriptor_mode then
         return write_file_atomic_path(path, content)
@@ -764,22 +789,13 @@ local function write_file_atomic(path, content, borrowed_parent)
         return false, append_error(err, parent_closed and nil or parent_close_err)
     end
     if not parent_closed then
-        return false, parent_close_err
+        return false, parent_close_err, true
     end
 
     return true
 end
 
----@param path string
----@param max_size integer?
----@return table?, string?
-local function read_json(path, max_size, borrowed_parent)
-    local content, err, code = read_file(path, max_size, borrowed_parent)
-
-    if not content then
-        return nil, err, code
-    end
-
+local function decode_json(content)
     local ok, data = pcall(vim.json.decode, content)
 
     if not ok then
@@ -791,6 +807,17 @@ local function read_json(path, max_size, borrowed_parent)
     end
 
     return data
+end
+
+---@param path string
+---@param max_size integer?
+---@return table?, string?
+local function read_json(path, max_size, borrowed_parent)
+    local content, err, code = read_file(path, max_size, borrowed_parent)
+    if not content then
+        return nil, err, code
+    end
+    return decode_json(content)
 end
 
 ---@param data table
@@ -848,29 +875,17 @@ local function validate_metadata(data)
     return data --[[@as Sess.SessionMetadata]]
 end
 
-local function file_stamp(stat)
-    local mtime, ctime = stat.mtime or {}, stat.ctime or {}
-    return {
-        size = stat.size,
-        sec = mtime.sec,
-        nsec = mtime.nsec,
-        dev = stat.dev,
-        ino = stat.ino,
-        ctime_sec = ctime.sec,
-        ctime_nsec = ctime.nsec,
-    }
-end
-
 local function metadata_stamp(path)
-    local stat = vim.uv.fs_lstat(path)
-    if not stat or stat.type ~= "file" then
+    local stat, _, code = vim.uv.fs_lstat(path)
+    if not stat then
+        if code == "ENOENT" then
+            return false
+        end
         return nil
     end
-    return file_stamp(stat)
-end
-
-local function stamp_matches(left, right)
-    return left and right and vim.deep_equal(left, right)
+    if stat.type == "file" then
+        return file_stamp(stat)
+    end
 end
 
 local function catalog_file_path()
@@ -931,7 +946,7 @@ end
 
 ---@param path string
 ---@param data table
----@return boolean, string?
+---@return boolean, string?, boolean? committed_on_failure
 write_json = function(path, data)
     local ok, content = pcall(vim.json.encode, data)
 
@@ -1725,52 +1740,60 @@ function M.list()
     return result
 end
 
-local function rebuild_catalog(initial_diagnostics)
-    local ids, list_err = M.list()
-    if list_err then
-        return {}, list_err, initial_diagnostics or {}
+local function read_session_metadata(id, include_stat)
+    local content, err, code, stat = read_file(session_paths(id).metadata, nil, nil, include_stat)
+    if not content then
+        return nil, err, code
     end
+    local data, decode_err = decode_json(content)
+    if not data then
+        return nil, decode_err, nil, stat
+    end
+    local metadata, validation_err = validate_metadata(data)
+    return metadata, validation_err, nil, stat
+end
 
-    local records, diagnostics, skipped = {}, initial_diagnostics or {}, {}
+local function rebuild_catalog(ids, diagnostics, required_id)
+    local records, skipped = {}, {}
     for _, id in ipairs(ids) do
         local valid, id_err = validate_id(id)
         if not valid then
             diagnostics[#diagnostics + 1] = "failed to load session " .. id .. ": " .. id_err
             skipped[id] = false
         else
-            local paths = session_paths(id)
-            local data, read_err = read_json(paths.metadata)
-            local metadata, validation_err
-            if data then
-                metadata, validation_err = validate_metadata(data)
-            else
-                validation_err = read_err
+            local metadata, validation_err, code, stat = read_session_metadata(id, true)
+            if not metadata and id == required_id then
+                return {}, validation_err, diagnostics
             end
             if metadata then
-                local stamp = metadata_stamp(paths.metadata)
-                if stamp then
-                    records[id] = catalog_record(metadata, stamp)
-                else
-                    diagnostics[#diagnostics + 1] = "failed to load session "
-                        .. id
-                        .. ": metadata file is unavailable"
-                end
+                records[id] = catalog_record(metadata, file_stamp(stat))
             else
                 diagnostics[#diagnostics + 1] = "failed to load session "
                     .. id
                     .. ": "
                     .. tostring(validation_err)
-            end
-            if not records[id] then
-                skipped[id] = metadata_stamp(paths.metadata) or false
+                if stat then
+                    skipped[id] = file_stamp(stat)
+                elseif code == "ENOENT" then
+                    skipped[id] = false
+                end
             end
         end
     end
 
+    if required_id and not records[required_id] then
+        return {}, "metadata file is unavailable: " .. required_id, diagnostics
+    end
     local catalog_ok, catalog_err = write_catalog(records)
     if not catalog_ok then
+        if required_id then
+            return {}, catalog_err, diagnostics
+        end
         diagnostics[#diagnostics + 1] = "failed to persist session catalog: "
             .. tostring(catalog_err)
+        -- Return the usable records, but retry a transient publication failure
+        -- on the next read instead of retaining the diagnostic in memory.
+        return records, nil, diagnostics
     end
     catalog_cache = records
     catalog_diagnostics = diagnostics
@@ -1778,7 +1801,7 @@ local function rebuild_catalog(initial_diagnostics)
     return records, nil, diagnostics
 end
 
-local function catalog_matches_store(records, ids, skipped)
+local function catalog_matches_store(records, ids, stamps, skipped)
     local seen = {}
     for _, id in ipairs(ids) do
         local valid = validate_id(id)
@@ -1789,16 +1812,19 @@ local function catalog_matches_store(records, ids, skipped)
             end
         else
             local record = records[id]
-            local stamp = metadata_stamp(session_paths(id).metadata)
+            local stamp = stamps[id]
+            if stamp == nil then
+                stamp = metadata_stamp(session_paths(id).metadata)
+                if stamp == nil then
+                    return false
+                end
+                stamps[id] = stamp
+            end
             if record then
                 if not stamp_matches(stamp, catalog_record_stamp(record)) then
                     return false
                 end
-            elseif
-                not skipped
-                or skipped[id] == nil
-                or not vim.deep_equal(stamp or false, skipped[id])
-            then
+            elseif not skipped or skipped[id] == nil or not vim.deep_equal(stamp, skipped[id]) then
                 return false
             end
         end
@@ -1816,16 +1842,22 @@ local function catalog_matches_store(records, ids, skipped)
     return true
 end
 
-local function load_catalog()
+local function load_catalog(required_id)
+    local ids, list_err = M.list()
+    -- Share observations only between the two index checks in this load.
+    local stamps = {}
     if catalog_cache then
-        local ids, list_err = M.list()
-        if not list_err and catalog_matches_store(catalog_cache, ids, catalog_skipped) then
+        if
+            not list_err
+            and (not required_id or catalog_cache[required_id])
+            and catalog_matches_store(catalog_cache, ids, stamps, catalog_skipped)
+        then
             return catalog_cache, nil, catalog_diagnostics or {}
         end
+        invalidate_catalog()
         if list_err then
             return {}, list_err, {}
         end
-        invalidate_catalog()
     end
 
     local path = catalog_file_path()
@@ -1857,8 +1889,11 @@ local function load_catalog()
                 end
             end
             if valid_records then
-                local ids, list_err = M.list()
-                if not list_err and catalog_matches_store(data.sessions, ids) then
+                if
+                    not list_err
+                    and (not required_id or data.sessions[required_id])
+                    and catalog_matches_store(data.sessions, ids, stamps)
+                then
                     catalog_cache = data.sessions
                     catalog_diagnostics = {}
                     return catalog_cache, nil, catalog_diagnostics
@@ -1875,7 +1910,10 @@ local function load_catalog()
         end
     end
 
-    return rebuild_catalog(initial_diagnostics)
+    if list_err then
+        return {}, list_err, initial_diagnostics
+    end
+    return rebuild_catalog(ids, initial_diagnostics, required_id)
 end
 
 ---@return table<string, Sess.SessionMetadata>?, string?, string[]
@@ -1890,28 +1928,6 @@ function M.list_metadata()
         result[id] = vim.deepcopy(record.metadata)
     end
     return result, nil, vim.deepcopy(diagnostics or {})
-end
-
-local function update_catalog_record(id, metadata)
-    local records, load_err, diagnostics = load_catalog()
-    if load_err then
-        invalidate_catalog()
-        return false, load_err
-    end
-    local stamp = metadata_stamp(session_paths(id).metadata)
-    if not stamp then
-        invalidate_catalog()
-        return false, "metadata file is unavailable: " .. id
-    end
-    records[id] = catalog_record(vim.deepcopy(metadata), stamp)
-    local written, write_err = write_catalog(records)
-    if not written then
-        invalidate_catalog()
-        return false, write_err
-    end
-    catalog_cache = records
-    catalog_diagnostics = diagnostics or {}
-    return true
 end
 
 ---@param id Sess.SessionId
@@ -2679,20 +2695,13 @@ function M.read_metadata(id)
         return nil, exists_err or ("session does not exist: " .. id)
     end
 
-    local paths = session_paths(id)
-
-    local data, read_err = read_json(paths.metadata)
-
-    if not data then
-        return nil, read_err
-    end
-
-    return validate_metadata(data)
+    local metadata, err = read_session_metadata(id)
+    return metadata, err
 end
 
 ---@param id Sess.SessionId
 ---@param metadata Sess.SessionMetadata
----@return boolean, string?
+---@return boolean, string?, boolean? committed_on_failure
 function M.write_metadata(id, metadata)
     if not M.exists(id) then
         return false, "session does not exist: " .. id
@@ -2716,11 +2725,18 @@ function M.write_metadata(id, metadata)
         return false, validation_err
     end
 
-    local written, write_err = write_json(session_paths(id).metadata, validated_metadata)
+    local written, write_err, committed = write_json(session_paths(id).metadata, validated_metadata)
     if not written then
-        return false, write_err
+        invalidate_catalog()
+        return false, write_err, committed
     end
-    return update_catalog_record(id, validated_metadata)
+    -- Index the current on-disk bytes, which a competing writer may have replaced.
+    local _, index_err = load_catalog(id)
+    if index_err then
+        invalidate_catalog()
+        return false, index_err, true
+    end
+    return true
 end
 
 ---@param id Sess.SessionId
@@ -2733,18 +2749,18 @@ function M.create_with_metadata(id, metadata)
         return false, err
     end
 
-    ok, err = M.write_metadata(id, metadata)
-    if not ok then
+    local committed
+    ok, err, committed = M.write_metadata(id, metadata)
+    if not ok and not committed then
         local deleted, delete_err = M.delete(id, true)
         if not deleted then
             return false,
                 append_error(err, "failed to clean up created session: " .. tostring(delete_err))
         end
-
-        return false, err
     end
 
-    return true
+    -- An index or cleanup failure does not authorize deleting published data.
+    return ok, err
 end
 
 -- Get session path

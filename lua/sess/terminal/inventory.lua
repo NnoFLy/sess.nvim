@@ -132,22 +132,33 @@ function M.available(entry, all)
     return true
 end
 
+local function preview_lines(output, err)
+    if not output then
+        return nil, err
+    end
+    local lines = vim.split(output:gsub("\27%[[0-?]*[ -/]*[@-~]", ""), "\n", { plain = true })
+    return vim.list_slice(lines, math.max(1, #lines - 99))
+end
+
 function M.preview(entry)
     local ok, err = M.available(entry, true)
     if not ok then
         return nil, err
     end
-    local lines
     if entry.kind == "persistent" then
-        local output
-        output, err = tmux.capture(entry.terminal)
-        if not output then
-            return nil, err
-        end
-        lines = vim.split(output:gsub("\27%[[0-?]*[ -/]*[@-~]", ""), "\n", { plain = true })
-        return vim.list_slice(lines, math.max(1, #lines - 99))
+        return preview_lines(tmux.capture(entry.terminal))
     end
     return vim.api.nvim_buf_get_lines(entry.buf, -101, -1, false)
+end
+
+function M.preview_async(entry, callback)
+    if entry.kind ~= "persistent" then
+        callback(M.preview(entry))
+        return
+    end
+    return tmux.capture_preview_async(entry.terminal, function(output, err)
+        callback(preview_lines(output, err))
+    end)
 end
 
 function M.open(entry, all)

@@ -1,8 +1,8 @@
-local api = require("sess.api")
+local session_api = require("sess.api.session")
 local log = require("sess.log")
 
 return function(ctx)
-    local ok, err, item, diagnostics = api.session.toggle_pin(ctx.args[1])
+    local ok, err, item, diagnostics = session_api.toggle_pin(ctx.args[1])
     if not ok then
         log.error(err)
 

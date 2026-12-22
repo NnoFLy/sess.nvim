@@ -59,12 +59,14 @@ local providers = {
                 }
             )
         end,
-        preview = function(entry)
+        preview_async = function(entry, callback)
             local lines =
                 { terminal_name(entry), "Session: " .. label(entry.session), "", "Terminal output" }
-            local output, err = api.terminal.preview(entry)
-            vim.list_extend(lines, output or { "Output unavailable: " .. tostring(err) })
-            return lines
+            return require("sess.terminal.inventory").preview_async(entry, function(output, err)
+                callback(
+                    vim.list_extend(lines, output or { "Output unavailable: " .. tostring(err) })
+                )
+            end)
         end,
         available = api.terminal.available,
         enter = api.terminal.open,

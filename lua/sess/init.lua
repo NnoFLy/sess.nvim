@@ -1,8 +1,10 @@
-local marks = require("sess.ui.marks")
-
 return {
-    set_mark = marks.set_mark,
-    goto_mark = marks.goto_mark,
+    set_mark = function(...)
+        return require("sess.ui.marks").set_mark(...)
+    end,
+    goto_mark = function(...)
+        return require("sess.ui.marks").goto_mark(...)
+    end,
 
     next_session = function()
         return require("sess.ui.sidebar").next_session()
@@ -16,7 +18,7 @@ return {
 
     -- The user-facing entry point reports failures even when returns are ignored.
     setup = function(opts)
-        local ok, err, diagnostics = require("sess.api").opts.setup(opts)
+        local ok, err, diagnostics = require("sess.api.opts").setup(opts)
         local log = require("sess.log")
         if not ok then
             log.error("Setup failed: " .. err)

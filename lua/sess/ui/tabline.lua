@@ -1,6 +1,5 @@
 local detector = require("sess.agent.detect")
 local terminal_probe = require("sess.agent.terminal_probe")
-local agents = require("sess.api.agent")
 local opts = require("sess.api.opts")
 local editor = require("sess.editor")
 local display = require("sess.ui.display")
@@ -94,6 +93,7 @@ local function refresh_agent_labels(delay)
                 ok, name = pcall(detector.terminal_agent, buf)
             end
             if ok and type(name) == "string" and opts.tabline_agent_status_enabled() then
+                local agents = require("sess.api.agent")
                 local status_ok, observed =
                     pcall(agents.status_for_terminal, session, buf, name, registered)
                 status = status_ok and icons.status[observed] and observed or "unknown"

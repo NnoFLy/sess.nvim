@@ -1,15 +1,16 @@
-local api = require("sess.api")
 local git = require("sess.worktree.git")
+local state = require("sess.api.state")
 local path = require("sess.path")
 
 local M = {}
 
 function M.origin()
-    local current = api.state.current()
+    local current = state.current()
     return current and current.metadata.cwd or vim.fn.getcwd()
 end
 
 local function annotate(repo)
+    local api = require("sess.api")
     local ok, err, sessions, diagnostics = api.session.list()
     vim.list_extend(repo.diagnostics, diagnostics or {})
     if not ok then
@@ -117,7 +118,7 @@ function M.new_row(repo, name)
 end
 
 function M.destination_root(repo)
-    local root = api.opts.get().worktree.root
+    local root = require("sess.api.opts").get().worktree.root
     return root and path.normalize_absolute(root) or (repo.root .. ".worktrees")
 end
 
@@ -140,7 +141,7 @@ function M.preview(repo, row)
 end
 
 function M.open(directory)
-    local current = api.state.current()
+    local current = state.current()
     if
         current
         and path.canonical_absolute(current.metadata.cwd) == path.canonical_absolute(directory)

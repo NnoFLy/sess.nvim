@@ -1,4 +1,4 @@
-local api = require("sess.api")
+local session_api = require("sess.api.session")
 local log = require("sess.log")
 
 return function(context)
@@ -7,7 +7,7 @@ return function(context)
         return false
     end
 
-    local ok, err, _, diagnostics = api.session.restore(context.args[1])
+    local ok, err, _, diagnostics = session_api.restore(context.args[1])
     if not ok then
         log.error(err or "Failed to restore session")
         return false

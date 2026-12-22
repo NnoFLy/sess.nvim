@@ -359,6 +359,7 @@ local function make_picker(opts)
                 return
             end
             close_handled = true
+            preview.invalidate(picker)
             invalidate_worktrees()
             stop_hydration()
             actions.on_picker_close(picker)

@@ -1,4 +1,4 @@
-local api = require("sess.api")
+local opts = require("sess.api.opts")
 local log = require("sess.log")
 local mark_rules = require("sess.mark")
 local window = require("sess.ui.window")
@@ -7,6 +7,10 @@ local M = {}
 
 local active_popup
 local next_group = 0
+
+local function session_api()
+    return require("sess.api.session")
+end
 
 -- Command syntax requires @; Lua navigation and picker input may omit it.
 function M.parse(value, require_prefix)
@@ -28,7 +32,7 @@ function M.assign(target, mark, before_assign)
     if not valid then
         return false, validation_err
     end
-    local ok, err, entries, diagnostics = api.session.list_marks()
+    local ok, err, entries, diagnostics = session_api().list_marks()
     if not ok then
         return false, err
     end
@@ -51,7 +55,7 @@ function M.assign(target, mark, before_assign)
         return false, "mark cancelled"
     end
     local assigned, assign_err, item, result_diagnostics =
-        api.session.set_mark(target, mark, { replace = replace })
+        session_api().set_mark(target, mark, { replace = replace })
     if assigned then
         vim.list_extend(result_diagnostics, diagnostics or {})
     end
@@ -247,7 +251,7 @@ local function run_logged_operation(operation, ...)
 end
 
 local function resolve_mark(mark)
-    local ok, item = run_logged_operation(api.session.get_by_mark, mark)
+    local ok, item = run_logged_operation(session_api().get_by_mark, mark)
     return ok and item or nil
 end
 
@@ -260,7 +264,7 @@ local function select_mark(mark)
     if not close_popup(true) then
         return false
     end
-    return run_logged_operation(api.session.load, "@" .. mark)
+    return run_logged_operation(session_api().load, "@" .. mark)
 end
 
 local function select_current(popup)
@@ -304,7 +308,7 @@ local function render(entries, width)
 end
 
 local function list_entries()
-    local called, ok, err, entries, diagnostics = pcall(api.session.list_marks)
+    local called, ok, err, entries, diagnostics = pcall(session_api().list_marks)
     if not called then
         return nil, tostring(ok)
     end
@@ -426,7 +430,7 @@ local function install_mappings(popup)
             return
         end
         local ok, _, _, clear_diagnostics =
-            run_logged_operation(api.session.clear_mark, mark, { expected_id = entry.id })
+            run_logged_operation(session_api().clear_mark, mark, { expected_id = entry.id })
         if ok then
             popup.undo = {
                 changes = { { mark = mark, expected = nil, value = entry.id } },
@@ -440,7 +444,7 @@ local function install_mappings(popup)
             return
         end
         local undo = popup.undo
-        local ok = run_logged_operation(api.session.restore_marks, undo.changes)
+        local ok = run_logged_operation(session_api().restore_marks, undo.changes)
         if ok then
             popup.undo = nil
             refresh(popup)
@@ -480,7 +484,7 @@ local function install_mappings(popup)
             end
         end
 
-        local ok = run_logged_operation(api.session.move_mark, old_mark, new_mark, {
+        local ok = run_logged_operation(session_api().move_mark, old_mark, new_mark, {
             replace = destination ~= nil,
             expected_id = source.id,
             check_destination = true,
@@ -518,7 +522,7 @@ local function install_mappings(popup)
             if value == nil or vim.trim(value) == "" or not popup_active(popup) then
                 return
             end
-            local ok = run_logged_operation(api.session.rename, item.id, value)
+            local ok = run_logged_operation(session_api().rename, item.id, value)
             if ok then
                 refresh(popup, mark)
             end
@@ -606,7 +610,7 @@ local function open_popup(focus)
     end
     log.diagnostics(diagnostics)
 
-    local options = api.opts.get().mark_window
+    local options = opts.get().mark_window
     local popup_window, open_err = window.open(options, focus)
     if not popup_window then
         log.error(open_err)
@@ -658,7 +662,7 @@ end
 
 function M.goto_mark(value)
     if value == nil then
-        local keymap = api.opts.get().marks.keymaps
+        local keymap = opts.get().marks.keymaps
         local edit_key = keycode(keymap.edit_marks)
         local set_mark_key = keycode(keymap.set_mark)
         if not open_popup(false) then
@@ -696,7 +700,7 @@ function M.goto_mark(value)
         return false
     end
 
-    local called, ok, load_err, _, diagnostics = pcall(api.session.load, "@" .. mark)
+    local called, ok, load_err, _, diagnostics = pcall(session_api().load, "@" .. mark)
     if not called then
         log.error(tostring(ok))
         return false

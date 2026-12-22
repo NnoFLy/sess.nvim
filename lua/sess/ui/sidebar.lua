@@ -1,11 +1,10 @@
-local api = require("sess.api")
+local opts = require("sess.api.opts")
 local editor = require("sess.editor")
 local git = require("sess.git")
 local operation_scope = require("sess.lifecycle.operation_scope")
 local icons = require("sess.ui.icons")
 local log = require("sess.log")
 local path = require("sess.path")
-local rows = require("sess.ui.rows")
 local display = require("sess.ui.display")
 local marks = require("sess.ui.marks")
 local help = require("sess.ui.sidebar_help")
@@ -13,12 +12,15 @@ local tabline = require("sess.ui.tabline")
 local runtime = require("sess.state")
 local storage = require("sess.storage")
 local tab_name = require("sess.tab_name")
-local terminal_views = require("sess.terminal.views")
 
 local M = {}
 
+local function api()
+    return require("sess.api")
+end
+
 local state = {
-    options = api.opts.get().sidebar,
+    options = opts.get().sidebar,
     open = false,
     was_opened = false,
     buf = nil,
@@ -27,6 +29,7 @@ local state = {
     tab = nil,
     rendered_tab = nil,
     snapshot = nil,
+    row_inputs = nil,
     git_enabled = false,
     rows = {},
     tabline_agents = {},
@@ -53,6 +56,11 @@ local state = {
     window_width = nil,
     window_columns = nil,
     rendered_width = nil,
+    rendered_buffer = nil,
+    rendered_tick = nil,
+    rendered_lines = nil,
+    rendered_highlights = nil,
+    highlight_anchor = nil,
     buffer_heading_visible = true,
 }
 
@@ -213,7 +221,23 @@ local function set_transient(buf)
     vim.bo[buf].modifiable = true
 end
 
+local function presentation_intact()
+    return state.rendered_buffer == state.buf
+        and state.rendered_tick ~= nil
+        and valid_buffer(state.buf)
+        and state.rendered_tick == vim.api.nvim_buf_get_changedtick(state.buf)
+        and not vim.bo[state.buf].modifiable
+end
+
 local function row_at_line(line)
+    if
+        state.rendering
+        or not valid_window(state.win)
+        or vim.api.nvim_win_get_buf(state.win) ~= state.buf
+        or not presentation_intact()
+    then
+        return nil
+    end
     local index = state.line_rows[line]
     return index and state.rows[index]
 end
@@ -334,6 +358,7 @@ local function row_options(width)
 end
 
 local function initial_expansion(snapshot)
+    local rows = require("sess.ui.rows")
     local result = {}
     local mode = state.options.active_expand
     for _, session in ipairs(snapshot.sessions or {}) do
@@ -403,50 +428,77 @@ local function choose_selection(candidate)
     end
 end
 
-local function lines_for(candidate, show_heading)
-    local width = math.max(1, vim.api.nvim_win_get_width(state.win))
-    local separator = string.rep("─", width)
-    local lines = {}
-    if show_heading then
-        lines[#lines + 1] = display.truncate_end("ACTIVE SESSIONS", width)
-    end
-    lines[#lines + 1] = separator
-    local row_lines = {}
-    local line_rows = {}
-    for index, row in ipairs(candidate) do
-        row_lines[index] = #lines + 1
-        lines[#lines + 1] = row.display or ""
-        line_rows[#lines] = index
-        if row.detail then
-            lines[#lines + 1] = row.detail
-            line_rows[#lines] = index
-        end
-    end
-    lines[#lines + 1] = separator
-    return lines, row_lines, line_rows
-end
-
-local function apply_highlights(line_number, parts, background)
-    if background then
-        vim.api.nvim_buf_set_extmark(state.buf, namespace, line_number, 0, {
-            line_hl_group = background,
-        })
-    end
+local function highlight_spans(parts, background)
+    local value = { background = background }
     local byte = 0
     for _, part in ipairs(parts or {}) do
-        local text = part.text or ""
-        if part.highlight and text ~= "" then
-            vim.api.nvim_buf_add_highlight(
+        local size = #(part.text or "")
+        if part.highlight and size > 0 then
+            value[#value + 1] = { part.highlight, byte, byte + size }
+        end
+        byte = byte + size
+    end
+    return value
+end
+
+local function lines_for(candidate, show_heading, width)
+    width = math.max(1, width)
+    local separator = string.rep("─", width)
+    local lines, highlights = {}, {}
+    if show_heading then
+        lines[1] = display.truncate_end("ACTIVE SESSIONS", width)
+        highlights[1] = highlight_spans({ { text = lines[1], highlight = "SessSidebarTitle" } })
+    end
+    lines[#lines + 1] = separator
+    local row_lines, line_rows = {}, {}
+    for index, row in ipairs(candidate) do
+        local line = #lines + 1
+        local background = row.kind == "session" and "SessSidebarStripe" or nil
+        row_lines[index] = line
+        lines[line] = row.display or ""
+        highlights[line] = highlight_spans(row.display_parts, background)
+        line_rows[line] = index
+        if row.detail then
+            lines[line + 1] = row.detail
+            highlights[line + 1] = highlight_spans(row.detail_parts, background)
+            line_rows[line + 1] = index
+        end
+    end
+    lines[#lines + 1] = separator
+    return lines, highlights, row_lines, line_rows
+end
+
+local function apply_highlights(line_number, value)
+    if value.background then
+        vim.api.nvim_buf_set_extmark(state.buf, namespace, line_number, 0, {
+            line_hl_group = value.background,
+        })
+    end
+    for _, span in ipairs(value) do
+        vim.api.nvim_buf_add_highlight(state.buf, namespace, span[1], line_number, span[2], span[3])
+    end
+end
+
+local function highlight_all(highlights, line_count)
+    vim.api.nvim_buf_clear_namespace(state.buf, namespace, 0, -1)
+    for index, value in pairs(highlights) do
+        apply_highlights(index - 1, value)
+    end
+    -- Keep an anchor on the bottom separator, outside incremental row edits.
+    -- A cleared namespace does not change the buffer's text changedtick.
+    state.highlight_anchor =
+        vim.api.nvim_buf_set_extmark(state.buf, namespace, line_count - 1, 0, {})
+end
+
+local function highlights_intact()
+    return state.highlight_anchor
+        and #vim.api.nvim_buf_get_extmark_by_id(
                 state.buf,
                 namespace,
-                part.highlight,
-                line_number,
-                byte,
-                byte + #text
+                state.highlight_anchor,
+                {}
             )
-        end
-        byte = byte + #text
-    end
+            > 0
 end
 
 local function saved_highlights()
@@ -490,12 +542,26 @@ local function restore_view(view)
     end
 end
 
-local function render(candidate, selected, force_selection, allow_scroll)
-    if not valid_buffer(state.buf) or not valid_window(state.win) then
-        return false, "sidebar window is unavailable"
+local function update_buffer(lines, highlights, replace, repair_highlights)
+    local changed = {}
+    if not replace then
+        for index, line in ipairs(lines) do
+            if
+                line ~= state.rendered_lines[index]
+                or not vim.deep_equal(highlights[index], state.rendered_highlights[index])
+            then
+                changed[#changed + 1] = index
+            end
+        end
+        if #changed == 0 then
+            if repair_highlights then
+                local ok, err = pcall(highlight_all, highlights, #lines)
+                return ok, not ok and tostring(err) or nil
+            end
+            return true
+        end
     end
-    local show_heading = not tabline.heading_visible()
-    local lines, row_lines, line_rows = lines_for(candidate, show_heading)
+
     local old_lines = vim.api.nvim_buf_get_lines(state.buf, 0, -1, false)
     local highlights_ok, old_highlights = saved_highlights()
     if not highlights_ok then
@@ -504,33 +570,83 @@ local function render(candidate, selected, force_selection, allow_scroll)
     state.rendering = true
     local ok, err = pcall(function()
         vim.bo[state.buf].modifiable = true
-        vim.api.nvim_buf_clear_namespace(state.buf, namespace, 0, -1)
-        vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, lines)
-        if show_heading then
-            apply_highlights(0, { { text = lines[1], highlight = "SessSidebarTitle" } })
-        end
-        for index, row in ipairs(candidate) do
-            local background = row.kind == "session" and "SessSidebarStripe" or nil
-            local line = row_lines[index] - 1
-            apply_highlights(line, row.display_parts, background)
-            if row.detail then
-                apply_highlights(line + 1, row.detail_parts, background)
+        if replace then
+            vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, lines)
+            highlight_all(highlights, #lines)
+        else
+            for _, index in ipairs(changed) do
+                if not repair_highlights then
+                    vim.api.nvim_buf_clear_namespace(state.buf, namespace, index - 1, index)
+                end
+                if lines[index] ~= old_lines[index] then
+                    vim.api.nvim_buf_set_lines(state.buf, index - 1, index, false, { lines[index] })
+                end
+                if not repair_highlights and highlights[index] then
+                    apply_highlights(index - 1, highlights[index])
+                end
+            end
+            if repair_highlights then
+                highlight_all(highlights, #lines)
             end
         end
-        vim.bo[state.buf].modifiable = false
     end)
     if not ok then
+        -- Do not use the old row map until a successful render, even if the
+        -- rollback appears to have restored the prior presentation.
+        state.rendered_tick = nil
         pcall(function()
             vim.bo[state.buf].modifiable = true
             vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, old_lines)
             vim.api.nvim_buf_clear_namespace(state.buf, namespace, 0, -1)
             restore_highlights(old_highlights)
-            vim.bo[state.buf].modifiable = false
         end)
         restore_view(state.view)
-        state.rendering = false
-        return false, tostring(err)
     end
+    local locked, lock_err = pcall(function()
+        vim.bo[state.buf].modifiable = false
+    end)
+    if not locked then
+        state.rendered_tick = nil
+    end
+    if not ok or not locked then
+        return false, tostring(not ok and err or lock_err)
+    end
+    return true
+end
+
+local function render(candidate, selected, force_selection, allow_scroll, new_window)
+    if not valid_buffer(state.buf) or not valid_window(state.win) then
+        return false, "sidebar window is unavailable"
+    end
+    local show_heading = not tabline.heading_visible()
+    local width = vim.api.nvim_win_get_width(state.win)
+    local same_layout = show_heading == state.buffer_heading_visible
+        and width == state.rendered_width
+    local intact = presentation_intact()
+    local repair_highlights = intact and not highlights_intact()
+    if
+        not new_window
+        and intact
+        and same_layout
+        and candidate == state.rows
+        and not force_selection
+    then
+        if repair_highlights then
+            local ok, err = pcall(highlight_all, state.rendered_highlights, #state.rendered_lines)
+            return ok, not ok and tostring(err) or nil
+        end
+        return true
+    end
+    local lines, highlights, row_lines, line_rows = lines_for(candidate, show_heading, width)
+    local old_line_count = vim.api.nvim_buf_line_count(state.buf)
+    -- Keep edits line-local when geometry is stable so neighboring highlights stay put.
+    local replace = not intact or not same_layout or #lines ~= old_line_count
+    local ok, err = update_buffer(lines, highlights, replace, repair_highlights)
+    if not ok then
+        state.rendering = false
+        return false, err
+    end
+    state.rendering = true
     local cursor = 1
     if selected then
         for index, row in ipairs(candidate) do
@@ -559,7 +675,7 @@ local function render(candidate, selected, force_selection, allow_scroll)
             then
                 target = cursor + 1
             end
-        elseif view.lnum == #old_lines then
+        elseif view.lnum == old_line_count then
             -- The bottom separator follows the list, even when it is empty.
             target = #lines
         end
@@ -577,13 +693,17 @@ local function render(candidate, selected, force_selection, allow_scroll)
         restore_view(view)
     end
     state.line_rows = line_rows
-    state.rendered_width = vim.api.nvim_win_get_width(state.win)
+    state.rendered_width = width
+    state.rendered_buffer = state.buf
+    state.rendered_tick = vim.api.nvim_buf_get_changedtick(state.buf)
+    state.rendered_lines, state.rendered_highlights = lines, highlights
     state.buffer_heading_visible = show_heading
     state.rendering = false
     return true
 end
 
 local function session_tabs(session, current)
+    local terminal_views = require("sess.terminal.views")
     local tabs = {}
     local root = session.metadata and session.metadata.cwd
     if current then
@@ -651,6 +771,7 @@ local function git_parts(status)
 end
 
 local function build(snapshot)
+    local rows = require("sess.ui.rows")
     if type(snapshot) ~= "table" then
         return nil, "active snapshot is malformed"
     end
@@ -676,10 +797,24 @@ local function build(snapshot)
             end
         end
     end
-    local previous = api.state.prev()
-    local view = vim.tbl_extend("force", snapshot, {
+    local previous = api().state.prev()
+    local inputs = {
+        options = options,
         previous_id = previous and previous.id ~= snapshot.current_id and previous.id or nil,
-    })
+        -- Row fitting and :~ path shortening also depend on editor settings.
+        ambiwidth = vim.o.ambiwidth,
+        display = vim.o.display,
+        emoji = vim.o.emoji,
+        tabstop = vim.bo.tabstop,
+        vartabstop = vim.bo.vartabstop,
+        cell_widths = vim.fn.getcellwidths(),
+        home = vim.env.HOME,
+    }
+    -- The active snapshot signature does not cover live tab or Git changes.
+    if vim.deep_equal(state.snapshot, snapshot) and vim.deep_equal(state.row_inputs, inputs) then
+        return state.rows, nil, state.row_inputs
+    end
+    local view = vim.tbl_extend("force", snapshot, { previous_id = inputs.previous_id })
     local ok, candidate, metadata = pcall(rows.build_active, view, options)
     if not ok then
         return nil, tostring(candidate)
@@ -687,14 +822,21 @@ local function build(snapshot)
     if type(candidate) ~= "table" or type(metadata) ~= "table" then
         return nil, "active rows are malformed"
     end
-    return candidate
+    return vim.deepcopy(candidate), nil, inputs
 end
 
-local function commit(snapshot, candidate, new_window, session_loaded)
+local function commit(snapshot, new_window, session_loaded, alive)
+    local candidate, build_err, inputs = build(snapshot)
+    if not candidate then
+        return false, build_err
+    end
+    if alive and not alive() then
+        return nil
+    end
     if not new_window then
         save_view()
     end
-    local selected = choose_selection(candidate)
+    local selected = candidate == state.rows and state.selected_key or choose_selection(candidate)
     local mode = state.options.cursor_follow
     local follow = mode ~= "none"
         and snapshot.current_id ~= nil
@@ -705,7 +847,7 @@ local function commit(snapshot, candidate, new_window, session_loaded)
             or (mode == "tab" and state.rendered_tab ~= state.tab)
         )
     if follow then
-        selected = rows.session_key(snapshot.current_id)
+        selected = require("sess.ui.rows").session_key(snapshot.current_id)
     end
     if follow and mode == "tab" then
         for _, row in ipairs(candidate) do
@@ -715,30 +857,31 @@ local function commit(snapshot, candidate, new_window, session_loaded)
             end
         end
     end
-    local ok, err = render(candidate, selected, follow)
+    local ok, err = render(candidate, selected, follow, false, new_window)
     if not ok then
         return false, err
     end
-    state.snapshot = vim.deepcopy(snapshot)
-    state.rows = vim.deepcopy(candidate)
-    local agents = {}
-    for _, row in ipairs(candidate) do
-        if
-            row.handle
-            and row.session_id == snapshot.current_id
-            and type(row.agent_name) == "string"
-        then
-            agents[row.handle] = {
-                win = row.winid,
-                buf = row.bufnr,
-                name = row.agent_name,
-                status = row.agent_status,
-            }
+    if candidate ~= state.rows then
+        state.snapshot, state.rows, state.row_inputs = vim.deepcopy(snapshot), candidate, inputs
+        local agents = {}
+        for _, row in ipairs(candidate) do
+            if
+                row.handle
+                and row.session_id == snapshot.current_id
+                and type(row.agent_name) == "string"
+            then
+                agents[row.handle] = {
+                    win = row.winid,
+                    buf = row.bufnr,
+                    name = row.agent_name,
+                    status = row.agent_status,
+                }
+            end
         end
-    end
-    if not vim.deep_equal(state.tabline_agents, agents) then
-        state.tabline_agents = agents
-        tabline.redraw_labels()
+        if not vim.deep_equal(state.tabline_agents, agents) then
+            state.tabline_agents = agents
+            tabline.redraw_labels()
+        end
     end
     state.rendered_tab = state.tab
     state.selected_key = selected
@@ -752,12 +895,7 @@ end
 
 local function redraw_view(snapshot, session_loaded)
     snapshot = snapshot or state.snapshot
-    local candidate, err = build(snapshot)
-    if not candidate then
-        report_error(err)
-        return false
-    end
-    local committed, render_err = commit(snapshot, candidate, false, session_loaded)
+    local committed, render_err = commit(snapshot, false, session_loaded)
     if not committed then
         report_error(render_err)
     end
@@ -890,14 +1028,7 @@ request_refresh = function(options)
             return
         end
         local called, committed, err = pcall(function()
-            local candidate, build_err = build(snapshot)
-            if not candidate then
-                return false, build_err
-            end
-            if not alive() then
-                return nil
-            end
-            local rendered, render_err = commit(snapshot, candidate)
+            local rendered, render_err = commit(snapshot, false, false, alive)
             if rendered and alive() then
                 notify_refresh_diagnostics(snapshot.diagnostics)
             end
@@ -922,7 +1053,7 @@ request_refresh = function(options)
             report_error(err)
         end,
     }, options or {})
-    local ok, cancel_or_err = pcall(api.active.snapshot_async, done, async_options)
+    local ok, cancel_or_err = pcall(api().active.snapshot_async, done, async_options)
     if not ok then
         if alive() then
             finish()
@@ -1000,11 +1131,7 @@ local function attach_current(force, operation)
             end
             state.window_lost = false
             if state.snapshot then
-                local candidate, build_err = build(state.snapshot)
-                if not candidate then
-                    return false, build_err
-                end
-                local committed, render_err = commit(state.snapshot, candidate, true)
+                local committed, render_err = commit(state.snapshot, true)
                 if not committed then
                     return false, render_err
                 end
@@ -1033,14 +1160,9 @@ local function attach_current(force, operation)
         pcall(vim.api.nvim_set_current_win, previous_win)
     end
     if state.snapshot then
-        local candidate, build_err = build(state.snapshot)
-        if candidate then
-            local committed, render_err = commit(state.snapshot, candidate, true)
-            if not committed then
-                report_error(render_err)
-            end
-        else
-            report_error(build_err)
+        local committed, render_err = commit(state.snapshot, true)
+        if not committed then
+            report_error(render_err)
         end
     end
     return true
@@ -1092,7 +1214,7 @@ local function queue_switch_refresh(loaded)
             return
         end
         cancel_refresh()
-        local ok, snapshot = pcall(api.active.initial_snapshot)
+        local ok, snapshot = pcall(api().active.initial_snapshot)
         if ok then
             redraw_view(snapshot, session_loaded)
         else
@@ -1109,7 +1231,7 @@ local function busy(switch)
 end
 
 local function live_session(id)
-    for _, session in ipairs(api.state.active()) do
+    for _, session in ipairs(api().state.active()) do
         if session.id == id then
             return session
         end
@@ -1215,7 +1337,7 @@ local function session_action(callback, switch)
 end
 
 local function live_tab(row)
-    local current = api.state.current()
+    local current = api().state.current()
     if
         row.handle
         and current
@@ -1240,25 +1362,25 @@ local function accept()
             if row.handle then
                 return open_tab(live_tab(row))
             end
-            return api.session._load_tab(session.id, row.view_tab_id)
+            return api().session._load_tab(session.id, row.view_tab_id)
         end
         local diagnostics = {}
         local agent_id = row.agent_id
         if not agent_id then
-            local ok, err, focused, values = api.agent.focused(session.id)
+            local ok, err, focused, values = api().agent.focused(session.id)
             if not ok then
                 return false, err, nil, values
             end
             vim.list_extend(diagnostics, values or {})
             agent_id = focused and focused.id
         end
-        local loaded, err, _, values = api.session.load(session.id)
+        local loaded, err, _, values = api().session.load(session.id)
         vim.list_extend(diagnostics, values or {})
         if not loaded and err ~= "session is already current" then
             return false, err, nil, diagnostics
         end
         if agent_id then
-            local show_agent = row.kind == "agent" and api.agent._reveal or api.agent.focus
+            local show_agent = row.kind == "agent" and api().agent._reveal or api().agent.focus
             local focused, focus_err, _, focus_values = show_agent(session.id, agent_id)
             vim.list_extend(diagnostics, focus_values or {})
             -- Loading may already have committed; a focus failure is feedback,
@@ -1273,7 +1395,7 @@ end
 
 local function focus_agent()
     local row = selected_row()
-    local current = api.state.current()
+    local current = api().state.current()
     if not row or not row.agent_id or not current or current.id ~= row.session_id then
         return false
     end
@@ -1284,9 +1406,9 @@ local function focus_agent()
             if not win then
                 return false, "selected tab is no longer available"
             end
-            return api.agent._focus_in_window(session.id, row.agent_id, win)
+            return api().agent._focus_in_window(session.id, row.agent_id, win)
         end
-        return api.agent._reveal(session.id, row.agent_id)
+        return api().agent._reveal(session.id, row.agent_id)
     end)
 end
 
@@ -1319,7 +1441,7 @@ local function prompt_action(kind)
                     return false, target_err
                 end
                 if kind == "rename" then
-                    return api.session.rename(target.id, trimmed)
+                    return api().session.rename(target.id, trimmed)
                 end
                 local mark, parse_err = marks.parse(value)
                 if not mark then
@@ -1335,7 +1457,7 @@ end
 
 local function delete_session()
     return session_action(function(session, _, alive)
-        local current = api.state.current()
+        local current = api().state.current()
         local message = table.concat({
             'Delete session "' .. session.metadata.name .. '"?',
             "Path: " .. (path.display(session.metadata.cwd) or "unavailable"),
@@ -1349,7 +1471,7 @@ local function delete_session()
         if not target then
             return false, err
         end
-        return api.session.delete(target.id, {
+        return api().session.delete(target.id, {
             confirm = function(request)
                 local choice = require("sess.ui.terminal").confirm_session(request)
                 return alive() and choice or "cancel"
@@ -1360,14 +1482,14 @@ end
 
 local function clear_mark()
     return session_action(function(session)
-        local ok, err, entries, diagnostics = api.session.list_marks()
+        local ok, err, entries, diagnostics = api().session.list_marks()
         if not ok then
             return false, err, nil, diagnostics
         end
         for _, entry in ipairs(entries or {}) do
             if entry.id == session.id then
                 local cleared, clear_err, item, values =
-                    api.session.clear_mark(entry.mark, { expected_id = session.id })
+                    api().session.clear_mark(entry.mark, { expected_id = session.id })
                 return cleared, clear_err, item, vim.list_extend(diagnostics or {}, values or {})
             end
         end
@@ -1415,6 +1537,7 @@ local function rename_selected()
 end
 
 local function toggle_selected()
+    local rows = require("sess.ui.rows")
     if busy() then
         return false
     end
@@ -1516,7 +1639,7 @@ local function sidebar_focused()
 end
 
 local function cycle_session(direction)
-    if not api.opts.is_setup() then
+    if not opts.is_setup() then
         return false, "sess.nvim is not initialized; call setup() first"
     end
     if state.pending_action or state.rendering then
@@ -1525,11 +1648,11 @@ local function cycle_session(direction)
     if sidebar_focused() then
         return move_header(direction)
     end
-    local active = api.state.active()
+    local active = api().state.active()
     if #active == 0 then
         return true
     end
-    local current = api.state.current()
+    local current = api().state.current()
     local target = direction > 0 and active[1] or active[#active]
     for index, session in ipairs(active) do
         if current and session.id == current.id then
@@ -1538,7 +1661,7 @@ local function cycle_session(direction)
         end
     end
     if not current or target.id ~= current.id then
-        local ok, err, _, diagnostics = api.session.load(target)
+        local ok, err, _, diagnostics = api().session.load(target)
         notify_diagnostics(diagnostics)
         return ok, err
     end
@@ -1554,7 +1677,7 @@ function M.prev_session()
 end
 
 function M.move_session(direction)
-    if not api.opts.is_setup() then
+    if not opts.is_setup() then
         return false, "sess.nvim is not initialized; call setup() first"
     end
     if direction ~= "up" and direction ~= "down" then
@@ -1571,16 +1694,16 @@ function M.move_session(direction)
         end
         id = row.session_id
     else
-        local current = api.state.current()
+        local current = api().state.current()
         if not current then
             return false, "no current session"
         end
         id = current.id
     end
-    local ok, err, moved = api.session._move_active(id, direction == "up" and -1 or 1)
+    local ok, err, moved = api().session._move_active(id, direction == "up" and -1 or 1)
     if moved and M.is_open() and state.snapshot then
         -- Keep the displayed agents and marks while putting the live order on screen.
-        redraw_view(vim.tbl_extend("force", state.snapshot, { sessions = api.state.active() }))
+        redraw_view(vim.tbl_extend("force", state.snapshot, { sessions = api().state.active() }))
         M.refresh()
     end
     return ok, err
@@ -1656,7 +1779,7 @@ local function install_mappings()
     map("clear_mark", clear_mark)
     map("toggle_pin", function()
         return session_action(function(session)
-            return api.session.toggle_pin(session.id)
+            return api().session.toggle_pin(session.id)
         end)
     end)
     map("copy_path", function()
@@ -1671,7 +1794,7 @@ local function install_mappings()
     map("focus_agent", focus_agent)
     map("help", function()
         local row = selected_row()
-        local current = api.state.current()
+        local current = api().state.current()
         local row_types = state.options.mode == "tabs" and "session, tab, or agent"
             or "session/agent"
         local reason = not row and ("cursor is not on a " .. row_types .. " row") or nil
@@ -1856,7 +1979,7 @@ function M.open()
             end
             return true
         end
-        local snapshot_ok, snapshot = pcall(api.active.initial_snapshot)
+        local snapshot_ok, snapshot = pcall(api().active.initial_snapshot)
         if not snapshot_ok then
             return false, tostring(snapshot)
         end
@@ -1874,12 +1997,7 @@ function M.open()
             local closed, close_err = close_sidebar()
             return false, tostring(map_err) .. (closed and "" or ("; " .. close_err))
         end
-        local candidate, build_err = build(snapshot)
-        if not candidate then
-            close_sidebar()
-            return false, build_err
-        end
-        local committed, render_err = commit(snapshot, candidate, true)
+        local committed, render_err = commit(snapshot, true)
         if not committed then
             close_sidebar()
             return false, render_err
@@ -1922,7 +2040,7 @@ function M.tabline_agent(session, tab, win, buf)
         and state.tab == vim.api.nvim_get_current_tabpage()
         and session == state.snapshot.current_id
         and win == agent.win
-        and terminal_views.live_buffer(buf) == agent.buf
+        and require("sess.terminal.views").live_buffer(buf) == agent.buf
     then
         return agent.name, agent.status
     end
@@ -2147,7 +2265,7 @@ vim.api.nvim_create_autocmd("User", {
         vim.schedule(function()
             if state.open and state.instance == instance and state.switch_refresh ~= instance then
                 if M.is_open() then
-                    local ok, snapshot = pcall(api.active.initial_snapshot)
+                    local ok, snapshot = pcall(api().active.initial_snapshot)
                     if ok then
                         redraw_view(snapshot)
                     else

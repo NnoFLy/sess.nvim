@@ -1,9 +1,9 @@
-local api = require("sess.api")
+local session_api = require("sess.api.session")
 local log = require("sess.log")
 local terminal = require("sess.ui.terminal")
 
 return function()
-    local ok, err, removed, diagnostics = api.session.delete_all({
+    local ok, err, removed, diagnostics = session_api.delete_all({
         confirm_all = function(count)
             return vim.fn.confirm(
                 ("Move all %d stored sessions to trash?"):format(count),

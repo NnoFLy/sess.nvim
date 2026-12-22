@@ -27,8 +27,9 @@ local ok, err = xpcall(function()
     fixture.equal(7, vim.fn.jobwait({ exited_job }, 1000)[1])
     local live
     if has_tmux then
-        local created, create_err, record =
-            require("sess.terminal.operations").create("exec sleep 60")
+        local created, create_err, record = require("sess.terminal.operations").create(
+            "printf 'inventory preview\\n'; exec sleep 60"
+        )
         assert(created, create_err)
         live = record
         local exited = assert(tmux.create("alpha", vim.fn.getcwd(), "/bin/sh", "exit 8"))
@@ -63,7 +64,29 @@ local ok, err = xpcall(function()
     if live then
         local persistent = entries[1]
         assert(persistent.kind == "persistent")
-        assert(api.terminal.preview(persistent))
+        local sync = assert(api.terminal.preview(persistent))
+        assert(vim.list_contains(sync, "inventory preview"))
+        local done, output, preview_err
+        inventory.preview_async(persistent, function(lines, err)
+            done, output, preview_err = true, lines, err
+        end)
+        assert(not done)
+        assert(vim.wait(1000, function()
+            return done
+        end))
+        assert(vim.list_contains(assert(output, preview_err), "inventory preview"))
+
+        local replaced = vim.deepcopy(persistent)
+        replaced.terminal.pid = replaced.terminal.pid + 1
+        done = false
+        inventory.preview_async(replaced, function(lines, err)
+            done, output, preview_err = true, lines, err
+        end)
+        assert(vim.wait(1000, function()
+            return done
+        end))
+        assert(not output and preview_err:find("changed or has completed", 1, true))
+
         assert(api.terminal.open(persistent))
         fixture.equal("alpha", api.state.current().id)
         assert(require("sess.terminal.views").is_managed(vim.api.nvim_get_current_buf()))

@@ -81,7 +81,12 @@ local build_active = rows.build_active
 rows.build_active = function()
     error("injected reopen failure")
 end
+-- An unchanged reopen may reuse the prior rows. Force an actual model change.
+local metadata = snapshot.sessions[1].metadata
+local original_name = metadata.name
+metadata.name = original_name .. " changed"
 assert(not sidebar.open())
+metadata.name = original_name
 rows.build_active = build_active
 assert(sidebar.open())
 win = vim.api.nvim_get_current_win()

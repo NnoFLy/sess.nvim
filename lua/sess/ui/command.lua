@@ -1,78 +1,83 @@
-local api = require("sess.api")
-local log = require("sess.log")
-local path = require("sess.ui.path")
-local commands = require("sess.ui.commands")
-local picker_query = require("sess.ui.picker_query")
-
 local M = {}
 
 local specs = {
-    cleanup = { handler = commands.cleanup, max_args = 0, reports_failure = true },
+    cleanup = { max_args = 0, reports_failure = true },
     create = {
-        handler = commands.create,
         max_args = 1,
         completion = "path",
         reports_failure = true,
     },
     delete = {
-        handler = commands.delete,
         max_args = 1,
         completion = "session",
         reports_failure = true,
     },
-    ["delete-all"] = { handler = commands.delete_all, max_args = 0, reports_failure = true },
-    last = { handler = commands.last, max_args = 0, reports_failure = true },
+    ["delete-all"] = { max_args = 0, reports_failure = true },
+    last = { max_args = 0, reports_failure = true },
     load = {
-        handler = commands.load,
         max_args = 1,
         completion = "session-or-path",
         reports_failure = true,
     },
     mark = {
-        handler = commands.mark,
         max_args = 2,
         completion = "mark-target",
         reports_failure = true,
     },
-    move = { handler = commands.move, max_args = 1, completion = "move-direction" },
-    next = { handler = commands.next, max_args = 0 },
-    pin = { handler = commands.pin, max_args = 1, completion = "session", reports_failure = true },
-    prev = { handler = commands.prev, max_args = 0 },
+    move = {
+        max_args = 1,
+        completion = "move-direction",
+        handler = function(ctx)
+            return require("sess.ui.sidebar").move_session(ctx.args[1])
+        end,
+    },
+    next = {
+        max_args = 0,
+        handler = function()
+            return require("sess.ui.sidebar").next_session()
+        end,
+    },
+    pin = { max_args = 1, completion = "session", reports_failure = true },
+    prev = {
+        max_args = 0,
+        handler = function()
+            return require("sess.ui.sidebar").prev_session()
+        end,
+    },
     rename = {
-        handler = commands.rename,
         max_args = 2,
         completion = "session",
         reports_failure = true,
     },
     restore = {
-        handler = commands.restore,
         max_args = 1,
         completion = "deleted-session",
         reports_failure = true,
     },
-    save = { handler = commands.save, max_args = 0, reports_failure = true },
-    sidebar = { handler = commands.sidebar, max_args = 0 },
-    term = { handler = commands.term, reports_failure = true },
+    save = { max_args = 0, reports_failure = true },
+    sidebar = { max_args = 0 },
+    term = {
+        reports_failure = true,
+        handler = function(ctx)
+            return require("sess.ui.terminal").create(ctx)
+        end,
+    },
     unload = {
-        handler = commands.unload,
         max_args = 1,
         completion = "session",
         reports_failure = true,
     },
     unmark = {
-        handler = commands.unmark,
         max_args = 1,
         completion = "mark",
         reports_failure = true,
     },
     workspace = {
-        handler = commands.workspace,
         max_args = 1,
         completion = "path",
         reports_failure = true,
     },
     worktree = {
-        handler = commands.worktree,
         max_args = 1,
         completion = "worktree",
         reports_failure = true,
@@ -83,7 +88,8 @@ local function command_available(name)
     if name ~= "sidebar" then
         return true
     end
-    return api.opts.is_setup() and api.opts.get().sidebar.enabled
+    local opts = require("sess.api.opts")
+    return opts.is_setup() and opts.get().sidebar.enabled
 end
 
 local function keys(t)
@@ -127,11 +133,12 @@ local function filter_by_pattern(list, pattern)
 end
 
 local function session_names()
-    if not api.opts.is_setup() then
+    if not require("sess.api.opts").is_setup() then
         return {}
     end
 
-    local ok, err, sessions, diagnostics = api.session.list()
+    local log = require("sess.log")
+    local ok, err, sessions, diagnostics = require("sess.api.session").list()
     if not ok then
         log.error(err)
 
@@ -154,9 +161,9 @@ local function session_names()
 end
 
 local function mark_names()
-    local ok, err, entries = api.session.list_marks()
+    local ok, err, entries = require("sess.api.session").list_marks()
     if not ok then
-        log.error(err)
+        require("sess.log").error(err)
         return {}
     end
     local result = {}
@@ -198,10 +205,11 @@ local function count_completed_arguments(rest)
 end
 
 local function deleted_session_names()
-    if not api.opts.is_setup() then
+    if not require("sess.api.opts").is_setup() then
         return {}
     end
-    local ok, err, entries, diagnostics = api.session.list_deleted()
+    local log = require("sess.log")
+    local ok, err, entries, diagnostics = require("sess.api.session").list_deleted()
     if not ok then
         log.error(err)
         return {}
@@ -228,7 +236,7 @@ end
 local function complete(arg_lead, cmdline, cursorpos)
     local tail = cmdline:sub(1, cursorpos):gsub("^%s*:?%s*Sess%s*", "")
     local function routes()
-        local result = vim.list_extend(keys(specs), picker_query.prefixes())
+        local result = vim.list_extend(keys(specs), require("sess.ui.picker_query").prefixes())
         table.sort(result)
         return result
     end
@@ -258,7 +266,7 @@ local function complete(arg_lead, cmdline, cursorpos)
             return {}
         end
         local worktree = require("sess.worktree")
-        local repo = worktree.discover(worktree.origin())
+        local repo = require("sess.worktree.git").discover(worktree.origin())
         local seen, targets = { remove = true }, { "remove" }
         local function add(value)
             if value and not seen[value] and not value:find("[%c]") then
@@ -276,7 +284,7 @@ local function complete(arg_lead, cmdline, cursorpos)
             end
         end
         table.sort(targets)
-        return escaped_matches(targets, path.unescape(arg_lead))
+        return escaped_matches(targets, require("sess.ui.path").unescape(arg_lead))
     end
     if completion_kind == "move-direction" then
         if count_completed_arguments(rest) == 0 then
@@ -311,6 +319,7 @@ local function complete(arg_lead, cmdline, cursorpos)
             return {}
         end
 
+        local path = require("sess.ui.path")
         local lead = path.unescape(arg_lead)
         if path.is_path(lead) then
             return path.complete(lead)
@@ -369,7 +378,8 @@ end
 ---@param args table
 ---@return boolean
 function M.execute(args)
-    if not api.opts.is_setup() then
+    local log = require("sess.log")
+    if not require("sess.api.opts").is_setup() then
         log.error('sess.nvim is not configured; call require("sess").setup() first')
         return false
     end
@@ -398,7 +408,8 @@ function M.execute(args)
         return false
     end
 
-    local result, err = spec.handler(context(args))
+    local handler = spec.handler or require("sess.ui.commands." .. command:gsub("-", "_"))
+    local result, err = handler(context(args))
     if result == false then
         -- Most UI handlers already emit a domain-specific diagnostic. Only
         -- add the generic fallback for handlers that explicitly leave errors

@@ -98,6 +98,38 @@ local function invoke(args, options, timeout)
     return result.stdout
 end
 
+local function invoke_async(args, callback)
+    if vim.fn.executable("tmux") ~= 1 then
+        callback(nil, "tmux is required for persistent terminals")
+        return
+    end
+    local finished = false
+    local on_exit = vim.schedule_wrap(function(result)
+        if finished then
+            return
+        end
+        finished = true
+        if result.code ~= 0 then
+            local message = vim.trim(result.stderr or "")
+            callback(nil, "tmux: " .. (message ~= "" and message or ("exit " .. result.code)))
+            return
+        end
+        callback(result.stdout)
+    end)
+    local started, process =
+        pcall(vim.system, args, { timeout = 3000, env = { LC_ALL = "C" } }, on_exit)
+    if not started then
+        callback(nil, "cannot run tmux: " .. tostring(process))
+        return
+    end
+    return function()
+        if not finished then
+            finished = true
+            pcall(process.kill, process, 15)
+        end
+    end
+end
+
 local function run(args, socket)
     return invoke(argv(args, socket), args[1] == "-N" and { env = { LC_ALL = "C" } } or {})
 end
@@ -1083,7 +1115,7 @@ end
 
 -- A parsed running record already supplies the identity for the server-side
 -- guard. Verify its namespace and fields before interpolating any of them.
-local function scrollback_args(expected, wheel)
+local function running_endpoint(expected)
     local prefix, err, socket = resolve_endpoint(expected)
     if not prefix then
         return nil, err
@@ -1093,6 +1125,7 @@ local function scrollback_args(expected, wheel)
         not id
         or id ~= expected.id
         or owner ~= expected.owner
+        or type(expected.legacy) ~= "boolean"
         or type(expected.session) ~= "string"
         or not expected.session:match("^%$%d+$")
         or type(expected.window) ~= "string"
@@ -1104,6 +1137,38 @@ local function scrollback_args(expected, wheel)
         or expected.running ~= true
     then
         return nil, "invalid running persistent terminal identity"
+    end
+    return prefix, nil, socket
+end
+
+function M.capture_preview_async(expected, callback)
+    local prefix, err, socket = running_endpoint(expected)
+    if not prefix then
+        callback(nil, err)
+        return
+    end
+    local action = "display-message -p capture; " .. capture_action(expected)
+    local args, guard_err, marker = guarded_args(expected, action, "running", socket)
+    if not args then
+        callback(nil, guard_err)
+        return
+    end
+    return invoke_async(args, function(output, run_err)
+        if run_err then
+            callback(nil, run_err)
+        elseif output == marker .. "\n" then
+            callback(nil, "persistent terminal changed or has completed: " .. expected.id)
+        else
+            local content = output and output:match("^capture\n(.*)$")
+            callback(content, not content and "tmux did not confirm the capture target" or nil)
+        end
+    end)
+end
+
+local function scrollback_args(expected, wheel)
+    local prefix, err, socket = running_endpoint(expected)
+    if not prefix then
+        return nil, err
     end
     local limit = opts.get().integrations.tmux.history_limit
     local args, guard_err, marker =
@@ -1172,19 +1237,9 @@ function M.capture_scrollback_async(expected, callback)
         callback(nil, err)
         return
     end
-    local on_exit = vim.schedule_wrap(function(result)
-        if result.code ~= 0 then
-            local message = vim.trim(result.stderr or "")
-            callback(nil, "tmux: " .. (message ~= "" and message or ("exit " .. result.code)))
-            return
-        end
-        callback(scrollback_output(expected, result.stdout, nil, marker, limit))
+    invoke_async(args, function(output, run_err)
+        callback(scrollback_output(expected, output, run_err, marker, limit))
     end)
-    local started, start_err =
-        pcall(vim.system, args, { timeout = 3000, env = { LC_ALL = "C" } }, on_exit)
-    if not started then
-        callback(nil, "cannot run tmux: " .. tostring(start_err))
-    end
 end
 
 function M.remove(expected)

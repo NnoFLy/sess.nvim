@@ -61,6 +61,23 @@ git(main, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"
 git(main, "symbolic-ref", "refs/heads/main-alias", "refs/heads/main")
 git(main, "update-ref", "refs/remotes/offline/known", initial)
 
+local nested = fixture.directory("repo with spaces/discovery subdirectory")
+local system = vim.system
+local rev_parse_calls = {}
+vim.system = function(argv, ...)
+    if argv[3] == "rev-parse" then
+        rev_parse_calls[#rev_parse_calls + 1] = vim.list_slice(argv, 4)
+    end
+    return system(argv, ...)
+end
+local nested_repo, nested_err = backend.discover(nested)
+vim.system = system
+assert(nested_repo, nested_err)
+equal(main .. "/.git", nested_repo.common_dir)
+equal(main, nested_repo.current)
+equal({ { "--path-format=absolute", "--git-common-dir", "--show-toplevel" } }, rev_parse_calls)
+assert(uv.fs_rmdir(nested))
+
 vim.env.GIT_DIR = unrelated .. "/.git"
 vim.env.GIT_COMMON_DIR = unrelated .. "/.git"
 vim.env.GIT_WORK_TREE = unrelated
@@ -112,11 +129,33 @@ equal(nil, async_error)
 equal(repo, async_repo)
 vim.fn.chdir(fixture.root)
 equal(fs_before, git(main, "worktree", "list", "--porcelain", "-z"))
-fail("Git rev-parse failed", backend.discover(fixture.root))
+local non_repo_calls = 0
+vim.system = function(...)
+    non_repo_calls = non_repo_calls + 1
+    return system(...)
+end
+local non_repo, non_repo_err = backend.discover(fixture.root)
+vim.system = system
+fail("Git rev-parse failed", non_repo, non_repo_err)
+equal(1, non_repo_calls)
+fail("Git rev-parse failed", backend.discover(main .. "/.git"))
 local old_path = vim.env.PATH
 vim.env.PATH = fixture.root .. "/missing executable search path"
 fail("Cannot run Git", backend.discover(main))
 vim.env.PATH = old_path
+
+local bare = fixture.root .. "/bare repo\n"
+git(fixture.root, "clone", "--bare", main, bare)
+local bare_linked = fixture.root .. "/bare linked checkout"
+git(bare, "worktree", "add", "--detach", bare_linked, initial)
+local bare_repo = discover(bare)
+equal(bare, bare_repo.common_dir)
+equal(bare, bare_repo.current)
+assert(bare_repo.worktrees[1].bare and bare_repo.worktrees[1].current)
+local bare_linked_repo = discover(bare_linked)
+equal(bare_repo.common_dir, bare_linked_repo.common_dir)
+equal(bare_linked, bare_linked_repo.current)
+assert(match(bare_linked_repo.worktrees, "worktree", bare_linked).current)
 
 for _, bad in ipairs({
     "",
@@ -148,6 +187,10 @@ equal(fs_before, git(main, "worktree", "list", "--porcelain", "-z"))
 local made = assert(backend.create(plan_local))
 equal(plan_local.path, made)
 equal(local_row.ref, git(made, "symbolic-ref", "HEAD"))
+local made_repo = discover(made)
+equal(repo.common_dir, made_repo.common_dir)
+equal(made, made_repo.current)
+assert(match(made_repo.worktrees, "worktree", made).current)
 fail("changed", backend.create(plan_local, fixture.root .. "/second local"))
 local plan_remote = assert(backend.plan_create(repo, remote_row))
 local remote_path = fixture.root .. "/custom checkout/remote"

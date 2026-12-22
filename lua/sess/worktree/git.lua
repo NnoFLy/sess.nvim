@@ -10,7 +10,8 @@ local function git_result(args, result)
     end
     local detail = vim.trim(result.stderr or "")
     return nil,
-        "Git " .. args[1] .. " failed: " .. (detail ~= "" and detail or "exit " .. result.code)
+        "Git " .. args[1] .. " failed: " .. (detail ~= "" and detail or "exit " .. result.code),
+        result.stdout
 end
 
 local function git_runner(await)
@@ -69,23 +70,41 @@ local function directory_identity(stat)
 end
 
 local function resolve(run, directory)
-    local common, err =
-        run(directory, { "rev-parse", "--path-format=absolute", "--git-common-dir" })
-    if not common then
-        return nil, err
+    local output, discovery_err, partial = run(directory, {
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+        "--show-toplevel",
+    })
+    -- Bare repositories print the common directory before --show-toplevel fails.
+    -- If discovery never got that far (e.g. not a repository), do not retry it.
+    if not output and (not partial or partial == "") then
+        return nil, discovery_err
     end
-    local current
-    current, err = run(directory, { "rev-parse", "--show-toplevel" })
-    if not current then
-        -- A bare repository has no checkout, but may own linked worktrees.
-        local bare = run(directory, { "rev-parse", "--is-bare-repository" })
-        if bare ~= "true\n" then
+    local common, current
+    if output then
+        -- Git does not escape newlines in these paths. Only exactly two lines are unambiguous.
+        common, current = output:match("^([^\n]+)\n([^\n]+)\n$")
+    end
+    if not path.is_absolute(common) or not path.is_absolute(current) then
+        local err
+        common, err = run(directory, { "rev-parse", "--path-format=absolute", "--git-common-dir" })
+        if not common then
             return nil, err
         end
-        current = common
+        current, err = run(directory, { "rev-parse", "--show-toplevel" })
+        if not current then
+            -- A bare repository has no checkout, but may own linked worktrees.
+            local bare = run(directory, { "rev-parse", "--is-bare-repository" })
+            if bare ~= "true\n" then
+                return nil, err
+            end
+            current = common
+        end
+        common, current = common:gsub("\n$", ""), current:gsub("\n$", "")
     end
-    common = uv.fs_realpath((common:gsub("\n$", "")))
-    current = uv.fs_realpath((current:gsub("\n$", "")))
+    common = uv.fs_realpath(common)
+    current = uv.fs_realpath(current)
     if not common or not current then
         return nil, "Cannot resolve Git repository paths"
     end

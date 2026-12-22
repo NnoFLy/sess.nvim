@@ -1,11 +1,11 @@
-local api = require("sess.api")
+local session_api = require("sess.api.session")
 local log = require("sess.log")
 
 ---@param ctx Sess.CommandContext
 ---@return boolean
 return function(ctx)
     local target = ctx.args[1]
-    local ok, err, item = api.session.resolve(target)
+    local ok, err, item = session_api.resolve(target)
     if not ok then
         log.error(err or "Session was not found")
 
@@ -17,7 +17,7 @@ return function(ctx)
         return true
     end
 
-    local deleted, delete_err, _, diagnostics = api.session.delete(item, {
+    local deleted, delete_err, _, diagnostics = session_api.delete(item, {
         confirm = require("sess.ui.terminal").confirm_session,
     })
     if not deleted then

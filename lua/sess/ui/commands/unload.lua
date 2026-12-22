@@ -1,11 +1,11 @@
-local api = require("sess.api")
+local state_api = require("sess.api.state")
 local log = require("sess.log")
 
 ---@param ctx Sess.CommandContext
 ---@return boolean
 return function(ctx)
     local target = ctx.args[1]
-    if target == nil and api.state.current() == nil then
+    if target == nil and state_api.current() == nil then
         log.info("Session is not loaded")
 
         return false

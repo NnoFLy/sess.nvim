@@ -1,5 +1,6 @@
 local icons = require("telescope._extensions.sess.icons")
 local path = require("sess.path")
+local state = require("sess.state")
 
 local M = {}
 
@@ -289,9 +290,17 @@ local function add_snapshot_status(context, value)
     end
 end
 
+local function cancel_request(owner)
+    local request = owner._sess_preview_request
+    owner._sess_preview_request = nil
+    if request and request.cancel then
+        request.cancel()
+    end
+end
+
 function M.invalidate(picker)
     if picker then
-        picker._sess_preview_request = nil
+        cancel_request(picker)
         picker._sess_preview_cache = nil
     end
 end
@@ -405,7 +414,7 @@ local function write_preview(bufnr, lines)
 end
 
 function M.clear(picker)
-    picker._sess_preview_request = nil
+    cancel_request(picker)
     local previewer = picker.previewer
     if previewer and previewer.state then
         write_preview(previewer.state.bufnr, {})
@@ -431,10 +440,24 @@ function M.new(options)
                     return
                 end
                 local owner = picker or self
+                cancel_request(owner)
                 local request = {}
                 owner._sess_preview_request = request
                 local bufnr = self.state.bufnr
                 local generation = picker and picker._sess_context_generation
+                local active_generation
+                local function render(lines)
+                    if
+                        owner._sess_preview_request ~= request
+                        or not self.state
+                        or self.state.bufnr ~= bufnr
+                        or picker
+                            and (picker._sess_picker_closed or generation ~= picker._sess_context_generation)
+                    then
+                        return
+                    end
+                    write_preview(bufnr, lines)
+                end
                 local generated, lines = pcall(function()
                     if context == "ws" and value.directory then
                         return {
@@ -444,25 +467,37 @@ function M.new(options)
                         }
                     end
                     if context ~= "ss" then
-                        return require("telescope._extensions.sess.providers").by_key[context].preview(
-                            value.data
-                        )
+                        local provider =
+                            require("telescope._extensions.sess.providers").by_key[context]
+                        if provider.preview_async then
+                            active_generation = state.get_active_generation()
+                            local delivered = false
+                            request.cancel = provider.preview_async(value.data, function(output)
+                                delivered = true
+                                request.cancel = nil
+                                if active_generation ~= state.get_active_generation() then
+                                    render({
+                                        "Preview unavailable",
+                                        "Active sessions changed; reselect this terminal.",
+                                    })
+                                else
+                                    render(output)
+                                end
+                            end)
+                            if not delivered then
+                                render({ "Loading preview..." })
+                            end
+                            return
+                        end
+                        return provider.preview(value.data)
                     end
                     return M.format(value, selected_context(picker, value, options))
                 end)
-                if
-                    owner._sess_preview_request ~= request
-                    or not self.state
-                    or self.state.bufnr ~= bufnr
-                    or picker
-                        and (picker._sess_picker_closed or generation ~= picker._sess_context_generation)
-                then
-                    return
-                end
                 if not generated then
-                    lines = { "Preview unavailable", tostring(lines) }
+                    render({ "Preview unavailable", tostring(lines) })
+                elseif not active_generation then
+                    render(lines)
                 end
-                write_preview(bufnr, lines)
             end,
         })
     end)
