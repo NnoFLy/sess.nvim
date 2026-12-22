@@ -13,6 +13,7 @@ local marks = require("sess.ui.marks")
 local selection = require("telescope._extensions.sess.selection")
 local preview = require("telescope._extensions.sess.preview")
 local search = require("telescope._extensions.sess.search")
+local storage = require("sess.storage")
 
 -- Telescope callbacks can outlive the keypress that started them (notably
 -- vim.ui.input). Keep the guard in this adapter so a second mapping cannot
@@ -136,6 +137,16 @@ local function capture_refresh_state(picker)
         path_mode = picker and picker._sess_path_mode,
         prompt = capture_refresh_prompt(picker),
     }
+    local literal = picker._sess_literal_prompt
+    if
+        literal
+        and picker.prompt_bufnr
+        and vim.api.nvim_buf_is_valid(picker.prompt_bufnr)
+        and literal.tick == vim.api.nvim_buf_get_changedtick(picker.prompt_bufnr)
+    then
+        state.literal_prompt = literal.text
+        state.prompt = literal.text
+    end
     if pending_selection then
         state.pending_selection_fields = {
             finder = pending_selection.finder,
@@ -222,6 +233,13 @@ local function restore_refresh_state(picker, state)
                 end
             end)
         end
+        if state.literal_prompt and vim.api.nvim_buf_is_valid(picker.prompt_bufnr) then
+            -- Rollback rewrites the buffer without making the query new input.
+            picker._sess_literal_prompt = {
+                text = state.literal_prompt,
+                tick = vim.api.nvim_buf_get_changedtick(picker.prompt_bufnr),
+            }
+        end
     end
 
     if state.rows ~= nil and type(picker.results_bufnr) == "number" then
@@ -264,12 +282,13 @@ local function begin_action(prompt_bufnr)
     if pending_actions[prompt_bufnr] or (picker and picker._sess_action_pending) then
         return nil, false
     end
-    pending_actions[prompt_bufnr] = true
+    local token = {}
+    pending_actions[prompt_bufnr] = token
     if picker then
         picker._sess_action_pending = true
         picker._sess_action_status = "Working..."
     end
-    return picker, true
+    return picker, true, token
 end
 
 local function finish_action(prompt_bufnr, picker, status)
@@ -366,6 +385,20 @@ local function refresh(prompt_bufnr, finder, key)
     return M.transactional_refresh(picker, next_finder, key)
 end
 
+function M.cancel_action(picker)
+    if picker and picker.prompt_bufnr and pending_actions[picker.prompt_bufnr] then
+        finish_action(picker.prompt_bufnr, picker, "Cancelled")
+    end
+end
+
+local function action_is_current(prompt_bufnr, picker, token)
+    return pending_actions[prompt_bufnr] == token
+        and (
+            not picker
+            or not picker._sess_picker_closed and current_picker(prompt_bufnr) == picker
+        )
+end
+
 local function report_result(picker, ok, err, diagnostics)
     if not ok then
         log.error(err)
@@ -389,6 +422,20 @@ local function selected_value()
     end
 
     return selected.value
+end
+
+local function resolve_session(value)
+    local ok, err, item = api.session.get(value)
+    if not ok then
+        return nil, err
+    end
+    if
+        item.metadata.created_at ~= value.metadata.created_at
+        or item.metadata.cwd ~= value.metadata.cwd
+    then
+        return nil, "selected session changed"
+    end
+    return item
 end
 
 local function selected_path(value)
@@ -549,12 +596,22 @@ function M.delete_session(prompt_bufnr)
     if not id then
         return
     end
-    local picker, started = begin_action(prompt_bufnr)
+    local picker, started, token = begin_action(prompt_bufnr)
     if not started then
         return
     end
+    local identity, identity_err = storage.session_identity(id)
+    local item, lookup_err
+    if identity then
+        item, lookup_err = resolve_session(value)
+    end
+    if not item then
+        report_result(picker, false, lookup_err or identity_err)
+        finish_action(prompt_bufnr, picker, "Failed")
+        return
+    end
     local key = selection.key(value)
-    local metadata = value.metadata or {}
+    local metadata = item.metadata
     local name = metadata.name or id
     local cwd = path.display(metadata.cwd) or "unknown"
     local current = api.state.current()
@@ -568,12 +625,16 @@ function M.delete_session(prompt_bufnr)
         "This moves the stored session to trash.",
     }, "\n")
 
-    if vim.fn.confirm(message, "&Yes\n&No", 2) ~= 1 then
+    local confirmed = vim.fn.confirm(message, "&Yes\n&No", 2) == 1
+    if not action_is_current(prompt_bufnr, picker, token) then
+        return
+    end
+    if not confirmed then
         finish_action(prompt_bufnr, picker, "Cancelled")
         return
     end
 
-    local ok, err, _, diagnostics = api.session.delete(id, {
+    local ok, err, _, diagnostics = api.session._delete_selected(item, identity, {
         confirm = require("sess.ui.terminal").confirm_session,
     })
     if err == "delete cancelled" then
@@ -641,13 +702,16 @@ function M.mark_session(prompt_bufnr)
     if not session_id then
         return
     end
-    local picker, started = begin_action(prompt_bufnr)
+    local picker, started, token = begin_action(prompt_bufnr)
     if not started then
         return
     end
     local key = selection.key(value)
+    local function active()
+        return action_is_current(prompt_bufnr, picker, token)
+    end
     vim.ui.input({ prompt = "Mark (a-z, 0-9): " }, function(input)
-        if picker._sess_picker_closed or current_picker(prompt_bufnr) ~= picker then
+        if not active() then
             return
         end
         if not input then
@@ -660,7 +724,16 @@ function M.mark_session(prompt_bufnr)
             finish_action(prompt_bufnr, picker, "Failed")
             return
         end
-        local ok, err, _, diagnostics = marks.assign(session_id, mark)
+        local item, lookup_err = resolve_session(value)
+        if not item then
+            report_result(picker, false, lookup_err)
+            finish_action(prompt_bufnr, picker, "Failed")
+            return
+        end
+        local ok, err, _, diagnostics = marks.assign(item, mark, active)
+        if not active() then
+            return
+        end
         if not report_result(picker, ok, err, diagnostics) then
             finish_action(prompt_bufnr, picker, "Failed")
             return
@@ -730,7 +803,7 @@ function M.rename_session(prompt_bufnr)
     if not id then
         return
     end
-    local picker, started = begin_action(prompt_bufnr)
+    local picker, started, token = begin_action(prompt_bufnr)
     if not started then
         return
     end
@@ -741,7 +814,7 @@ function M.rename_session(prompt_bufnr)
         prompt = "Enter Session Name: ",
         default = metadata.name or "",
     }, function(name)
-        if picker._sess_picker_closed or current_picker(prompt_bufnr) ~= picker then
+        if not action_is_current(prompt_bufnr, picker, token) then
             return
         end
         if not name then
@@ -755,7 +828,13 @@ function M.rename_session(prompt_bufnr)
             return
         end
 
-        local ok, err, _, diagnostics = api.session.rename(id, name)
+        local item, lookup_err = resolve_session(value)
+        if not item then
+            report_result(picker, false, lookup_err)
+            finish_action(prompt_bufnr, picker, "Failed")
+            return
+        end
+        local ok, err, _, diagnostics = api.session.rename(item, name)
         if not report_result(picker, ok, err, diagnostics) then
             finish_action(prompt_bufnr, picker, "Failed")
             return

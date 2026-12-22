@@ -59,13 +59,15 @@ package.loaded["telescope.actions"].close = function()
     vim.api.nvim_win_close(picker_win, true)
 end
 
+local picker = {
+    prompt_bufnr = prompt,
+    refresh = function()
+        assert(vim.api.nvim_win_is_valid(picker_win), "refreshing a closed picker")
+        refreshed = true
+    end,
+}
 package.loaded["telescope.actions.state"].get_current_picker = function()
-    return {
-        refresh = function()
-            assert(vim.api.nvim_win_is_valid(picker_win), "refreshing a closed picker")
-            refreshed = true
-        end,
-    }
+    return picker
 end
 
 local confirm = vim.fn.confirm
@@ -92,15 +94,15 @@ package.loaded["telescope.actions.state"].get_selected_entry = function()
     return { value = b }
 end
 
-local delete = api.session.delete
-api.session.delete = function(id, opts)
-    fixture.equal(b.id, id)
-    assert(opts and opts.confirm)
+local delete = api.session._delete_selected
+api.session._delete_selected = function(item, identity, opts)
+    fixture.equal(b.id, item.id)
+    assert(identity and opts and opts.confirm)
     return false, "delete cancelled"
 end
 picker_actions.delete_session(prompt)
 assert(not closed and not refreshed and vim.api.nvim_win_is_valid(picker_win))
-api.session.delete = delete
+api.session._delete_selected = delete
 
 picker_actions.delete_session(prompt)
 vim.fn.confirm = confirm

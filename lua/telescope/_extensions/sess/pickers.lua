@@ -512,7 +512,35 @@ local function make_picker(opts)
         end
     end
 
+    local function prompt_tick()
+        return picker.prompt_bufnr and vim.api.nvim_buf_get_changedtick(picker.prompt_bufnr)
+    end
+
+    local function retain_literal_prefix(prompt)
+        picker._sess_literal_prompt = query.split(prompt)
+                and { text = prompt, tick = prompt_tick() }
+            or nil
+    end
+
+    local function pending_context_prefix(prompt)
+        -- Refreshes re-filter the same line. A prefix-shaped remainder only
+        -- becomes a shortcut again after a new edit, not after a refresh.
+        local literal = picker._sess_literal_prompt
+        if
+            literal
+            and literal.text == prompt
+            and (literal.tick == nil or literal.tick == prompt_tick())
+        then
+            return nil
+        end
+        picker._sess_literal_prompt = nil
+        return query.split(prompt)
+    end
+
     local function set_context(index, prompt, rewrite_query)
+        local preserve_literal = rewrite_query
+            or (picker._sess_literal_prompt ~= nil and not pending_context_prefix(prompt))
+        actions.cancel_action(picker)
         invalidate_worktrees()
         local was_workspace = context_key() == "ws"
         context = index
@@ -533,6 +561,9 @@ local function make_picker(opts)
             local old_prefix = #picker.prompt_prefix
             picker:change_prompt_prefix(label())
             picker:reset_prompt(prompt)
+            if preserve_literal then
+                retain_literal_prefix(prompt)
+            end
             if not rewrite_query then
                 vim.api.nvim_win_set_cursor(picker.prompt_win, {
                     1,
@@ -591,7 +622,7 @@ local function make_picker(opts)
     end
     picker_opts.on_input_filter_cb = function(prompt)
         actions.clear_transient_action_status(picker)
-        local next_context, rest = query.split(prompt)
+        local next_context, rest = pending_context_prefix(prompt)
         if next_context then
             trimming_prefix_space = rest == ""
             return { prompt = rest, updated_finder = set_context(next_context, rest, true) }
@@ -603,6 +634,7 @@ local function make_picker(opts)
             trimming_prefix_space = trimmed == ""
             if trimmed ~= prompt then
                 picker:reset_prompt(trimmed)
+                retain_literal_prefix(trimmed)
                 prompt = trimmed
             end
         end
@@ -710,10 +742,11 @@ local function make_picker(opts)
         end)
     end
 
+    local function action_blocked()
+        return pending_context_prefix(current_line()) or picker._sess_action_pending
+    end
+
     local function activate(buf)
-        if query.split(current_line()) or picker._sess_action_pending then
-            return
-        end
         local value = selected_value()
         if not value then
             return
@@ -771,13 +804,14 @@ local function make_picker(opts)
         local key = help.help_key(help_options)
         local function session_action(mode, binding, buf)
             local action = mappings[mode] and mappings[mode][binding]
-            if type(action) == "function" then
+            if vim.is_callable(action) then
                 return action(buf)
             elseif type(action) == "string" then
                 vim.api.nvim_feedkeys(vim.keycode(action), "in", false)
             end
         end
         for _, mode in ipairs({ "i", "n" }) do
+            local mode_mappings = mappings[mode] or {}
             local common = {
                 ["<Tab>"] = function(buf)
                     if is_directory_query(current_line()) then
@@ -803,7 +837,16 @@ local function make_picker(opts)
                         vim.cmd.normal({ args = { "h" }, bang = true })
                     end
                 end,
-                ["<CR>"] = activate,
+                ["<CR>"] = function(buf)
+                    if action_blocked() then
+                        return
+                    end
+                    local action = mode_mappings["<CR>"]
+                    if not is_session() or action == nil or action == actions.enter then
+                        return activate(buf)
+                    end
+                    return session_action(mode, "<CR>", buf)
+                end,
             }
             common["<C-r>"] = function(buf)
                 if context_key() == "wt" then
@@ -821,21 +864,17 @@ local function make_picker(opts)
                 ["<C-p>"] = telescope_actions.move_selection_previous,
             }) do
                 common[binding] = function(buf)
-                    if context_key() == "wt" then
-                        return move(buf)
-                    elseif mappings[mode] and mappings[mode][binding] then
-                        if is_session() and not query.split(current_line()) then
+                    if is_session() and mode_mappings[binding] ~= nil then
+                        if not pending_context_prefix(current_line()) then
                             return session_action(mode, binding, buf)
                         end
-                    elseif binding == "<C-n>" or mode == "i" then
-                        return move(buf)
                     else
-                        vim.api.nvim_feedkeys(vim.keycode(binding), "in", false)
+                        return move(buf)
                     end
                 end
             end
             common["<C-d>"] = function(buf)
-                if query.split(current_line()) or picker._sess_action_pending then
+                if action_blocked() then
                     return
                 end
                 if is_session() then
@@ -871,16 +910,13 @@ local function make_picker(opts)
                     require("sess.ui.marks").edit_marks()
                 end
             end
-            if key ~= "<C-p>" and (mappings[mode] or {})["<C-p>"] == nil then
-                common["<C-p>"] = telescope_actions.move_selection_previous
-            end
             for binding, callback in pairs(common) do
                 map(mode, binding, callback)
             end
-            for binding, action in pairs(mappings[mode] or {}) do
-                if not common[binding] and action ~= false then
+            for binding, action in pairs(mode_mappings) do
+                if binding ~= key and not common[binding] and action ~= false then
                     map(mode, binding, function(buf)
-                        if is_session() and not query.split(current_line()) then
+                        if is_session() and not pending_context_prefix(current_line()) then
                             return session_action(mode, binding, buf)
                         end
                     end)
@@ -897,8 +933,8 @@ local function make_picker(opts)
                             context_key(),
                             providers.by_key[context_key()]
                         )
-                    elseif type(mappings[mode][key]) == "function" and selected_value() then
-                        mappings[mode][key](buf)
+                    elseif selected_value() and not pending_context_prefix(current_line()) then
+                        return session_action(mode, key, buf)
                     end
                 end)
             end
@@ -986,6 +1022,7 @@ local function make_picker(opts)
     picker._sess_search_options = search_options
     picker._sess_sort_mode = search_options.sort or "default"
     picker:find()
+    retain_literal_prefix(initial)
     install_hydration_close_hooks()
     sync_preview()
     if context_key() == "wt" then

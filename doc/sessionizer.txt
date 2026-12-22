@@ -879,6 +879,8 @@ Open |:Sess-picker|. There is one picker and no mixed context. Type a
 leading prefix in the prompt or on the command line. The fixed prompt
 label changes; the prefix itself is not part of the editable query.
 For example, agent:pi and agent: pi both open Agents with the query pi.
+Only one prefix is consumed: ss: agent:pi searches Sessions for the
+literal text agent:pi, which is preserved when cycling contexts.
 
     Prefix  Context     Search fields and <Enter> action ~
     ss:     Sessions    Names, paths, marks, labels, agents and status;
@@ -1056,7 +1058,8 @@ In Sessions only:
     <C-r> / rr           Rename (insert / normal mode).
     <C-x> / uu           Unload (insert / normal mode).
 
-Regular-picker mappings can be set to false to disable them. The optional
+Sessions mappings, including <Enter>, can be replaced or set to false to
+disable them. Other contexts keep their own bindings. The optional
 action_help table controls the selection-aware help. key defaults to ? in
 both modes. footer controls the prompt hint. descriptions can map a key or
 action function to a label. Set key = false or enabled = false to disable

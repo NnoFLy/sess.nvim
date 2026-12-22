@@ -151,7 +151,7 @@ local function entries(kind, mode, mappings, custom, value, include_unavailable)
     local result = {}
     local mode_mappings = mappings and mappings[mode] or {}
     for key, action in pairs(mode_mappings) do
-        if type(action) == "function" then
+        if vim.is_callable(action) or type(action) == "string" then
             local item = descriptor(kind, mode, key, action, custom)
             if include_unavailable or available(kind, item, value) then
                 item.available = available(kind, item, value)
@@ -240,9 +240,8 @@ local function action_rows(kind, mappings, options, value, context, provider)
     local by_action = {}
     for _, mode in ipairs({ "i", "n" }) do
         local mode_mappings = mappings and mappings[mode] or {}
-        if context == "ss" then
-            -- The unified picker always owns Enter, regardless of session mappings.
-            mode_mappings = vim.tbl_extend("force", mode_mappings, { ["<CR>"] = actions.enter })
+        if context == "ss" and mode_mappings["<CR>"] == nil then
+            mode_mappings = vim.tbl_extend("keep", mode_mappings, { ["<CR>"] = actions.enter })
         end
         for _, item in ipairs(M.entries(kind, mode, { [mode] = mode_mappings }, options, value)) do
             local labels = by_action[item.action] or {}
@@ -362,18 +361,22 @@ function M.lines(kind, mappings, options, value, width, context, provider)
     lines[#lines + 1] = "  Prefixes: " .. table.concat(query.prefixes(), "  ")
 
     local picker_keys = { shared("Clear query", "<C-u>") }
-    local next_item = shared("Select next item", "<C-n>")
-    if context ~= "wt" then
-        for _, mode in ipairs({ "i", "n" }) do
-            if mappings and mappings[mode] and mappings[mode]["<C-n>"] then
-                next_item[mode] = {}
+    for _, binding in ipairs({
+        { "Select next item", "<C-n>" },
+        { "Select previous item", "<C-p>" },
+    }) do
+        local item = shared(binding[1], binding[2])
+        if context == "ss" then
+            for _, mode in ipairs({ "i", "n" }) do
+                if mappings and mappings[mode] and mappings[mode][binding[2]] ~= nil then
+                    item[mode] = {}
+                end
             end
         end
+        if #item.i > 0 or #item.n > 0 then
+            picker_keys[#picker_keys + 1] = item
+        end
     end
-    if #next_item.i > 0 or #next_item.n > 0 then
-        picker_keys[#picker_keys + 1] = next_item
-    end
-    picker_keys[#picker_keys + 1] = shared("Select previous item", "<C-p>")
     if context == "ss" or context == "ws" then
         picker_keys[#picker_keys + 1] =
             shared("Complete directory when browsing paths", "<Tab>", "<C-l>")

@@ -3,7 +3,16 @@ fixture.setup()
 local _, _, session = require("sess.api").session.create(fixture.directory("hydration"))
 
 local selected
-package.loaded["telescope.actions"] = { close = function() end }
+local navigation = {}
+package.loaded["telescope.actions"] = {
+    close = function() end,
+    move_selection_next = function()
+        navigation[#navigation + 1] = "next"
+    end,
+    move_selection_previous = function()
+        navigation[#navigation + 1] = "previous"
+    end,
+}
 package.loaded["telescope.state"] = { set_global_key = function() end }
 package.loaded["telescope.actions.state"] = {
     get_selected_entry = function()
@@ -60,8 +69,24 @@ package.loaded["telescope.pickers"] = {
             results_win = results_win,
             selection_caret = "> ",
             refresh_count = 0,
+            prompt_prefix = options.prompt_prefix,
         }
-        function picker:find() end
+        function picker:change_prompt_prefix(prefix)
+            self.prompt_prefix = prefix
+        end
+        function picker:reset_prompt(text)
+            vim.api.nvim_buf_set_lines(
+                self.prompt_bufnr,
+                0,
+                -1,
+                false,
+                { self.prompt_prefix .. text }
+            )
+        end
+        picker.set_prompt = picker.reset_prompt
+        function picker:find()
+            self:reset_prompt(options.default_text)
+        end
         function picker:refresh(finder)
             self.finder = finder
             self.refresh_count = self.refresh_count + 1
@@ -227,6 +252,102 @@ assert_stable_rows()
 -- The data-independent resize refresh goes through the same rollback path.
 vim.api.nvim_exec_autocmds("VimResized", {})
 assert_stable_rows()
+
+-- Re-filter the current buffer, as Telescope does after find/reset/refresh.
+local calls = {}
+local function record(action)
+    return function()
+        calls[#calls + 1] = action
+    end
+end
+local providers = require("telescope._extensions.sess.providers")
+providers.finder = function()
+    return { results = {} }
+end
+providers.by_key.term.available = function()
+    return true
+end
+providers.by_key.term.enter = function()
+    calls[#calls + 1] = "terminal"
+    return true
+end
+local enter = setmetatable({}, { __call = record("enter") })
+local function open_picker(default_text)
+    pickers.sess({
+        default_text = default_text,
+        mappings = {
+            i = { ["<CR>"] = enter, ["<C-n>"] = record("next"), ["<C-p>"] = false },
+            n = { ["<CR>"] = false, ["<C-n>"] = false, ["<C-p>"] = record("previous") },
+        },
+    })
+    local instance = picker_instances[#picker_instances]
+    local keys = { i = {}, n = {} }
+    instance.options.attach_mappings(instance.prompt_bufnr, function(mode, key, callback)
+        keys[mode][key] = function()
+            callback(instance.prompt_bufnr)
+        end
+    end)
+    local function filter()
+        local line = vim.api.nvim_buf_get_lines(instance.prompt_bufnr, 0, 1, false)[1]
+        return instance.options.on_input_filter_cb(line:sub(#instance.prompt_prefix + 1)).prompt
+    end
+    return instance, keys, filter
+end
+
+local literal_picker, keys, filter = open_picker("ss: agent:pi")
+fixture.equal("agent:pi", filter())
+fixture.equal("agent:pi", filter())
+fixture.equal("ss", literal_picker._sess_context)
+
+-- A refresh failure rewrites the prompt while rolling back; it is still literal.
+local refresh = literal_picker.refresh
+literal_picker.refresh = function()
+    literal_picker:reset_prompt("candidate")
+    error("injected literal prompt refresh failure")
+end
+assert(not actions.transactional_refresh(literal_picker, literal_picker.finder))
+literal_picker.refresh = refresh
+fixture.equal("agent:pi", filter())
+fixture.equal("ss", literal_picker._sess_context)
+
+keys.i["<CR>"]()
+keys.n["<CR>"]()
+keys.i["<C-n>"]()
+keys.n["<C-n>"]()
+keys.i["<C-p>"]()
+keys.n["<C-p>"]()
+fixture.equal({ "enter", "next", "previous" }, calls)
+fixture.equal({}, navigation)
+
+keys.i["<Tab>"]()
+fixture.equal("term", literal_picker._sess_context)
+fixture.equal("agent:pi", filter())
+selected = { value = { provider = "term", data = {} } }
+for _, mode in ipairs({ "i", "n" }) do
+    keys[mode]["<C-n>"]()
+    keys[mode]["<C-p>"]()
+    keys[mode]["<CR>"]()
+end
+fixture.equal({ "enter", "next", "previous", "terminal", "terminal" }, calls)
+fixture.equal({ "next", "previous", "next", "previous" }, navigation)
+keys.i["<S-Tab>"]()
+fixture.equal("agent:pi", filter())
+fixture.equal("ss", literal_picker._sess_context)
+
+literal_picker, keys, filter = open_picker("")
+literal_picker:reset_prompt("ss: agent:pi")
+fixture.equal("agent:pi", filter())
+fixture.equal("agent:pi", filter())
+fixture.equal("ss", literal_picker._sess_context)
+-- Even if edits coalesce before Telescope filters, retyping the same text
+-- makes it new input. A pending prefix must not run a Sessions action.
+literal_picker:reset_prompt("agent:")
+literal_picker:reset_prompt("agent:pi")
+keys.i["<CR>"]()
+keys.i["<C-n>"]()
+fixture.equal({ "enter", "next", "previous", "terminal", "terminal" }, calls)
+fixture.equal("pi", filter())
+fixture.equal("agent", literal_picker._sess_context)
 
 for _, item in ipairs(picker_instances) do
     if vim.api.nvim_win_is_valid(item.prompt_win) then

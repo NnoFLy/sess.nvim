@@ -99,6 +99,12 @@ M.unload = invoke(unload.run, true, function(destination, options)
     return context_for(options, { confirm = true })
 end, 3)
 M.delete = invoke(mutations.delete, true, option_builder(2, { confirm = true }), 3)
+M._delete_selected = invoke(function(destination, identity, options, context)
+    if type(identity) ~= "table" then
+        return false, "session identity is required"
+    end
+    return mutations.delete(destination, options, context, identity)
+end, true, option_builder(3, { confirm = true }), 4)
 M.delete_all =
     invoke(mutations.delete_all, true, option_builder(1, { confirm = true, confirm_all = true }), 2)
 M.cleanup_deleted = invoke(

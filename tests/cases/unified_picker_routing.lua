@@ -65,6 +65,7 @@ package.loaded["telescope._extensions.sess.pickers"] = {
 for _, text in ipairs({
     "",
     "ss: save",
+    "ss: agent:pi",
     "term:npm",
     "agent: pi",
     "list",

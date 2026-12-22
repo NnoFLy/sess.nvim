@@ -174,23 +174,25 @@ assert(line_with(worktree_lines, "Picker keys"):match("^Picker keys%s+Key$"))
 assert(line_with(worktree_lines, "Select next item"):match("^Select next item%s+<C%-n>$"))
 assert(not table.concat(worktree_lines, "\n"):find("<C-l>", 1, true))
 
-local overridden_lines = help.lines(
-    "regular",
-    { i = { ["<C-n>"] = custom_action } },
-    action_help,
-    nil,
-    68,
-    "ws",
-    {
-        filters = { "path", "session" },
-        action = "Switch to workspace",
-    }
-)
-local picker_header = line_with(overridden_lines, "Picker keys")
-local next_item = line_with(overridden_lines, "Select next item")
-assert(picker_header:match("^Picker keys%s+Insert%s+Normal$"))
-assert(next_item:match("^Select next item%s+<C%-n>$"))
-fixture.equal(picker_header:find("Normal", 1, true), next_item:find("<C-n>", 1, true))
+local overrides = {
+    i = { ["<CR>"] = custom_action, ["<C-n>"] = custom_action, ["<C-p>"] = false },
+    n = { ["<CR>"] = false, ["<C-n>"] = false, ["<C-p>"] = custom_action },
+}
+local overridden_lines = help.lines("regular", overrides, action_help, nil, 68, "ss")
+local override_text = table.concat(overridden_lines, "\n")
+assert(not override_text:find("Load session", 1, true))
+assert(not override_text:find("Select next item", 1, true))
+assert(not override_text:find("Select previous item", 1, true))
+assert(line_with(overridden_lines, "Run action"):find("<CR>", 1, true))
+
+local workspace_lines = help.lines("regular", overrides, action_help, nil, 68, "ws", {
+    filters = { "path", "session" },
+    action = "Switch to workspace",
+})
+assert(line_with(workspace_lines, "Picker keys"):match("^Picker keys%s+Key$"))
+assert(line_with(workspace_lines, "Select next item"):match("^Select next item%s+<C%-n>$"))
+assert(line_with(workspace_lines, "Select previous item"):match("^Select previous item%s+<C%-p>$"))
+assert(line_with(workspace_lines, "Switch to workspace"):match("^Switch to workspace%s+<CR>$"))
 
 local same_label_lines = help.lines("regular", {
     i = { ["<C-x>"] = actions.mark_session },

@@ -196,9 +196,10 @@ end
 api.state.active = function()
     return { session }
 end
+local agent_status = "working"
 api.agent.list = function(id)
     assert(id == session.id)
-    return true, nil, { { id = "pi", name = "pi", status = "working", info = "reviewing UI" } }
+    return true, nil, { { id = "pi", name = "pi", status = agent_status, info = "reviewing UI" } }
 end
 local original_preview = api.session.preview
 local original_active_inspect = storage.inspect_snapshot
@@ -206,6 +207,46 @@ local active_preview_calls = 0
 storage.inspect_snapshot = function()
     active_preview_calls = active_preview_calls + 1
     return "available"
+end
+local request_picker = { previewer = preview_self }
+local function render(data)
+    preview_definition.define_preview(
+        preview_self,
+        { value = { provider = "test", data = data } },
+        { picker = request_picker }
+    )
+end
+local function preview_text()
+    return table.concat(vim.api.nvim_buf_get_lines(preview_buffer, 0, -1, false), "\n")
+end
+providers.by_key.test = {
+    preview = function(data)
+        if data == "A" then
+            render("B")
+        elseif data == "clear" then
+            preview.clear(request_picker)
+        elseif data == "invalidate" then
+            preview.invalidate(request_picker)
+        end
+        return { data }
+    end,
+}
+render("A")
+assert(preview_text() == "B")
+render("invalidate")
+assert(preview_text() == "B")
+render("clear")
+assert(preview_text() == "")
+providers.by_key.test = nil
+
+local original_marks = api.session.list_marks
+local mark_calls = 0
+api.session.list_marks = function()
+    mark_calls = mark_calls + 1
+    return true,
+        nil,
+        { { id = session.id, mark = "a" }, { id = "other", mark = "b" } },
+        { "mark diagnostic" }
 end
 local cached_picker = {}
 preview_definition.define_preview(preview_self, session_entry, { picker = cached_picker })
@@ -216,10 +257,25 @@ assert(active_text:find("Session:%s+frontend"))
 assert(active_text:find("pi%s+working%s+reviewing UI"))
 assert(not active_text:find("No session selected", 1, true))
 
+preview_definition.define_preview(
+    preview_self,
+    { value = { id = "other" } },
+    { picker = cached_picker }
+)
+assert(preview_text():find("Mark:%s+@b"))
+assert(preview_text():find("mark diagnostic"))
+agent_status = "idle"
+preview_definition.define_preview(preview_self, session_entry, { picker = cached_picker })
+assert(preview_text():find("pi%s+idle"))
+assert(preview_text():find("Mark:%s+@a"))
+assert(mark_calls == 1 and active_preview_calls == 1)
+
 -- Explicit invalidation makes the next preview probe observe fresh data.
 preview.invalidate(cached_picker)
 preview_definition.define_preview(preview_self, session_entry, { picker = cached_picker })
 assert(active_preview_calls == 2)
+assert(mark_calls == 2)
+api.session.list_marks = original_marks
 storage.inspect_snapshot = original_active_inspect
 
 -- A failed editor-view probe stays in the preview as a diagnostic.

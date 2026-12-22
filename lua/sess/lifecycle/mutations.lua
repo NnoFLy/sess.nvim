@@ -64,7 +64,7 @@ function M.delete(destination, options, context, expected_identity)
         return false, identity_err
     end
     if expected_identity and not vim.deep_equal(identity, expected_identity) then
-        return false, "session changed during bulk deletion: " .. item.id
+        return false, "selected session changed before deletion: " .. item.id
     end
 
     local is_current = state.is_current_session(item.id)

@@ -289,38 +289,14 @@ local function add_snapshot_status(context, value)
     end
 end
 
-local function cache_for(picker)
-    if not picker then
-        return nil
-    end
-    picker._sess_preview_cache = picker._sess_preview_cache or {}
-    return picker._sess_preview_cache
-end
-
--- Preview probes are read-only but can inspect storage, marks, and agent
--- status. Keep their result for this picker lifetime, and let picker adapters
--- explicitly invalidate it after a mutation.
 function M.invalidate(picker)
     if picker then
-        picker._sess_preview_cache = {}
+        picker._sess_preview_request = nil
+        picker._sess_preview_cache = nil
     end
 end
 
-local function selected_context(picker, value, options)
-    local context = vim.tbl_extend("force", options or {}, {})
-    if not value or not value.id then
-        context.action_hint = context.action_hint or action_hint(value)
-        return context
-    end
-
-    local cache = cache_for(picker)
-    local cached = cache and cache[value.id]
-    if cached then
-        local cached_context = vim.tbl_extend("force", context, vim.deepcopy(cached))
-        cached_context.action_hint = context.action_hint or action_hint(value)
-        return cached_context
-    end
-
+local function row_context(value)
     local result = {}
     local called, current, active = pcall(function()
         local api = require("sess.api")
@@ -343,6 +319,58 @@ local function selected_context(picker, value, options)
         add_warning(result, current)
     end
 
+    result.editor_summary = editor_summary(value, result.current, result.active)
+    add_snapshot_status(result, value)
+    return result
+end
+
+local function add_marks(result, cache, id)
+    if not cache.marks then
+        local called, ok, err, entries, diagnostics = pcall(function()
+            return require("sess.api").session.list_marks()
+        end)
+        if not called then
+            add_warning(result, ok)
+            return
+        end
+        if not ok or type(entries) ~= "table" then
+            add_warning(result, err)
+            return
+        end
+        local marks = {}
+        for _, entry in ipairs(entries) do
+            if type(entry) == "table" and type(entry.id) == "string" and not entry.stale then
+                local previous = marks[entry.id]
+                marks[entry.id] = (previous and previous .. " " or "") .. "@" .. entry.mark
+            end
+        end
+        cache.marks = marks
+        cache.mark_diagnostics = diagnostics
+    end
+    result.mark = cache.marks[id]
+    if type(cache.mark_diagnostics) == "table" then
+        for _, warning in ipairs(cache.mark_diagnostics) do
+            add_warning(result, warning)
+        end
+    end
+end
+
+local function selected_context(picker, value, options)
+    local context = vim.tbl_extend("force", options or {}, {})
+    context.action_hint = context.action_hint or action_hint(value)
+    if not value or not value.id then
+        return context
+    end
+
+    local cache = picker and picker._sess_preview_cache or { rows = {} }
+    if picker then
+        picker._sess_preview_cache = cache
+    end
+    cache.rows[value.id] = cache.rows[value.id] or row_context(value)
+    local result = vim.deepcopy(cache.rows[value.id])
+    add_marks(result, cache, value.id)
+
+    -- Agent status can change without a picker mutation.
     if result.active then
         local called_agents, listed, list_err, agents, diagnostics = pcall(function()
             return require("sess.api").agent.list(value.id)
@@ -361,33 +389,6 @@ local function selected_context(picker, value, options)
         end
     end
 
-    local called_marks, marks_ok, marks_err, entries, diagnostics = pcall(function()
-        return require("sess.api").session.list_marks()
-    end)
-    if called_marks and marks_ok then
-        if type(diagnostics) == "table" then
-            for _, warning in ipairs(diagnostics) do
-                add_warning(result, warning)
-            end
-        end
-        for _, entry in ipairs(type(entries) == "table" and entries or {}) do
-            if type(entry) == "table" and entry.id == value.id and not entry.stale then
-                local prefix = result.mark and (result.mark .. " ") or ""
-                result.mark = prefix .. "@" .. entry.mark
-            end
-        end
-    elseif not called_marks then
-        add_warning(result, marks_ok)
-    elseif marks_err then
-        add_warning(result, marks_err)
-    end
-
-    result.editor_summary = editor_summary(value, result.current, result.active)
-    add_snapshot_status(result, value)
-    result.action_hint = action_hint(value)
-    if cache then
-        cache[value.id] = vim.deepcopy(result)
-    end
     return vim.tbl_extend("force", context, result)
 end
 
@@ -404,6 +405,7 @@ local function write_preview(bufnr, lines)
 end
 
 function M.clear(picker)
+    picker._sess_preview_request = nil
     local previewer = picker.previewer
     if previewer and previewer.state then
         write_preview(previewer.state.bufnr, {})
@@ -428,6 +430,10 @@ function M.new(options)
                 then
                     return
                 end
+                local owner = picker or self
+                local request = {}
+                owner._sess_preview_request = request
+                local bufnr = self.state.bufnr
                 local generation = picker and picker._sess_context_generation
                 local generated, lines = pcall(function()
                     if context == "ws" and value.directory then
@@ -445,18 +451,18 @@ function M.new(options)
                     return M.format(value, selected_context(picker, value, options))
                 end)
                 if
-                    picker
-                    and (
-                        picker._sess_picker_closed
-                        or generation ~= picker._sess_context_generation
-                    )
+                    owner._sess_preview_request ~= request
+                    or not self.state
+                    or self.state.bufnr ~= bufnr
+                    or picker
+                        and (picker._sess_picker_closed or generation ~= picker._sess_context_generation)
                 then
                     return
                 end
                 if not generated then
                     lines = { "Preview unavailable", tostring(lines) }
                 end
-                write_preview(self.state.bufnr, lines)
+                write_preview(bufnr, lines)
             end,
         })
     end)
