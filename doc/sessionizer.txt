@@ -233,7 +233,8 @@ selection. If no current session was saved, it selects the first member.
 An empty workspace opens an empty layout. Outgoing session views and jobs
 are kept in this Neovim instance but removed from active membership if they
 do not belong to the destination. Load a parked session normally to return
-to its view. Sess refuses to replace an unmanaged non-empty editor layout.
+to its view. Selecting the current workspace leaves its live membership
+and focus unchanged. Sess refuses to replace an unmanaged non-empty layout.
 
 A writable outgoing workspace is published before switching to another
 anchor, after saving its current session. A save or publication error
@@ -1641,8 +1642,9 @@ api.workspace.switch_saved(anchor, identity) -> ok, err, record, diagnostics
     requires the exact listed identity and never creates on a miss.
     api.workspace.available(anchor, identity) rechecks that identity without
     switching and returns ok, err. Unlike api.resume.switch(), these switches
-    reject unavailable members up front, reject unmanaged editor layouts,
-    and respect auto_resume when deciding whether to publish a workspace.
+    reject unavailable members up front rather than attempting a partial
+    restore. Both APIs reject unmanaged non-empty editor layouts and respect
+    auto_resume when deciding whether to publish a workspace.
 
 api.terminal.list() -> ok, err, entries, diagnostics
 api.agent.list_live() -> ok, err, entries, diagnostics

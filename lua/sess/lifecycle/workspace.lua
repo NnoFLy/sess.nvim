@@ -8,6 +8,7 @@ local rollback = require("sess.lifecycle.editor_rollback")
 local save = require("sess.lifecycle.save")
 local state = require("sess.state")
 local storage = require("sess.storage")
+local guard = require("sess.lifecycle.workspace_guard")
 
 local M = {}
 
@@ -26,24 +27,15 @@ function M.switch(directory, expected, options)
     if expected and not vim.deep_equal(expected, identity) then
         return false, "saved workspace changed or is no longer available"
     end
+    if state.get_workspace_anchor() == anchor then
+        return true, nil, state.get_workspace_record(anchor), {}
+    end
 
     local diagnostics = {}
     local function collect(warnings)
         vim.list_extend(diagnostics, warnings or {})
     end
-    local function safe_editor()
-        if state.get_current_session() then
-            return true
-        end
-        local parked = {}
-        for _, view in pairs(state.get_views()) do
-            for buf in pairs(view.buffers) do
-                parked[buf] = true
-            end
-        end
-        return editor.is_empty_startup(nil, parked)
-    end
-    if not safe_editor() then
+    if not guard.editor_is_safe() then
         return false,
             "cannot replace an unmanaged editor layout; switch from a Sess session or an empty editor"
     end
@@ -90,17 +82,10 @@ function M.switch(directory, expected, options)
     end
 
     local function check_workspace()
-        if not safe_editor() then
+        if not guard.editor_is_safe() then
             return false, "editor layout changed before workspace switch"
         end
-        local read_ok, read_err, _, fresh = storage.read_workspace(anchor)
-        if not read_ok then
-            return false, read_err
-        end
-        if not vim.deep_equal(identity, fresh) then
-            return false, "saved workspace changed during switch"
-        end
-        return true
+        return guard.check_record(anchor, identity)
     end
     local ready, before_err = observer.before(
         "workspace",
@@ -114,21 +99,33 @@ function M.switch(directory, expected, options)
     local previous_anchor = state.get_workspace_anchor()
     local source = options.auto_resume and state.get_writable_workspace_anchor()
     local before = state.get_workspace_record(source)
-    if source and source ~= anchor and state.has_managed_sessions() then
-        local saved, save_err, _, warnings = save.outgoing(options.hooks)
-        collect(warnings)
-        if not saved then
-            return false, save_err, nil, diagnostics
+    local safe, check_err = check_workspace()
+    if not safe then
+        return false, check_err, nil, diagnostics
+    end
+    local publish_source = source and state.has_managed_sessions()
+    local function prepare_transition(outgoing_saved)
+        if publish_source and not outgoing_saved then
+            -- An idempotent member load doesn't run the ordinary outgoing save.
+            local saved, save_err, _, warnings = save.outgoing(options.hooks)
+            collect(warnings)
+            if not saved then
+                return false, save_err
+            end
         end
-        local safe, check_err = check_workspace()
-        if not safe then
-            return false, check_err, nil, diagnostics
+        local valid, validation_err = check_workspace()
+        if not valid then
+            return false, validation_err
         end
-        local written, write_err, warning = storage.write_workspace(source, before)
-        collect(warning and { warning })
-        if not written then
-            return false, write_err, nil, diagnostics
+        if publish_source then
+            local written, write_err, warning = storage.write_workspace(source, before)
+            collect(warning and { warning })
+            if not written then
+                return false, write_err
+            end
+            publish_source = false
         end
+        return true
     end
 
     local function commit_workspace(item)
@@ -151,7 +148,10 @@ function M.switch(directory, expected, options)
         )
         state.commit_workspace(anchor, options.auto_resume)
     end
-    local context = { hooks = options.hooks, check_workspace = check_workspace }
+    local context = {
+        hooks = options.hooks,
+        check_workspace = prepare_transition,
+    }
     local function failed(message)
         if not vim.deep_equal(state.get_workspace_record(source), before) then
             state.suspend_workspace_publication()
@@ -194,7 +194,7 @@ function M.switch(directory, expected, options)
         if not ok then
             return failed(err)
         end
-        ok, err = check_workspace()
+        ok, err = prepare_transition(true)
         if not ok then
             return failed(err)
         end

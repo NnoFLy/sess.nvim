@@ -120,7 +120,7 @@ function M.run(destination, options, context, tab_id)
     end
 
     if context.check_workspace then
-        local safe, check_err = context.check_workspace()
+        local safe, check_err = context.check_workspace(true)
         if not safe then
             return false, check_err, nil, diagnostics
         end

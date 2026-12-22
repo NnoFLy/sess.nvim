@@ -6,15 +6,18 @@ local empty = fixture.directory("empty")
 local bad = fixture.directory("bad")
 vim.fn.writefile({ "original" }, alpha .. "/file.txt")
 
-local veto
+local veto, corrupt_during_switch
 assert(require("sess").setup({
     store_path = root .. "/store",
-    auto_resume = false,
+    auto_resume = true,
     auto_save = false,
     hooks = {
         before_transition = function(event)
             if event.operation == "workspace" and event.anchor == veto then
                 error("workspace veto")
+            end
+            if event.operation == "workspace" and event.anchor == corrupt_during_switch then
+                vim.fn.writefile({ "replaced during switch" }, fixture.workspace_path(event.anchor))
             end
         end,
     },
@@ -29,6 +32,15 @@ local function ids()
 end
 
 require("sess.ui.command").setup()
+assert(storage.write_workspace(empty, { version = 1, anchor = empty, active_ids = {} }))
+vim.cmd.vsplit()
+local unmanaged_windows = vim.api.nvim_list_wins()
+local refused, unmanaged_err = api.resume.switch(empty)
+assert(not refused and unmanaged_err:find("unmanaged", 1, true))
+fixture.equal(unmanaged_windows, vim.api.nvim_list_wins())
+assert(not state.get_workspace_anchor())
+vim.cmd.only()
+
 vim.cmd("Sess workspace " .. vim.fn.fnameescape(alpha))
 local a = api.state.current().id
 fixture.equal(alpha, state.get_workspace_anchor())
@@ -78,8 +90,19 @@ assert(not switched and err:find("JSON", 1, true))
 fixture.equal({ "not JSON" }, vim.fn.readfile(corrupt_path))
 local listed, _, anchors, warnings = api.resume.list()
 assert(listed and #warnings == 1)
-fixture.equal({ alpha, beta }, anchors)
-assert(storage.write_workspace(empty, { version = 1, anchor = empty, active_ids = {} }))
+fixture.equal({ alpha, beta, empty }, anchors)
+corrupt_during_switch = empty
+local source_win = vim.api.nvim_get_current_win()
+switched, err = api.resume.switch(empty)
+assert(not switched and err:find("JSON", 1, true))
+fixture.equal({ "replaced during switch" }, vim.fn.readfile(fixture.workspace_path(empty)))
+fixture.equal(alpha, state.get_workspace_anchor())
+fixture.equal(source_win, vim.api.nvim_get_current_win())
+corrupt_during_switch = nil
+vim.fn.writefile(
+    { vim.json.encode({ version = 1, anchor = empty, active_ids = {} }) },
+    fixture.workspace_path(empty)
+)
 veto = empty
 switched, err = api.resume.switch(empty)
 assert(not switched and err:find("workspace veto", 1, true))

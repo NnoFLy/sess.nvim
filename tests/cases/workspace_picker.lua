@@ -140,3 +140,16 @@ assert(storage.write_workspace(empty, blank.record))
 assert(not api.workspace.available(empty, blank.identity))
 assert(not api.workspace.switch_saved(empty, blank.identity))
 assert(api.state.current().id == b.id)
+
+-- The directory command uses the resume API, but the publication opt-out
+-- applies just as it does to the picker.
+assert(api.resume.switch(three))
+assert(api.state.current().id == c.id)
+assert(api.resume.switch(one))
+assert(api.state.current().id == a.id)
+fixture.equal(nil, state.get_writable_workspace_anchor())
+local exited, exit_err, published = api.resume.exit()
+assert(exited, exit_err)
+fixture.equal(nil, published)
+assert(not vim.uv.fs_stat(fixture.workspace_path(three)))
+assert(not vim.uv.fs_stat(fixture.workspace_path(one)))

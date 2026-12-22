@@ -23,7 +23,11 @@ function M.switch(directory)
     if not opts.is_setup() then
         return false, "sess.nvim is not initialized; call setup() first"
     end
-    return scope.wrap(resume.switch, true)(directory, { hooks = opts.get().hooks })
+    local options = opts.get()
+    return scope.wrap(resume.switch, true)(directory, {
+        hooks = options.hooks,
+        auto_resume = options.auto_resume,
+    })
 end
 
 ---@return boolean, string?, string[]?, string[]?

@@ -361,7 +361,7 @@ function M.view_tab_editing_window(tab)
 end
 
 -- Bare directory launches may only take over a verified empty editor.
-function M.is_empty_startup(bufhidden, parked)
+function M.is_empty_startup(bufhidden, parked, allow_parking)
     bufhidden = bufhidden or function(buf)
         return vim.bo[buf].bufhidden
     end
@@ -383,12 +383,13 @@ function M.is_empty_startup(bufhidden, parked)
     end
     local current = vim.api.nvim_get_current_buf()
     local options = vim.bo[current]
+    local hidden = bufhidden(current)
     if
         not options.buflisted
         or not options.modifiable
         or options.readonly
         or options.filetype ~= ""
-        or bufhidden(current) ~= ""
+        or (hidden ~= "" and not (allow_parking and current == parking and hidden == "hide"))
     then
         return false
     end

@@ -193,7 +193,7 @@ end
 
 function M.commit_workspace(anchor, writable)
     state.workspace = { anchor = anchor, restoring = false, writable = writable }
-    state.managed_instance = true
+    state.managed_instance = state.current_session ~= nil
 end
 
 function M.get_writable_workspace_anchor()
