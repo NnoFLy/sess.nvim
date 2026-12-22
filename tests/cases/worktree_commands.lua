@@ -40,10 +40,13 @@ end
 local saved_path = root .. "/clean snapshot"
 git("worktree", "add", "-b", "saved", saved_path)
 
+local store_tree = root .. "/store checkout"
+git("worktree", "add", "-b", "store", store_tree)
+
 local veto, before_calls
 local destinations = root .. "/worktree root"
 assert(require("sess").setup({
-    store_path = root .. "/store",
+    store_path = store_tree .. "/store",
     auto_resume = false,
     auto_save = false,
     sidebar = { enabled = false },
@@ -135,9 +138,10 @@ assert(vim.wait(1000, function()
 end))
 vim.api.nvim_buf_delete(terminal, { force = false })
 
+local removal_path = store_tree
 vim.ui.select = function(rows, _, callback)
     for _, row in ipairs(rows) do
-        if row.path == saved_path then
+        if row.path == removal_path then
             callback(row)
             return
         end
@@ -150,6 +154,24 @@ vim.fn.confirm = function(_, _, default)
     confirm_calls = confirm_calls + 1
     return 1
 end
+git("-C", store_tree, "add", "store")
+git(
+    "-C",
+    store_tree,
+    "-c",
+    "user.name=Sess Test",
+    "-c",
+    "user.email=test@example.invalid",
+    "commit",
+    "-m",
+    "snapshot"
+)
+fixture.equal("", git("-C", store_tree, "status", "--porcelain", "--ignored"))
+vim.cmd("Sess worktree remove")
+assert(confirm_calls == 0 and errors[#errors]:find("session store", 1, true), errors[#errors])
+assert(require("sess.storage").validate_snapshot(saved.id))
+
+removal_path = saved_path
 vim.cmd("Sess worktree remove")
 assert(confirm_calls == 1 and vim.uv.fs_stat(saved_path))
 
@@ -223,6 +245,68 @@ local function answer_removal(second_choice, before_second)
     fixture.equal(2, calls)
 end
 
+local bound = vim.fn.bufadd(saved_path .. "/file.txt")
+vim.fn.bufload(bound)
+assert(not vim.bo[bound].modified)
+answer_removal(2, function()
+    assert(api.agent.register(main_id, { id = "linked", name = "codex", bufnr = bound }))
+end)
+assert(errors[#errors]:find("registered agent buffer", 1, true), errors[#errors])
+assert(vim.uv.fs_stat(saved_path .. "/file.txt") and vim.api.nvim_buf_is_valid(bound))
+assert(api.agent.unregister(main_id, "linked"))
+vim.api.nvim_buf_delete(bound, { force = false })
+
+local function during_status(inject)
+    local system, waits = vim.system, 0
+    answer_removal(2, function()
+        vim.system = function(argv, opts, ...)
+            local proc = system(argv, opts, ...)
+            if opts and opts.cwd == saved_path and vim.tbl_contains(argv, "--ignored=matching") then
+                return {
+                    wait = function()
+                        local result = proc:wait()
+                        waits = waits + 1
+                        if waits == 1 then
+                            inject()
+                        end
+                        return result
+                    end,
+                }
+            end
+            return proc
+        end
+    end)
+    vim.system = system
+    fixture.equal(1, waits)
+end
+
+local terminal, job
+during_status(function()
+    terminal = vim.api.nvim_create_buf(false, false)
+    job = vim.api.nvim_buf_call(terminal, function()
+        return vim.fn.jobstart({ "sleep", "30" }, { term = true, cwd = saved_path })
+    end)
+end)
+assert(job > 0 and vim.uv.fs_stat(saved_path .. "/file.txt"))
+assert(errors[#errors]:find("terminal buffers changed", 1, true), errors[#errors])
+fixture.equal(-1, vim.fn.jobwait({ job }, 0)[1])
+assert(vim.fn.jobstop(job) == 1)
+assert(vim.fn.jobwait({ job }, 1000)[1] ~= -1)
+vim.api.nvim_buf_delete(terminal, { force = false })
+
+local late
+during_status(function()
+    late = vim.fn.bufadd(saved_path .. "/late.txt")
+    vim.fn.bufload(late)
+    vim.api.nvim_buf_set_lines(late, 0, -1, false, { "unsaved" })
+end)
+assert(
+    vim.uv.fs_stat(saved_path) and errors[#errors]:find("modified buffer", 1, true),
+    errors[#errors]
+)
+assert(vim.bo[late].modified)
+vim.api.nvim_buf_delete(late, { force = true })
+
 answer_removal(1)
 assert(vim.uv.fs_stat(saved_path))
 answer_removal(2, function()
@@ -232,7 +316,18 @@ assert(vim.uv.fs_stat(saved_path) and errors[#errors]:find("modified buffer", 1,
 assert(vim.bo[clean].modified)
 fixture.equal({ "keep these edits" }, vim.api.nvim_buf_get_lines(clean, 0, -1, false))
 vim.bo[clean].modified = false
+
+local views = require("sess.terminal.views")
+local is_managed = views.is_managed
+local scrollback = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_open_term(scrollback, {})
+assert(vim.b[scrollback].terminal_job_id == nil and vim.api.nvim_buf_get_name(scrollback) == "")
+views.is_managed = function(buf)
+    return buf == scrollback or is_managed(buf)
+end
 answer_removal(2)
+views.is_managed = is_managed
+vim.api.nvim_buf_delete(scrollback, { force = true })
 vim.fn.confirm = confirm
 assert(not vim.uv.fs_stat(saved_path), errors[#errors])
 assert(vim.api.nvim_buf_is_loaded(clean) and vim.api.nvim_buf_is_loaded(scratch))

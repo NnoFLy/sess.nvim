@@ -660,6 +660,17 @@ function M.check_existing(repo, row)
     return target and true or nil, err
 end
 
+local operation_markers = {
+    "MERGE_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "REBASE_HEAD",
+    "sequencer",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "BISECT_START",
+}
+
 local function removable(run, repo, row)
     local target, err, fresh, canonical = existing(run, repo, row)
     if not target then
@@ -690,6 +701,15 @@ local function removable(run, repo, row)
             return nil, "Cannot verify worktree files marked skip-worktree or assume-unchanged"
         end
     end
+    local gitdir
+    gitdir, err = run(target.path, { "rev-parse", "--absolute-git-dir" })
+    if not gitdir then
+        return nil, err
+    end
+    gitdir = gitdir:gsub("\n$", "")
+    if not path.is_absolute(gitdir) then
+        return nil, "Cannot resolve worktree Git directory"
+    end
     local status
     status, err = run(target.path, {
         "status",
@@ -705,6 +725,15 @@ local function removable(run, repo, row)
     if status ~= "" then
         return nil, "Worktree is dirty (tracked, untracked, or ignored files): " .. target.path
     end
+    -- A pending operation can leave porcelain empty. Check after the last Git wait.
+    for _, marker in ipairs(operation_markers) do
+        local entry, detail, code = uv.fs_lstat(vim.fs.joinpath(gitdir, marker))
+        if entry then
+            return nil, "Git operation in progress (" .. marker .. "): " .. target.path
+        elseif code ~= "ENOENT" then
+            return nil, "Cannot inspect Git operation marker " .. marker .. ": " .. tostring(detail)
+        end
+    end
     return target, nil, fresh
 end
 
@@ -713,24 +742,39 @@ function M.check_remove(repo, row)
     return target and true or nil, err
 end
 
-function M.remove(repo, row, check_resources)
+local function verify_resources(check)
+    local ok, allowed, reason = pcall(check)
+    if not ok then
+        return nil, "Cannot verify worktree resources: " .. tostring(allowed)
+    end
+    if not allowed then
+        return nil, reason or "Worktree resources block removal"
+    end
+    return true
+end
+
+function M.remove(repo, row, check_resources, check_editor)
     local run = sync_runner()
     local target, err, fresh = removable(run, repo, row)
     if not target then
         return nil, err
     end
     if check_resources then
-        local ok, allowed, reason = pcall(check_resources)
-        if not ok then
-            return nil, "Cannot verify worktree resources: " .. tostring(allowed)
-        end
+        local allowed, reason = verify_resources(check_resources)
         if not allowed then
-            return nil, reason or "Worktree resources block removal"
+            return nil, reason
         end
         -- Git's non-forced removal does not protect ignored files.
         target, err, fresh = removable(run, repo, row)
         if not target then
             return nil, err
+        end
+    end
+    -- Git waits can dispatch callbacks that change buffers or working directories.
+    if check_editor then
+        local allowed, reason = verify_resources(check_editor)
+        if not allowed then
+            return nil, reason
         end
     end
     local output

@@ -2,6 +2,7 @@ local api = require("sess.api")
 local linux = require("sess.terminal.linux")
 local path = require("sess.path")
 local state = require("sess.state")
+local storage = require("sess.storage")
 local tmux = require("sess.terminal.tmux")
 local views = require("sess.terminal.views")
 local uv = vim.uv
@@ -32,9 +33,8 @@ local function fail(message)
     error(message, 0)
 end
 
-local function check_resources(root, registered_path, approved_buffers)
-    local clean_buffers = {}
-    local function inspect(value, resource, on_use)
+local function resource_inspector(root, registered_path)
+    return function(value, resource, on_use)
         if value == nil then
             return
         end
@@ -58,7 +58,22 @@ local function check_resources(root, registered_path, approved_buffers)
             fail(resource .. " uses the worktree: " .. value)
         end
     end
+end
 
+local function terminal_identity(buf, name)
+    local managed = views.is_managed(buf)
+    local job = vim.b[buf].terminal_job_id
+    if not managed and (type(job) ~= "number" or job <= 0 or name == "") then
+        fail("cannot verify terminal " .. buf)
+    end
+    return { job = job, name = name, managed = managed }
+end
+
+-- Keep this pass free of event-pumping waits so it can run just before Git starts.
+local function check_editor(inspect, approved_buffers, verified)
+    local terminals = {}
+    local clean_buffers = {}
+    inspect(storage.root(), "session store")
     local current = api.state.current()
     if current then
         inspect(current.metadata.cwd, "current session")
@@ -88,6 +103,54 @@ local function check_resources(root, registered_path, approved_buffers)
             inspect(vim.fn.getcwd(winnr, tabnr), "window working directory")
         end
     end
+
+    local agent_buffers = {}
+    for _, owner in ipairs(state.get_agent_owners()) do
+        for _, agent in pairs(state.get_agents(owner)) do
+            local buf = agent.target and agent.target.bufnr
+            if buf and vim.api.nvim_buf_is_valid(buf) then
+                agent_buffers[buf] = true
+            end
+        end
+    end
+
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do
+        local name = vim.api.nvim_buf_get_name(buf)
+        local buftype = vim.bo[buf].buftype
+        if buftype == "terminal" then
+            if verified then
+                terminals[buf] = terminal_identity(buf, name)
+            end
+        elseif buftype ~= "nofile" then
+            local resource = "buffer " .. buf
+            if buftype == "" and path.is_absolute(name) then
+                inspect(name, resource, function()
+                    if vim.bo[buf].modified then
+                        fail("modified " .. resource .. " uses the worktree: " .. name)
+                    end
+                    if agent_buffers[buf] then
+                        fail("registered agent " .. resource .. " uses the worktree: " .. name)
+                    end
+                    if approved_buffers and approved_buffers[buf] ~= name then
+                        fail(resource .. " uses the worktree and was not confirmed: " .. name)
+                    end
+                    clean_buffers[buf] = name
+                end)
+            else
+                local file = path.is_absolute(name) and name or name:match("^[%w+.-]+://(/.*)$")
+                inspect(file, resource)
+            end
+        end
+    end
+
+    if verified and not vim.deep_equal(terminals, verified) then
+        fail("terminal buffers changed; retry removal")
+    end
+    return clean_buffers
+end
+
+local function check_resources(inspect, approved_buffers)
+    local clean_buffers = check_editor(inspect, approved_buffers)
 
     local function inspect_process(entry, resource)
         local proc = "/proc/" .. entry.pid
@@ -143,15 +206,15 @@ local function check_resources(root, registered_path, approved_buffers)
         end
     end
 
+    local terminals = {}
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
-        local name = vim.api.nvim_buf_get_name(buf)
-        local buftype = vim.bo[buf].buftype
-        if buftype == "terminal" then
-            if not views.is_managed(buf) then
-                local job = vim.b[buf].terminal_job_id
-                local status = job and vim.fn.jobwait({ job }, 0)[1]
+        if vim.bo[buf].buftype == "terminal" then
+            local identity = terminal_identity(buf, vim.api.nvim_buf_get_name(buf))
+            if not identity.managed then
+                local job = identity.job
+                local status = vim.fn.jobwait({ job }, 0)[1]
                 if status == -1 then
-                    local cwd = name:match("^term://(.*)//%d+:")
+                    local cwd = identity.name:match("^term://(.*)//%d+:")
                     if not cwd then
                         fail("cannot determine where terminal " .. buf .. " was started")
                     end
@@ -166,22 +229,7 @@ local function check_resources(root, registered_path, approved_buffers)
                     fail("cannot verify whether terminal " .. buf .. " is still running")
                 end
             end
-        elseif buftype ~= "nofile" then
-            local resource = "buffer " .. buf
-            if buftype == "" and path.is_absolute(name) then
-                inspect(name, resource, function()
-                    if vim.bo[buf].modified then
-                        fail("modified " .. resource .. " uses the worktree: " .. name)
-                    end
-                    if approved_buffers and approved_buffers[buf] ~= name then
-                        fail(resource .. " uses the worktree and was not confirmed: " .. name)
-                    end
-                    clean_buffers[buf] = name
-                end)
-            else
-                local file = path.is_absolute(name) and name or name:match("^[%w+.-]+://(/.*)$")
-                inspect(file, resource)
-            end
+            terminals[buf] = identity
         end
     end
 
@@ -221,20 +269,29 @@ local function check_resources(root, registered_path, approved_buffers)
             inspect(by_id[id], "registered agent's session")
         end
     end
-    return clean_buffers
+    return clean_buffers, terminals
 end
 
-function M.check(row, approved_buffers)
+local function check(row, approved_buffers, scan, verified)
     local root = uv.fs_realpath(row.path)
     local registered_path = path.normalize_absolute(row.path)
     if not root or not registered_path then
         return nil, "cannot inspect the worktree directory: " .. row.path
     end
-    local ok, result = pcall(check_resources, root, registered_path, approved_buffers)
+    local ok, result, terminals =
+        pcall(scan, resource_inspector(root, registered_path), approved_buffers, verified)
     if not ok then
         return nil, tostring(result)
     end
-    return true, nil, result
+    return true, nil, result, terminals
+end
+
+function M.check(row, approved_buffers)
+    return check(row, approved_buffers, check_resources)
+end
+
+function M.check_editor(row, approved_buffers, verified)
+    return check(row, approved_buffers, check_editor, verified or {})
 end
 
 return M

@@ -964,6 +964,11 @@ Sess asks a second time and leaves those buffers open even though the files
 are removed from disk. Both prompts default to Cancel. Scratch buffers with
 'buftype' set to "nofile" do not block removal.
 
+A registered agent bound to a file buffer in the checkout blocks removal
+even when the file is unmodified and the agent belongs to another session.
+Finish or abort any merge, rebase, am, cherry-pick, revert or bisect in
+the checkout before removing it.
+
 Sess refuses main, current, locked, dirty or stale worktrees. It also checks
 untracked and ignored files, modified file buffers, working directories,
 active sessions and parked views, registered agents, and observable local

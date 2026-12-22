@@ -123,8 +123,12 @@ local function check_resources(row, approved_buffers)
 end
 
 local remove = scope.wrap(function(repo, row, approved_buffers)
-    return git.remove(repo, row, function()
-        return check_resources(row, approved_buffers)
+    local ok, err, _, terminals = check_resources(row, approved_buffers)
+    if not ok then
+        return nil, err
+    end
+    return git.remove(repo, row, nil, function()
+        return require("sess.worktree.safety").check_editor(row, approved_buffers, terminals)
     end)
 end, true)
 
