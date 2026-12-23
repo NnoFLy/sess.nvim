@@ -14,6 +14,7 @@ local help = require("telescope._extensions.sess.help")
 local preview = require("telescope._extensions.sess.preview")
 local layout = require("telescope._extensions.sess.layout")
 local selection = require("telescope._extensions.sess.selection")
+local workspace_groups = require("telescope._extensions.sess.workspace_groups")
 local path = require("sess.ui.path")
 local state = require("sess.api").state
 local worktree = require("sess.worktree")
@@ -136,7 +137,7 @@ local function picker_options(options)
     return opts
 end
 
-local function with_worktree_sorting(base)
+local function with_group_sorting(base)
     local sorter = setmetatable(vim.tbl_extend("force", {}, base), getmetatable(base))
     local filter = search.new_sorter().scoring_function
     -- Keep Git groups in discovery order, regardless of fuzzy relevance or a
@@ -147,7 +148,12 @@ local function with_worktree_sorting(base)
                     and entry.wt_rank
                 or -1
         end
-        return base.scoring_function(self, prompt, ordinal, entry, ...)
+        local score = base.scoring_function(self, prompt, ordinal, entry, ...)
+        if entry and entry.workspace_group and score >= 0 then
+            -- Preserve relevance within a group, but never let scores cross groups.
+            return entry.workspace_group.rank - 1 / (1 + score)
+        end
+        return score
     end
     return sorter
 end
@@ -431,7 +437,8 @@ local function make_picker(opts)
         end
         return providers.finder(
             context_key(),
-            vim.tbl_extend("force", display_config, display_opts)
+            vim.tbl_extend("force", display_config, display_opts),
+            picker and picker._sess_search_options or search_options
         )
     end
 
@@ -454,6 +461,7 @@ local function make_picker(opts)
         -- Blank the results synchronously; the finder will replace them on its
         -- next pass. Keep the Telescope window and prompt buffer in place.
         local buf = picker.results_bufnr
+        workspace_groups.clear(buf)
         if buf and vim.api.nvim_buf_is_valid(buf) then
             local modifiable = vim.bo[buf].modifiable
             vim.bo[buf].modifiable = true
@@ -511,6 +519,10 @@ local function make_picker(opts)
         if context_key() == "wt" then
             picker.sorting_strategy = "ascending"
             picker.selection_strategy = "reset"
+            picker.scroller = worktree_scroller
+        elseif workspace_groups.enabled(context_key()) then
+            picker.sorting_strategy = "ascending"
+            picker.selection_strategy = regular_selection
             picker.scroller = worktree_scroller
         else
             picker.sorting_strategy = regular_sorting
@@ -819,6 +831,9 @@ local function make_picker(opts)
         end
         for _, mode in ipairs({ "i", "n" }) do
             local mode_mappings = mappings[mode] or {}
+            local function allows_mapping(binding)
+                return actions.allows_context_mapping(context_key(), mode_mappings[binding])
+            end
             local common = {
                 ["<Tab>"] = function(buf)
                     if is_directory_query(current_line()) then
@@ -860,7 +875,7 @@ local function make_picker(opts)
                     clear_view()
                     discover_worktrees()
                     refresh_view(current_line())
-                elseif is_session() and mappings[mode] and mappings[mode]["<C-r>"] then
+                elseif allows_mapping("<C-r>") and mode_mappings["<C-r>"] then
                     return session_action(mode, "<C-r>", buf)
                 else
                     vim.api.nvim_feedkeys(vim.keycode("<C-r>"), "in", false)
@@ -871,7 +886,7 @@ local function make_picker(opts)
                 ["<C-p>"] = telescope_actions.move_selection_previous,
             }) do
                 common[binding] = function(buf)
-                    if is_session() and mode_mappings[binding] ~= nil then
+                    if allows_mapping(binding) and mode_mappings[binding] ~= nil then
                         if not pending_context_prefix(current_line()) then
                             return session_action(mode, binding, buf)
                         end
@@ -884,7 +899,7 @@ local function make_picker(opts)
                 if action_blocked() then
                     return
                 end
-                if is_session() then
+                if allows_mapping("<C-d>") then
                     return session_action(mode, "<C-d>", buf)
                 elseif context_key() == "wt" then
                     return run_worktree_action(buf, selected_value(), true)
@@ -923,7 +938,9 @@ local function make_picker(opts)
             for binding, action in pairs(mode_mappings) do
                 if binding ~= key and not common[binding] and action ~= false then
                     map(mode, binding, function(buf)
-                        if is_session() and not pending_context_prefix(current_line()) then
+                        if
+                            allows_mapping(binding) and not pending_context_prefix(current_line())
+                        then
                             return session_action(mode, binding, buf)
                         end
                     end)
@@ -931,7 +948,7 @@ local function make_picker(opts)
             end
             if key and not common[key] then
                 map(mode, key, function(buf)
-                    if not is_session() or not (mappings[mode] and mappings[mode][key] ~= nil) then
+                    if not allows_mapping(key) or mode_mappings[key] == nil then
                         help.show(
                             buf,
                             "regular",
@@ -954,7 +971,7 @@ local function make_picker(opts)
     local sorter = opts.sorter or picker_opts.sorter
     ---@diagnostic disable-next-line: cast-local-type
     picker_opts = vim.tbl_deep_extend("force", picker_opts, opts)
-    picker_opts.sorter = with_worktree_sorting(sorter)
+    picker_opts.sorter = with_group_sorting(sorter)
     -- Mappings are installed by attach_mappings so the help key can never
     -- replace a configured action.
     picker_opts.mappings = nil
@@ -963,9 +980,8 @@ local function make_picker(opts)
     picker_opts.prompt_prefix = label()
     local fallback_tiebreak = picker_opts.tiebreak or require("telescope.config").values.tiebreak
     picker_opts.tiebreak = function(entry, existing, prompt)
-        if is_session() and prompt == "" then
-            -- Telescope's default tie-break prefers shorter ordinals. Keep
-            -- the finder's order when browsing sessions without a query.
+        if (is_session() or context_key() == "ws") and prompt == "" then
+            -- Keep the finder's order when browsing sessions or workspaces.
             return false
         end
         return fallback_tiebreak ~= nil and fallback_tiebreak(entry, existing, prompt)
@@ -1018,6 +1034,13 @@ local function make_picker(opts)
     end
     apply_sorting()
     selection.attach(picker)
+    if type(picker.register_completion_callback) == "function" then
+        picker:register_completion_callback(function()
+            if workspace_groups.enabled(context_key()) then
+                workspace_groups.render(picker)
+            end
+        end)
+    end
     picker._sess_context = context_key()
     picker._sess_context_generation = context_generation
     picker._sess_path_mode = path_mode
@@ -1028,6 +1051,9 @@ local function make_picker(opts)
     picker._sess_help_options = help_options
     picker._sess_search_options = search_options
     picker._sess_sort_mode = search_options.sort or "default"
+    picker._sess_workspace_finder = function()
+        return finder_for(current_line(), display_options(), false)
+    end
     picker:find()
     retain_literal_prefix(initial)
     install_hydration_close_hooks()

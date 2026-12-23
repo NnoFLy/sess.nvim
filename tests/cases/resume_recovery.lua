@@ -92,8 +92,13 @@ assert(#select(3, api.session.list()) == 3)
 ]] .. ([[
 if not %s then assert(api.session.load("a")) end
 ]]):format(tostring(empty)))
-    fixture.equal({ document }, vim.fn.readfile(path))
-    if not empty then
+    if empty then
+        local used = vim.json.decode(vim.fn.readfile(path)[1])
+        assert(used.last_used_at > 0)
+        used.last_used_at = nil
+        fixture.equal(vim.json.decode(document), used)
+    else
+        fixture.equal({ document }, vim.fn.readfile(path))
         assert(
             output.stderr:find("workspace changes will not be remembered", 1, true),
             output.stderr

@@ -30,6 +30,8 @@ assert(exited, exit_err)
 fixture.equal(nil, published)
 local read, _, saved = storage.read_workspace(empty)
 assert(read)
+assert(saved.created_at and saved.last_used_at)
+saved.created_at, saved.last_used_at = nil, nil
 fixture.equal(external, saved)
 
 assert(api.workspace.switch(source))

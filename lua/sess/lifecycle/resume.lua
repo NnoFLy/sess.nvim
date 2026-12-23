@@ -9,6 +9,7 @@ local rollback = require("sess.lifecycle.editor_rollback")
 local observer = require("sess.lifecycle.observer")
 local paths = require("sess.path")
 local guard = require("sess.lifecycle.workspace_guard")
+local persistence = require("sess.lifecycle.workspace_persistence")
 
 local M = {}
 
@@ -189,9 +190,10 @@ function M.startup(anchor, is_safe, context)
     if not state.begin_workspace_restore(anchor) then
         return false, "workspace startup requires a launch anchor bound by the startup adapter"
     end
-    local diagnostics = {}
+    local diagnostics, identity = {}, nil
     local function startup()
-        local ok, err, record = storage.read_workspace(anchor)
+        local ok, err, record, saved_identity = storage.read_workspace(anchor)
+        identity = saved_identity
         if not ok then
             return false, err
         end
@@ -212,7 +214,8 @@ function M.startup(anchor, is_safe, context)
             result(),
             diagnostics
     end
-    state.allow_workspace_publication()
+    state.allow_workspace_publication(identity ~= nil)
+    persistence.record_use(anchor, identity, diagnostics)
     return true, nil, result(), diagnostics
 end
 
@@ -221,12 +224,7 @@ local function publish(diagnostics)
     if not anchor then
         return true
     end
-    local record = state.get_workspace_record(anchor)
-    local ok, err, warning = storage.write_workspace(anchor, record)
-    if warning then
-        diagnostics[#diagnostics + 1] = warning
-    end
-    return ok, err, record
+    return persistence.publish(anchor, state.get_workspace_record(anchor), diagnostics)
 end
 
 function M.switch(directory, context)
@@ -304,9 +302,12 @@ function M.switch(directory, context)
             ok, err = guard.check_record(anchor, identity)
         end
         if ok and context.auto_resume then
-            state.allow_workspace_publication()
+            state.allow_workspace_publication(identity ~= nil)
         elseif not ok then
             err = tostring(err) .. "; workspace changes will not be remembered for " .. anchor
+        end
+        if ok then
+            persistence.record_use(anchor, identity, diagnostics)
         end
         observer.finish("workspace", state.get_current_session(), context.hooks, diagnostics, {
             anchor = anchor,

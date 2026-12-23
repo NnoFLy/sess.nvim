@@ -194,6 +194,25 @@ assert(line_with(workspace_lines, "Select next item"):match("^Select next item%s
 assert(line_with(workspace_lines, "Select previous item"):match("^Select previous item%s+<C%-p>$"))
 assert(line_with(workspace_lines, "Switch to workspace"):match("^Switch to workspace%s+<CR>$"))
 
+local workspace_sort_lines = help.lines(
+    "regular",
+    {
+        i = { ["<C-n>"] = actions.cycle_sort },
+        n = { ["<C-n>"] = custom_action },
+    },
+    action_help,
+    nil,
+    28,
+    "ws",
+    {
+        filters = { "path", "session" },
+        action = "Switch to workspace",
+    }
+)
+local workspace_sort_text = table.concat(workspace_sort_lines, "\n")
+assert(workspace_sort_text:find("Select next item\n  Normal  <C-n>", 1, true))
+assert(workspace_sort_text:find("Cycle sort mode\n  Insert  <C-n>", 1, true))
+
 local same_label_lines = help.lines("regular", {
     i = { ["<C-x>"] = actions.mark_session },
     n = { ["<C-x>"] = actions.rename_session },
@@ -416,3 +435,96 @@ action_state.get_current_picker = function()
 end
 actions.toggle_display(1)
 assert(display_picker._sess_display_mode == "detailed")
+
+-- Workspace bindings keep the picker in its own context after a mutation.
+local anchor = fixture.directory("managed-workspace")
+local storage = require("sess.storage")
+assert(storage.write_workspace(anchor, { version = 1, anchor = anchor, active_ids = {} }))
+local workspace_query = "managed-workspace"
+pickers.sess({ default_text = "ws: " .. workspace_query, search = { cycle_sort = { i = "<C-n>" } } })
+created_picker.finder = created_picker._sess_workspace_finder()
+created_picker.prompt = workspace_query
+created_picker.refresh = function(self, finder, opts)
+    assert(opts.reset_prompt == false)
+    self.finder = finder
+end
+action_state.get_current_picker = function()
+    return created_picker
+end
+action_state.get_selected_entry = function()
+    local finder = created_picker.finder
+    return finder.results[1] and finder.entry_maker(finder.results[1])
+end
+local workspace_mapped = {}
+picker_options[#picker_options].attach_mappings(1, function(mode, key, callback)
+    workspace_mapped[mode .. ":" .. key] = callback
+end)
+local stale_error = "Failed: saved workspace changed or is no longer available"
+local function replace_workspace()
+    local previous = created_picker.finder.results[1].identity
+    assert(storage.write_workspace(anchor, { version = 1, anchor = anchor, active_ids = {} }))
+    local ok, _, _, identity = storage.read_workspace(anchor)
+    assert(ok and not vim.deep_equal(previous, identity))
+    return identity
+end
+local function expect_rejected_mutation(identity)
+    fixture.equal(stale_error, created_picker._sess_action_status)
+    fixture.equal(false, created_picker._sess_action_pending)
+    fixture.equal(workspace_query, created_picker.prompt)
+    fixture.equal("ws", created_picker._sess_context)
+    assert(vim.deep_equal(identity, created_picker.finder.results[1].identity))
+    local ok, _, _, stored_identity = storage.read_workspace(anchor)
+    assert(
+        ok and vim.deep_equal(identity, stored_identity),
+        "rejection must not retry the mutation"
+    )
+end
+local replacement_identity = replace_workspace()
+workspace_mapped["i:<M-p>"](1)
+expect_rejected_mutation(replacement_identity)
+workspace_mapped["i:<M-p>"](1)
+assert(created_picker.finder.results[1].record.pinned)
+workspace_mapped["i:<C-n>"](1)
+assert(created_picker._sess_sort_mode == "recent")
+workspace_mapped["n:<C-n>"](13)
+fixture.equal({ 11, 12, 13 }, next_selections)
+assert(created_picker.finder.results[1].record.anchor == anchor)
+local confirm = vim.fn.confirm
+vim.fn.confirm = function()
+    return 2
+end
+workspace_mapped["i:<C-d>"](1)
+assert(created_picker.finder.results[1].record.anchor == anchor)
+local confirmations = 0
+vim.fn.confirm = function()
+    confirmations = confirmations + 1
+    return 1
+end
+replacement_identity = replace_workspace()
+workspace_mapped["n:dd"](1)
+expect_rejected_mutation(replacement_identity)
+fixture.equal(1, confirmations)
+workspace_mapped["n:dd"](1)
+fixture.equal(2, confirmations)
+assert(#created_picker.finder.results == 0)
+assert(not vim.uv.fs_stat(fixture.workspace_path(anchor)))
+
+-- Invalid workspace payloads are ignored before taking the action lock.
+local status = created_picker._sess_action_status
+for _, data in ipairs({
+    false,
+    true,
+    { record = { anchor = anchor } },
+    { record = true, identity = {} },
+    { record = { anchor = "" }, identity = {} },
+}) do
+    action_state.get_selected_entry = function()
+        return { value = { provider = "ws", data = data or nil } }
+    end
+    workspace_mapped["i:<M-p>"](1)
+    workspace_mapped["i:<C-d>"](1)
+    fixture.equal(false, created_picker._sess_action_pending)
+    fixture.equal(status, created_picker._sess_action_status)
+    fixture.equal(2, confirmations)
+end
+vim.fn.confirm = confirm

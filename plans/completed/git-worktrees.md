@@ -51,6 +51,10 @@ Existing worktrees open immediately. For Git changes, show an editable confirmat
 
 ## Commands without Telescope
 
+The native no-argument chooser below is a follow-up, not part of the shipped
+feature. `:Sess worktree` opens the Telescope picker; without Telescope, pass
+an exact target to `:Sess worktree {branch}`. Removal still has a native chooser.
+
 | Command | Behavior |
 | --- | --- |
 | `:Sess worktree` | Native chooser for this repository, including a way to enter a new branch name. |
@@ -89,4 +93,4 @@ Complete subcommands and existing targets. Ask the user to disambiguate multiple
 - Verify exact matches, fuzzy matches plus a creation row, no matches, invalid input, ambiguous remotes, and failed discovery. `<C-n>` and `<C-p>` only move selection. `<Enter>` acts on the highlighted row.
 - Test all creation paths in temporary repositories with spaces in paths and slashes in branch names. Verify cancellation, destination collisions, stale selection, Git failure, and a session hook veto after successful creation.
 - Verify removal refuses unsafe targets and preserves branches, snapshots, unrelated directories, and live editor state. Confirm a clean, inactive linked worktree can be removed.
-- Exercise native commands without Telescope and existing picker contexts without Git. Run `sh tests/run.sh` and `stylua --check` on changed Lua files when implementing.
+- Exercise exact-target and removal commands without Telescope and existing picker contexts without Git. Run `sh tests/run.sh` and `stylua --check` on changed Lua files when implementing.

@@ -224,7 +224,7 @@ end
 
 local function action_rows(kind, mappings, options, value, context, provider)
     local rows = {}
-    if provider then
+    if provider and context ~= "ws" then
         rows[1] = shared(provider.action, "<CR>")
         if context == "mark" then
             rows[2] = shared("Edit marks", "<C-e>")
@@ -237,10 +237,22 @@ local function action_rows(kind, mappings, options, value, context, provider)
         return rows
     end
 
+    if context == "ws" and provider then
+        rows[1] = shared(provider.action, "<CR>")
+        rows[1].order = action_order.enter
+    end
     local by_action = {}
     for _, mode in ipairs({ "i", "n" }) do
         local mode_mappings = mappings and mappings[mode] or {}
-        if context == "ss" and mode_mappings["<CR>"] == nil then
+        if context == "ws" then
+            local workspace_mappings = {}
+            for key, action in pairs(mode_mappings) do
+                if key ~= "<CR>" and actions.allows_context_mapping(context, action) then
+                    workspace_mappings[key] = action
+                end
+            end
+            mode_mappings = workspace_mappings
+        elseif context == "ss" and mode_mappings["<CR>"] == nil then
             mode_mappings = vim.tbl_extend("keep", mode_mappings, { ["<CR>"] = actions.enter })
         end
         for _, item in ipairs(M.entries(kind, mode, { [mode] = mode_mappings }, options, value)) do
@@ -366,11 +378,10 @@ function M.lines(kind, mappings, options, value, width, context, provider)
         { "Select previous item", "<C-p>" },
     }) do
         local item = shared(binding[1], binding[2])
-        if context == "ss" then
-            for _, mode in ipairs({ "i", "n" }) do
-                if mappings and mappings[mode] and mappings[mode][binding[2]] ~= nil then
-                    item[mode] = {}
-                end
+        for _, mode in ipairs({ "i", "n" }) do
+            local action = mappings and mappings[mode] and mappings[mode][binding[2]]
+            if action ~= nil and actions.allows_context_mapping(context, action) then
+                item[mode] = {}
             end
         end
         if #item.i > 0 or #item.n > 0 then

@@ -1,6 +1,7 @@
 local options = require("sess.api.opts")
 local scope = require("sess.lifecycle.operation_scope")
 local storage = require("sess.storage")
+local persistence = require("sess.lifecycle.workspace_persistence")
 local switch = scope.wrap(require("sess.lifecycle.workspace").switch, true)
 
 local M = {}
@@ -45,5 +46,21 @@ function M.switch_saved(anchor, identity)
     end
     return switch(anchor, identity, options.get())
 end
+
+local function mutation(operation)
+    local run = scope.wrap(function(anchor, identity)
+        local ok, err, warning = operation(anchor, identity)
+        return ok, err, nil, warning and { warning } or {}
+    end, true)
+    return function(anchor, identity)
+        if not options.is_setup() then
+            return false, uninitialized
+        end
+        return run(anchor, identity)
+    end
+end
+
+M.toggle_pin = mutation(storage.toggle_workspace_pin)
+M.delete = mutation(persistence.delete)
 
 return M

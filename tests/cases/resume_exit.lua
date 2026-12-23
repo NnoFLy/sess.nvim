@@ -36,6 +36,8 @@ vim.cmd.edit(root .. "/file.txt")
 )
 fixture.equal({ "a" }, record().active_ids)
 local prior = bytes()
+-- Keep startup's last-use update from changing the baseline for exit faults.
+local fixed_clock = ("os.time = function() return %d end\n"):format(record().last_used_at)
 local function inject(pattern, err)
     return ([=[
 local rename = vim.uv.fs_rename
@@ -57,13 +59,16 @@ assert(api.session.load("b"))
 vim.fn.writefile({ "new context" }, root .. "/changed.txt")
 vim.cmd.edit(root .. "/changed.txt")
 ]]
-local failed_save = launch("", prepare .. inject("session%.vim$", "injected exit save failure"))
+local failed_save =
+    launch("", prepare .. inject("session%.vim$", "injected exit save failure"), nil, fixed_clock)
 fixture.equal(prior, bytes())
 assert(failed_save.stderr:find("injected exit save failure", 1, true))
 assert(not contains_saved())
 local failed_write = launch(
     "",
-    prepare .. inject(vim.fn.sha256(root) .. "%.json$", "injected workspace write failure")
+    prepare .. inject(vim.fn.sha256(root) .. "%.json$", "injected workspace write failure"),
+    nil,
+    fixed_clock
 )
 fixture.equal(prior, bytes())
 assert(failed_write.stderr:find("injected workspace write failure", 1, true))
@@ -99,11 +104,16 @@ fixture.equal({ "a", "b" }, record().active_ids)
 assert(warning.stderr:find("exit metadata warning", 1, true), warning.stderr)
 assert(not warning.stderr:find("exit observer must not run", 1, true), warning.stderr)
 
--- Empty records with no managed commits are not even replaced; a later manual
--- session in the same anchored run is remembered normally.
-local empty = vim.json.encode({ version = 1, anchor = root, active_ids = {} }) .. " "
+-- With last use already recorded, exit doesn't replace an empty record with
+-- no managed commits. A later manual session is remembered normally.
+local empty = vim.json.encode({
+    version = 1,
+    anchor = root,
+    active_ids = {},
+    last_used_at = vim.json.decode(prior).last_used_at,
+}) .. " "
 vim.fn.writefile({ empty }, path, "b")
-launch("", [[assert(api.state.current() == nil)]])
+launch("", [[assert(api.state.current() == nil)]], nil, fixed_clock)
 fixture.equal(empty, bytes())
 launch("auto_save = false,", [[assert(api.session.load("b"))]])
 fixture.equal({ "b" }, record().active_ids)

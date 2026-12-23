@@ -17,12 +17,17 @@
 ---@field id Sess.SessionId
 ---@field metadata Sess.SessionMetadata
 
----@class Sess.WorkspaceRecord
+---@class Sess.WorkspaceMembership
 ---@field version integer Currently 1.
 ---@field anchor string Normalized absolute launch directory.
 ---@field active_ids Sess.SessionId[] Recorded active order, not all saved sessions.
 ---@field current_id Sess.SessionId?
 ---@field previous_id Sess.SessionId? May refer to a saved, inactive session.
+
+---@class Sess.WorkspaceRecord: Sess.WorkspaceMembership
+---@field pinned boolean? Absent in older records (unpinned).
+---@field created_at Sess.Timestamp? First publication, unknown for older records.
+---@field last_used_at Sess.Timestamp? Most recent successful restore or first publication.
 
 ---@class Sess.ResumeResult
 ---@field restored_ids Sess.SessionId[] Committed restores in recorded order.

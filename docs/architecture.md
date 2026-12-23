@@ -506,7 +506,17 @@ share the storage scan, but the unified picker carries a record identity
 from listing through selection. Its lifecycle rejects stale selections,
 unavailable members and unmanaged editor layouts before switching, and
 respects `auto_resume` for publication. It commits membership and the anchor
-after selecting the destination layout.
+after selecting the destination layout. Pinning and deleting also go through
+`api.workspace`, not through the picker.
+
+`sess.lifecycle.workspace_persistence` shares publication policy across both
+switch paths and managed exit. Live workspace membership does not contain
+pin or timestamp metadata. Storage carries that metadata forward when it
+publishes membership and checks record identity when updating last use.
+A failed last-use update is a diagnostic, not a failed restore. Deleting the
+bound workspace suspends publication without changing the live layout or
+session membership. A binding that already restored or published a record also
+skips publication, with a diagnostic, if another editor removed that record.
 
 Managed exit applies the ordinary current-snapshot policy regardless of
 workspace eligibility. A required save must succeed before publication;
@@ -516,7 +526,11 @@ empty membership after intentional unload. Storage validates the exact anchor
 and ID/selection invariants, opens the trusted workspace directory, and
 atomically replaces a single SHA-256-keyed record. Concurrent directories
 never replace one another's records; same-anchor last successful publication
-wins without merging. Snapshot saves are separate and shared. Legacy
+wins without merging. Cooperating writers take a per-anchor lock across the
+read, identity check, and mutation. Contention fails before changing the
+record. An interrupted writer may leave a lock behind; storage does not
+assume that an existing lock is safe to remove. Snapshot saves are separate
+and shared. Legacy
 `resume.json` is ignored. Exit errors and diagnostics reach the adapter, and
 real exit saves suppress observers.
 

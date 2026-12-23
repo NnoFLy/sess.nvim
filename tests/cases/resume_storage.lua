@@ -12,6 +12,8 @@ local previous = {
     active_ids = { "beta", "alpha" },
     current_id = "alpha",
     previous_id = "inactive",
+    created_at = 10,
+    last_used_at = 20,
 }
 assert(storage.write_workspace(anchor, previous))
 ok, err, record = storage.read_workspace(anchor)
@@ -24,7 +26,10 @@ fixture.equal(previous, reread)
 assert(storage.write_workspace(anchor, { version = 1, anchor = anchor, active_ids = {} }))
 ok, err, record = storage.read_workspace(anchor)
 assert(ok, err)
-fixture.equal({ version = 1, anchor = anchor, active_ids = {} }, record)
+fixture.equal(
+    { version = 1, anchor = anchor, active_ids = {}, created_at = 10, last_used_at = 20 },
+    record
+)
 assert(table.concat(vim.fn.readfile(fixture.workspace_path())):find('"active_ids":[]', 1, true))
 
 -- Untrusted documents are rejected without deleting or repairing the bytes.
@@ -45,6 +50,9 @@ local malformed = {
     '{"version":1,"active_ids":[],"previous_id":null}',
     '{"version":1,"active_ids":["alpha"],"current_id":"alpha","previous_id":"alpha"}',
     '{"version":1,"active_ids":[],"snapshot":"/outside/session.vim"}',
+    '{"version":1,"active_ids":[],"pinned":"true"}',
+    '{"version":1,"active_ids":[],"created_at":-1}',
+    '{"version":1,"active_ids":[],"last_used_at":1.5}',
 }
 for i, document in ipairs(malformed) do
     if i > 2 then
@@ -92,13 +100,25 @@ fixture.equal({ large_document }, vim.fn.readfile(resume_path))
 assert(vim.uv.fs_unlink(resume_path))
 
 -- A current session may be absent while other sessions remain active.
-assert(storage.write_workspace(anchor, { version = 1, anchor = anchor, active_ids = { "alpha" } }))
+assert(storage.write_workspace(anchor, {
+    version = 1,
+    anchor = anchor,
+    active_ids = { "alpha" },
+    created_at = 10,
+    last_used_at = 20,
+}))
 
 -- Filesystem fault injection proves failed publication retains the old bytes.
 assert(storage.write_workspace(anchor, previous))
 local original = vim.fn.readfile(resume_path)
-local replacement =
-    { version = 1, anchor = anchor, active_ids = { "new_selection" }, current_id = "new_selection" }
+local replacement = {
+    version = 1,
+    anchor = anchor,
+    active_ids = { "new_selection" },
+    current_id = "new_selection",
+    created_at = 10,
+    last_used_at = 20,
+}
 for _, operation in ipairs({ "fs_mkstemp", "fs_fsync", "fs_rename" }) do
     local original_operation = vim.uv[operation]
     vim.uv[operation] = function()

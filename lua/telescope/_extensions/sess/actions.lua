@@ -362,6 +362,9 @@ local function refresh(prompt_bufnr, finder, key)
         mode = picker._sess_display_mode,
     }
     local next_finder = finder
+    if not next_finder and picker._sess_context == "ws" and picker._sess_workspace_finder then
+        next_finder = picker._sess_workspace_finder()
+    end
     if picker._sess_path_mode then
         -- Path rows reuse their session/mark index while typing. Lifecycle
         -- actions may change that index, so force the next path refresh to
@@ -590,8 +593,47 @@ function M.complete_path(prompt_bufnr)
     picker:set_prompt(prompt)
 end
 
+local function mutate_workspace(prompt_bufnr, value, deleting)
+    local entry = value.data
+    if value.directory or type(entry) ~= "table" or type(entry.identity) ~= "table" then
+        return
+    end
+    local record = entry.record
+    local anchor = type(record) == "table" and record.anchor
+    if type(anchor) ~= "string" or anchor == "" then
+        return
+    end
+    local picker, started, token = begin_action(prompt_bufnr)
+    if not started then
+        return
+    end
+    if deleting then
+        local message = 'Delete saved workspace "'
+            .. vim.fn.strtrans(anchor)
+            .. '"?\n\n'
+            .. "This removes only the workspace record, not its sessions or files."
+        local confirmed = vim.fn.confirm(message, "&Yes\n&No", 2) == 1
+        if not action_is_current(prompt_bufnr, picker, token) then
+            return
+        end
+        if not confirmed then
+            finish_action(prompt_bufnr, picker, "Cancelled")
+            return
+        end
+    end
+    local operation = deleting and api.workspace.delete or api.workspace.toggle_pin
+    local ok, err, _, diagnostics = operation(anchor, entry.identity)
+    local reported = report_result(picker, ok, err, diagnostics)
+    finish_action(prompt_bufnr, picker, reported and "Done" or "Failed")
+    -- Refresh rejected rows too: the next keypress must use the current identity.
+    refresh(prompt_bufnr, nil, selection.key(value))
+end
+
 function M.delete_session(prompt_bufnr)
     local value = selected_value()
+    if value and value.provider == "ws" then
+        return mutate_workspace(prompt_bufnr, value, true)
+    end
     local id = value and value.id
     if not id then
         return
@@ -745,6 +787,9 @@ end
 
 function M.toggle_pin_session(prompt_bufnr)
     local value = selected_value()
+    if value and value.provider == "ws" then
+        return mutate_workspace(prompt_bufnr, value, false)
+    end
     local id = value and value.id
     if not id then
         return
@@ -843,6 +888,16 @@ function M.rename_session(prompt_bufnr)
         finish_action(prompt_bufnr, picker, "Done")
         refresh(prompt_bufnr, nil, key)
     end)
+end
+
+function M.allows_context_mapping(context, action)
+    if context == "ws" then
+        return action == M.delete_session
+            or action == M.toggle_pin_session
+            or action == M.cycle_sort
+            or action == M.toggle_display
+    end
+    return context == "ss"
 end
 
 return M

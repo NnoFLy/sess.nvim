@@ -1277,7 +1277,7 @@ local function validate_workspace(record, anchor)
         return false, "unsupported workspace record version"
     end
     if record.anchor ~= anchor then
-        return false, "workspace record anchor does not match " .. anchor
+        return false, "workspace record anchor does not match " .. tostring(anchor)
     end
     for field in pairs(record) do
         if
@@ -1286,8 +1286,23 @@ local function validate_workspace(record, anchor)
             and field ~= "active_ids"
             and field ~= "current_id"
             and field ~= "previous_id"
+            and field ~= "pinned"
+            and field ~= "created_at"
+            and field ~= "last_used_at"
         then
             return false, "invalid workspace record: unexpected field " .. tostring(field)
+        end
+    end
+    if record.pinned ~= nil and type(record.pinned) ~= "boolean" then
+        return false, "invalid workspace record: pinned must be a boolean"
+    end
+    for _, field in ipairs({ "created_at", "last_used_at" }) do
+        local value = record[field]
+        if
+            value ~= nil
+            and (type(value) ~= "number" or value < 0 or value >= math.huge or value % 1 ~= 0)
+        then
+            return false, "invalid workspace record: " .. field .. " must be a timestamp"
         end
     end
     if type(record.active_ids) ~= "table" or not vim.islist(record.active_ids) then
@@ -1461,14 +1476,7 @@ function M.list_workspaces()
     return true, nil, anchors, diagnostics
 end
 
----@param record Sess.WorkspaceRecord
----@return boolean, string?, string?
-function M.write_workspace(anchor, record)
-    assert_initialized()
-    local path, err = workspace_path(anchor)
-    if not path then
-        return false, err
-    end
+local function write_workspace(path, anchor, record, fd)
     local valid, validation_err = validate_workspace(record, anchor)
     if not valid then
         return false, validation_err
@@ -1480,28 +1488,166 @@ function M.write_workspace(anchor, record)
     if #content > WORKSPACE_MAX_BYTES then
         return false, "workspace record exceeds its storage limit (1 MiB)"
     end
-    local directory, directory_err = open_workspace_dir(vim.fs.dirname(path), true)
-    if not directory then
-        return false, directory_err
+    return write_file_atomic(path, content, fd)
+end
+
+local function acquire_workspace_lock(location, lock_path)
+    -- Use one atomic mkdir protocol even when descriptor storage is unavailable,
+    -- so writers using the path fallback still contend with descriptor writers.
+    -- A lock is never stolen: only the writer whose mkdir succeeded removes it.
+    local made, err, code = vim.uv.fs_mkdir(location, 448) -- 0700
+    if made then
+        return true
     end
-    -- Keep inspection and replacement in the same no-follow directory. A
-    -- malformed record is not permission to repair it, even at publication.
+    if code == "EEXIST" then
+        local stat, stat_err, stat_code = vim.uv.fs_lstat(location)
+        if stat and stat.type ~= "directory" then
+            return false, "untrusted workspace mutation lock path: " .. lock_path
+        end
+        if stat or stat_code == "ENOENT" then
+            return false, "workspace mutation is already in progress: " .. lock_path
+        end
+        err = stat_err
+    end
+    return false, "failed to acquire workspace mutation lock: " .. tostring(err)
+end
+
+local function release_workspace_lock(location, fd)
+    local err
+    if not fd then
+        local trusted
+        trusted, err = trusted_fallback_dir(vim.fs.dirname(location), "workspaces directory")
+        if not trusted then
+            return "failed to release workspace mutation lock: " .. err
+        end
+    end
+    local removed
+    removed, err = vim.uv.fs_rmdir(location)
+    if not removed then
+        return "failed to release workspace mutation lock: " .. tostring(err)
+    end
+end
+
+local function missing_workspace(skip_missing)
+    if skip_missing then
+        return true, nil, "saved workspace was removed; publication skipped", false
+    end
+    return false, "saved workspace changed or is no longer available"
+end
+
+local function mutate_workspace(anchor, create, expected, mutate, skip_missing)
+    assert_initialized()
+    local path, err = workspace_path(anchor)
+    if not path then
+        return false, err
+    end
+    local directory, directory_err = open_workspace_dir(vim.fs.dirname(path), create)
+    if not directory then
+        if directory_err then
+            return false, directory_err
+        end
+        return missing_workspace(skip_missing)
+    end
+    -- Acquire, inspect, and commit through the same no-follow directory.
+    -- Unusable records are never permission to replace or remove them.
     local fd = descriptor_mode and directory or nil
-    local ok, write_err = read_workspace(path, anchor, fd)
+    local lock_path = path .. ".lock"
+    local lock = fd and descriptor_path(fd, vim.fs.basename(lock_path)) or lock_path
+    local ok, write_err = acquire_workspace_lock(lock, lock_path)
+    local diagnostic, committed, cleanup_err
     if ok then
-        ok, write_err = write_file_atomic(path, content, fd)
+        local called
+        called, ok, write_err, diagnostic, committed = pcall(function()
+            local read, read_err, record, identity = read_workspace(path, anchor, fd)
+            if not read then
+                return false, read_err
+            end
+            if not create and not record then
+                return missing_workspace(skip_missing)
+            end
+            if expected ~= nil and not vim.deep_equal(expected, identity) then
+                return false, "saved workspace changed or is no longer available"
+            end
+            return mutate(path, record, fd)
+        end)
+        if not called then
+            ok, write_err = false, tostring(ok)
+        end
+        cleanup_err = release_workspace_lock(lock, fd)
     end
     if fd then
         local closed, close_err = close_descriptor(fd, "workspaces directory")
         if not closed then
-            if ok then
-                -- The rename has already committed; only cleanup failed.
-                return true, nil, close_err
-            end
-            write_err = append_error(write_err, close_err)
+            cleanup_err = append_error(cleanup_err, close_err)
         end
     end
-    return ok, write_err
+    if not ok then
+        return false, append_error(write_err, cleanup_err)
+    end
+    return true, nil, append_error(diagnostic, cleanup_err), committed
+end
+
+---@param record Sess.WorkspaceRecord
+---@param require_existing boolean? Skip publication when the saved record is absent.
+---@return boolean, string?, string?, boolean? committed
+function M.write_workspace(anchor, record, require_existing)
+    local valid, err = validate_workspace(record, anchor)
+    if not valid then
+        return false, err
+    end
+    local skip_missing = require_existing == true
+    local ok, write_err, diagnostic, committed = mutate_workspace(
+        anchor,
+        not skip_missing,
+        nil,
+        function(path, previous, fd)
+            local published = vim.tbl_extend("force", {}, record)
+            -- Live membership has no metadata. Keep changes from the stored record.
+            if previous then
+                published.pinned = previous.pinned
+                published.created_at = previous.created_at
+                published.last_used_at = previous.last_used_at
+            else
+                published.created_at = published.created_at or os.time()
+                published.last_used_at = published.last_used_at or published.created_at
+            end
+            return write_workspace(path, anchor, published, fd)
+        end,
+        skip_missing
+    )
+    if not ok then
+        return false, write_err
+    end
+    return true, nil, diagnostic, committed ~= false
+end
+
+function M.toggle_workspace_pin(anchor, expected)
+    return mutate_workspace(anchor, false, expected, function(path, record, fd)
+        record.pinned = not record.pinned
+        return write_workspace(path, anchor, record, fd)
+    end)
+end
+
+function M.touch_workspace(anchor, expected)
+    return mutate_workspace(anchor, false, expected, function(path, record, fd)
+        local now = os.time()
+        if (record.last_used_at or 0) >= now then
+            return true
+        end
+        record.last_used_at = now
+        return write_workspace(path, anchor, record, fd)
+    end)
+end
+
+function M.delete_workspace(anchor, expected)
+    return mutate_workspace(anchor, false, expected, function(path, _, fd)
+        local location = fd and descriptor_path(fd, vim.fs.basename(path)) or path
+        local removed, err = vim.uv.fs_unlink(location)
+        if not removed then
+            return false, "failed to delete workspace: " .. tostring(err)
+        end
+        return true
+    end)
 end
 
 -- Callers must pass a fixed root record name, not a user-supplied path.

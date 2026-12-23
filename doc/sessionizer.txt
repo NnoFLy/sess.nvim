@@ -211,8 +211,13 @@ and User events. Errors and diagnostics are reported before Neovim exits.
 Each store keeps one data-only version-1 record per anchor at
 workspaces/<sha256(normalized-anchor)>.json. It contains the anchor, ordered
 unique active_ids, an optional current_id from that set, and an optional
-previous_id that can refer to an inactive session. Records are limited to
-1 MiB. Sess atomically replaces only that anchor's record. Different anchors
+previous_id that can refer to an inactive session. It also stores optional
+pin, creation, and last-use metadata. Creation is recorded on first
+publication; a successful restore or switch to a saved workspace updates
+last use without changing its saved membership. Older records without these
+fields still load; unrecorded times are unknown. Metadata update errors are
+diagnostics and do not undo a successful switch or restore. Records are
+limited to 1 MiB. Sess atomically replaces only that anchor's record. Different anchors
 do not replace one another's records. For the same anchor, the last
 successful publication wins; Sess doesn't merge membership. On a failed
 write the old record is preserved,
@@ -242,6 +247,11 @@ blocks that switch. If a later member load fails, successful loads remain
 committed and exit publication is paused rather than overwriting either
 workspace with partial membership. auto_resume = false still permits an
 explicit switch but suppresses automatic workspace publication.
+
+Sess can read older workspace records without pin or timestamp metadata.
+Older releases that require exactly the original record fields may skip
+records written by this version. Avoid sharing a workspace store across
+those releases.
 
 Resume API ~
 
@@ -886,7 +896,7 @@ literal text agent:pi, which is preserved when cycling contexts.
     ss:     Sessions    Names, paths, marks, labels, agents and status;
                         load a session or open a directory.
     term:   Terminals   command=, session=, path=; attach to the live job.
-    ws:     Workspaces  path=, session= (members); switch to the workspace.
+    ws:     Workspaces  path=, session= (members), pinned=; switch workspace.
     trash:  Trash       name=, path=, deleted=; restore without loading.
     agent:  Agents      tool=, status=, session=, path=; focus its terminal.
     mark:   Marks       mark=, name=, path=; load the marked session.
@@ -898,6 +908,12 @@ remain visible with a diagnostic. Agents lists live terminal agents. The
 picker does not terminate agents, recover conversations or permanently delete
 trash. In Terminals, <C-d> removes a current-session persistent terminal with
 confirmation. This stops its workload and removes its history.
+
+Terminals and Agents group results by workspace. The current workspace
+is marked with ● and uses its live session membership; other workspaces use
+saved membership. Sessions in several other workspaces appear once under
+Shared workspaces; sessions with no membership appear under No workspace.
+Only groups with matching results are shown. Headings are not selectable.
 
 Use field=value filters together with fuzzy search text. Sessions supports
 @a, name=, cwd= (or path=), mark=, pinned=, last=, current=, active=, agent=,
@@ -988,7 +1004,9 @@ Sort modes are default, recent, pinned, activity and name. To cycle through
 them in that order, set search.cycle_sort to true for <C-s>, a key string,
 or { i = "<key>", n = "<key>" }. Existing mappings in each mode take
 precedence; false disables that mode. Switching the sort keeps the selected
-session or directory by identity. The prompt shows only the `? - help` hint
+row by identity. Workspaces support the same modes: the default puts pinned
+workspaces first, then sorts by last use and name; activity puts the current
+workspace first. The prompt shows only the `? - help` hint
 by default. search.show_count and search.show_sort accept booleans for
 compatibility, but no longer show counts, filters or sort mode there.
 
@@ -1002,6 +1020,9 @@ In Sessions, <Enter> loads or creates the directory's session. Creating a
 session opens the default file explorer at the project root. In Workspaces,
 <Enter> switches to the directory's workspace, even if it is not saved yet.
 Remove the path prefix to return to the current context's usual search.
+On saved workspace rows, <M-p> toggles the pin. <C-d> in Insert mode or dd
+in Normal mode deletes the record after confirmation without deleting its
+sessions, snapshots, or directory.
 
 Display and preview ~
 
@@ -1011,7 +1032,8 @@ integer, default 100). Rows measure screen cells and recompute on resize.
 Marks and names stay aligned for Unicode text. Long paths shorten from the
 middle; secondary labels turn into symbols or disappear when space is tight.
 
-Saved workspaces show their directory name, parent path and session count.
+Saved workspaces show their directory name, parent path, session count and
+pin marker. Detailed rows also show last use and age when space permits.
 The current workspace uses the same marker as the current session, even
 when it has no current session. The other contexts use compact, aligned
 columns for names, paths and per-context details. Display shortening does
@@ -1653,6 +1675,23 @@ api.workspace.switch_saved(anchor, identity) -> ok, err, record, diagnostics
     reject unavailable members up front rather than attempting a partial
     restore. Both APIs reject unmanaged non-empty editor layouts and respect
     auto_resume when deciding whether to publish a workspace.
+
+api.workspace.toggle_pin(anchor [, identity]) -> ok, err, nil, diagnostics
+api.workspace.delete(anchor [, identity]) -> ok, err, nil, diagnostics
+    Toggle the pin or delete the saved record at a normalized absolute
+    anchor. Pass a listed identity to reject a stale selection. Neither
+    operation requires the anchor directory to still exist. Missing or
+    invalid records are errors. delete() removes only the workspace record,
+    without changing live editor state, session snapshots, or the directory.
+    Deleting the current workspace suspends publication for the live binding.
+    Another instance that restored or published the now-missing record skips
+    later publication with a diagnostic rather than recreating it.
+    API deletion does not prompt; the Workspaces picker confirms first.
+    Workspace writes, pin changes, and deletions can report lock contention.
+    Retry after the other writer finishes. An interrupted writer may leave
+    an empty .json.lock directory at the reported path. Remove only that
+    empty directory, and only after verifying no Sess instance is writing
+    to that store. Do not remove the workspace's .json record.
 
 api.terminal.list() -> ok, err, entries, diagnostics
 api.agent.list_live() -> ok, err, entries, diagnostics

@@ -1,10 +1,12 @@
 local api = require("sess.api")
 local finders = require("telescope.finders")
 local result_display = require("telescope._extensions.sess.result_display")
+local workspace_groups = require("telescope._extensions.sess.workspace_groups")
 local log = require("sess.log")
 local state = require("sess.state")
 local worktree = require("sess.worktree")
 local search = require("sess.ui.search")
+local rows = require("sess.ui.rows")
 
 local function label(session)
     return session.metadata.name .. " · " .. session.metadata.cwd
@@ -72,7 +74,7 @@ local providers = {
         enter = api.terminal.open,
     },
     ws = {
-        filters = { "path", "session" },
+        filters = { "path", "session", "pinned" },
         action = "Switch to workspace",
         list = function()
             local ok, err, entries, warnings = api.workspace.list()
@@ -96,25 +98,25 @@ local providers = {
             end, record.active_ids)
             local detail = #members == 0 and "Empty workspace" or table.concat(members, ", ")
             local count = #members .. (#members == 1 and " session" or " sessions")
-            return row(
-                record.anchor,
-                record.anchor,
-                detail,
-                {
-                    cwd = record.anchor,
-                    session = table.concat(members, " "),
-                },
-                entry,
-                result_display.workspace(
-                    record.anchor,
-                    record.anchor == state.get_workspace_anchor(),
-                    count
-                )
-            )
+            local current = record.anchor == state.get_workspace_anchor()
+            local columns = result_display.workspace(record.anchor, current, count, record)
+            local item = row(record.anchor, record.anchor, detail, {
+                cwd = record.anchor,
+                session = table.concat(members, " "),
+                pinned = record.pinned and "pinned" or "",
+            }, entry, columns)
+            item.metadata =
+                { name = columns.name, pinned = record.pinned, last_used_at = record.last_used_at }
+            item.search_fields = { _activity = current and 1 or 5 }
+            return item
         end,
         preview = function(entry)
             local record = entry.record
-            local lines = { "Workspace: " .. record.anchor, "" }
+            local lines = {
+                "Workspace: " .. record.anchor .. (record.pinned and " (pinned)" or ""),
+                rows.format_session_metadata(record, nil, nil, "unknown"),
+                "",
+            }
             if #record.active_ids == 0 then
                 lines[#lines + 1] = "Empty workspace (no saved members)"
             end
@@ -325,7 +327,7 @@ function M.worktree_finder(repo, prompt, status, search_options, display_options
     return finder
 end
 
-function M.finder(key, display_options)
+function M.finder(key, display_options, search_options)
     local provider = providers[key]
     local called, ok, err, entries, diagnostics = pcall(provider.list)
     if not called then
@@ -339,14 +341,28 @@ function M.finder(key, display_options)
     for _, field in ipairs(provider.filters) do
         fields[field == "path" and "cwd" or field] = true
     end
-    local items, columns = {}, {}
+    local items, columns, ordered = {}, {}, {}
     for _, entry in ipairs(entries or {}) do
         local item = provider.entry(entry)
         if item then
             items[entry], columns[entry] = item, item.columns
+            ordered[#ordered + 1] = item
         end
     end
-    local display = result_display.columns(columns, display_options or {})
+    if key == "ws" then
+        local mode = search_options and search_options.sort or "default"
+        -- Start from name order (anchor breaks equal basename ties).
+        ordered = search.sort_results(ordered, "name")
+        ordered = search.sort_results(ordered, mode == "default" and "pinned" or mode)
+        entries = vim.tbl_map(function(item)
+            return item.data
+        end, ordered)
+    end
+    local group_for, indent, group_warnings
+    if workspace_groups.enabled(key) and next(items) then
+        group_for, indent, group_warnings = workspace_groups.for_sessions(display_options)
+    end
+    local display = result_display.columns(columns, display_options or {}, indent)
     local finder = finders.new_table({
         results = entries or {},
         entry_maker = function(entry)
@@ -360,11 +376,12 @@ function M.finder(key, display_options)
                 ordinal = item.ordinal,
                 search_fields = item.fields,
                 provider_fields = fields,
+                workspace_group = group_for and group_for(entry.session.id),
             }
         end,
     })
     finder._sess_listing = not ok and "Listing failed"
-        or #(diagnostics or {}) > 0 and "Listing warnings"
+        or (group_warnings or #(diagnostics or {}) > 0) and "Listing warnings"
         or nil
     return finder
 end

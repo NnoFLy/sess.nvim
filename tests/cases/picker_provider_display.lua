@@ -56,16 +56,19 @@ for key, case in pairs(cases) do
         local finder = providers.finder(key, { available_width = width, highlights = highlights })
         return finder.entry_maker(finder.results[1])
     end
+    local grouped = key == "term" or key == "agent"
+    local prefix = grouped and "│ " or ""
     local wide = result(90, { name = "Title", cwd = "Comment", mark = "Identifier" })
     local text, highlights = wide.display()
-    assert(vim.startswith(text, case.name), text)
+    assert(vim.startswith(text, prefix .. case.name), text)
     assert(text:find(cwd, 1, true) and vim.endswith(text, case.detail), text)
-    fixture.equal({ { 0, #case.name }, "Title" }, highlights[1])
+    fixture.equal({ { #prefix, #prefix + #case.name }, "Title" }, highlights[grouped and 2 or 1])
     assert(wide.search_fields[case.field]:find(case.query, 1, true))
     local narrow = result(14)
-    assert(vim.startswith(narrow.display, case.name), narrow.display)
-    assert(vim.fn.strdisplaywidth(narrow.display) <= 14, narrow.display)
-    assert(not narrow.display:find(cwd, 1, true))
+    local narrow_text = grouped and narrow.display() or narrow.display
+    assert(vim.startswith(narrow_text, prefix .. case.name), narrow_text)
+    assert(vim.fn.strdisplaywidth(narrow_text) <= 14, narrow_text)
+    assert(not narrow_text:find(cwd, 1, true))
     fixture.equal(wide.ordinal, narrow.ordinal)
     fixture.equal(wide.search_fields, narrow.search_fields)
     fixture.equal(wide.value.id, narrow.value.id)

@@ -276,8 +276,8 @@ checks when you call setup or run `:Sess cleanup`.
 <summary>Example keymaps for saving, picking, and switching back</summary>
 
 ```lua
+vim.keymap.set("n", "<C-s>", "<cmd>Sess<cr>")
 vim.keymap.set("n", "<M-s>s", "<cmd>Sess save<cr>")
-vim.keymap.set("n", "<M-s>l", "<cmd>Sess<cr>")
 vim.keymap.set("n", "<M-s>b", "<cmd>Sess sidebar<cr>")
 vim.keymap.set("n", "<leader><C-^>", "<cmd>Sess last<cr>")
 ```
@@ -409,10 +409,24 @@ precedence: `:Sess save` saves, whereas `:Sess ss: save` searches.
 With an empty query and the default sort, pinned sessions appear first. The
 current session appears only if pinned.
 
-`:Sess workspace` opens a compact, list-only switcher. Rows show the directory
-name, parent path, and saved session count. The current workspace uses the same
-`●` marker as the current session (`*` with ASCII symbols). The other contexts
-use the same compact columns for names, paths, and details such as terminal
+In `term:` and `agent:`, results are grouped under non-selectable workspace
+headings. The current workspace appears first and is marked with `●`. Sessions
+shared by multiple other workspaces appear once under **Shared workspaces**;
+sessions without workspace membership appear under **No workspace**.
+
+`:Sess workspace` opens a list-only switcher. Rows show the directory name,
+parent path, and saved session count. Detailed rows also show last use and age
+when space permits. The current workspace uses the same `●` marker as the
+current session (`*` with ASCII symbols). Workspaces sort pinned-first, then by
+last use and name by default; they also support the Sessions sort modes.
+
+On a saved workspace row, `<M-p>` toggles its pin, and `<C-d>` (Insert mode) or
+`dd` (Normal mode) deletes the saved workspace after confirmation. Deleting a
+workspace leaves its sessions, files, and live editor state alone. If you delete
+the current workspace, Sess won't automatically re-save it from the current
+binding.
+
+The other contexts use the same compact columns for names, paths, and details such as terminal
 type, agent status, deletion time, or a session's mark.
 
 Use `<Tab>` and `<S-Tab>` to cycle contexts without changing the query. In

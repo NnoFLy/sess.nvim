@@ -181,8 +181,17 @@ function M.begin_workspace_restore(anchor)
     return true
 end
 
-function M.allow_workspace_publication()
+function M.allow_workspace_publication(has_saved_record)
     state.workspace.writable = true
+    state.workspace.has_saved_record = has_saved_record
+end
+
+function M.workspace_has_saved_record()
+    return state.workspace and state.workspace.has_saved_record == true
+end
+
+function M.note_workspace_publication()
+    state.workspace.has_saved_record = true
 end
 
 function M.suspend_workspace_publication()
@@ -191,8 +200,13 @@ function M.suspend_workspace_publication()
     end
 end
 
-function M.commit_workspace(anchor, writable)
-    state.workspace = { anchor = anchor, restoring = false, writable = writable }
+function M.commit_workspace(anchor, writable, has_saved_record)
+    state.workspace = {
+        anchor = anchor,
+        restoring = false,
+        writable = writable,
+        has_saved_record = has_saved_record,
+    }
     state.managed_instance = state.current_session ~= nil
 end
 
@@ -200,7 +214,7 @@ function M.get_writable_workspace_anchor()
     return state.workspace and state.workspace.writable and state.workspace.anchor or nil
 end
 
----@return Sess.WorkspaceRecord
+---@return Sess.WorkspaceMembership
 function M.get_workspace_record(anchor)
     local ids = {}
     for _, session in ipairs(state.active_sessions) do

@@ -130,11 +130,11 @@ local function relative_time(timestamp, now)
     return string.format("%dy ago", math.floor(seconds / 31536000))
 end
 
-function M.format_session_metadata(metadata, now, separator)
+function M.format_session_metadata(metadata, now, separator, missing_last)
     metadata = type(metadata) == "table" and metadata or {}
     return string.format(
         "last used %s %s age %s",
-        relative_time(metadata.last_used_at, now) or "never",
+        relative_time(metadata.last_used_at, now) or missing_last or "never",
         separator or icons.separator,
         relative_time(metadata.created_at, now) or "unknown"
     )

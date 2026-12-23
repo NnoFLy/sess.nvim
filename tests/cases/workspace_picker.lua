@@ -18,6 +18,8 @@ assert(storage.write_workspace(two, {
     active_ids = { b.id, a.id },
     current_id = a.id,
     previous_id = b.id,
+    created_at = 10,
+    last_used_at = 20,
 }))
 assert(storage.write_workspace(empty, { version = 1, anchor = empty, active_ids = {} }))
 local corrupt = fixture.directory("corrupt")
@@ -53,9 +55,11 @@ end
 local finder = providers.finder("ws", { available_width = 100 })
 fixture.equal("Listing warnings", finder._sess_listing)
 local result = result_for(finder, two)
-assert(result.display:match("^· two%s+"))
+assert(result.display:match("^  · two%s+"))
 assert(result.display:find(vim.fs.dirname(two), 1, true))
 assert(result.display:find("2 sessions", 1, true))
+assert(result.display:find("last used", 1, true))
+assert(result.display:find("age", 1, true))
 assert(not result.display:find(b.metadata.name .. ", ", 1, true))
 fixture.equal(b.metadata.name .. " " .. a.metadata.name, result.search_fields.session)
 local selected = result.value.data
@@ -80,8 +84,13 @@ fixture.equal(
 )
 assert(api.state.current().id == a.id)
 assert(api.state.prev().id == b.id)
+local read, _, used = storage.read_workspace(two)
+assert(read and used.last_used_at > 20 and used.created_at == 10)
 local active = result_for(providers.finder("ws", { ascii_fallback = true }), two)
-assert(active.display:match("^%* two%s+"), "current workspace must not follow the focused session")
+assert(
+    active.display:match("^  %* two%s+"),
+    "current workspace must not follow the focused session"
+)
 fixture.equal(result.ordinal, active.ordinal)
 assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified)
 assert(state.get_view(c.id) ~= nil)
@@ -106,12 +115,13 @@ fixture.equal({
     anchor = empty,
     previous_anchor = two,
     complete = true,
-    workspace = by_anchor[empty].record,
+    workspace = { version = 1, anchor = empty, active_ids = {} },
     active = {},
 }, observed)
 assert(#api.state.active() == 0 and not api.state.current())
-local active_empty = result_for(providers.finder("ws", { available_width = 100 }), empty)
-assert(active_empty.display:match("^● empty%s+.*0 sessions$"))
+local active_empty =
+    result_for(providers.finder("ws", { available_width = 100, mode = "compact" }), empty)
+assert(active_empty.display:match("^  ● empty%s+.*0 sessions$"))
 assert(vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].modified)
 assert(not state.get_writable_workspace_anchor(), "opt-out must also cover manual switches")
 
@@ -128,7 +138,7 @@ local replace_snapshot = storage.replace_snapshot
 storage.replace_snapshot = function()
     return false, "injected save failure"
 end
-local blank = by_anchor[empty]
+local blank = result_for(providers.finder("ws"), empty).value.data
 local stayed, save_err = api.workspace.switch_saved(empty, blank.identity)
 storage.replace_snapshot = replace_snapshot
 assert(not stayed and save_err:find("injected save failure"), save_err)

@@ -3,6 +3,7 @@
 local root = assert(vim.env.SESS_PROBE_ROOT)
 vim.o.columns, vim.o.lines = 240, 45
 local api = require("sess.api")
+local storage = require("sess.storage")
 assert(
     require("sess").setup({ store_path = root .. "/store", auto_resume = false, auto_save = false })
 )
@@ -29,9 +30,7 @@ assert(api.agent.register(session, {
 local other_ok, _, other_session = api.session.create(other)
 assert(other_ok)
 assert(api.session.delete(trash_target.id))
-assert(
-    require("sess.storage").write_workspace(other, { version = 1, anchor = other, active_ids = {} })
-)
+assert(storage.write_workspace(other, { version = 1, anchor = other, active_ids = {} }))
 
 local state = require("telescope.actions.state")
 local labels = { "Sessions", "Terminals", "Workspaces", "Trash", "Agents", "Marks", "Worktrees" }
@@ -225,8 +224,13 @@ local steps = coroutine.create(function()
     select_provider("ws")
     assert(not picker().preview_win)
     status_contains("<CR> Switch")
-    local workspace_display = picker():get_selection().display()
-    assert(workspace_display:match("^· other%s+.*0 sessions$"), workspace_display)
+    local function expect_detailed_workspace(marker)
+        local display = picker():get_selection().display()
+        assert(display:match("^  " .. marker .. " other%s+"), display)
+        assert(display:find("0 sessions", 1, true), display)
+        assert(display:find("last used ", 1, true) and display:find("age ", 1, true), display)
+    end
+    expect_detailed_workspace("·")
     press("<CR>")
     wait_for(function()
         return api.state.current() == nil
@@ -248,13 +252,37 @@ local steps = coroutine.create(function()
     press("<C-u>")
     expect(3, "")
     select_provider("ws")
-    local active_display = picker():get_selection().display()
-    assert(active_display:match("^● other%s+.*0 sessions$"), active_display)
+    expect_detailed_workspace("●")
     press("../worksp")
     expect(3, "../worksp")
     expect_workspace_directory()
     press("<Tab>")
     expect(3, "../workspace with spaces/")
+    expect_workspace_directory()
+    local confirm = vim.fn.confirm
+    local confirmations = 0
+    vim.fn.confirm = function()
+        confirmations = confirmations + 1
+        return 2
+    end
+    press("<M-p>")
+    assert(not picker()._sess_action_pending, "pinning a directory locked the picker")
+    press("<C-d>")
+    assert(
+        not picker()._sess_action_pending,
+        "deleting a directory in Insert mode locked the picker"
+    )
+    press("<Esc>")
+    assert(vim.fn.mode() == "n" and vim.api.nvim_get_current_buf() == prompt)
+    press("dd")
+    assert(
+        not picker()._sess_action_pending,
+        "deleting a directory in Normal mode locked the picker"
+    )
+    vim.fn.confirm = confirm
+    assert(confirmations == 0, "mutating a directory asked for confirmation")
+    local read, _, record = storage.read_workspace(workspace)
+    assert(read and not record, "mutating a directory wrote a workspace record")
     expect_workspace_directory()
     press("<CR>")
     wait_for(function()

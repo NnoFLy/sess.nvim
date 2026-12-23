@@ -9,6 +9,7 @@ local save = require("sess.lifecycle.save")
 local state = require("sess.state")
 local storage = require("sess.storage")
 local guard = require("sess.lifecycle.workspace_guard")
+local persistence = require("sess.lifecycle.workspace_persistence")
 
 local M = {}
 
@@ -118,9 +119,8 @@ function M.switch(directory, expected, options)
             return false, validation_err
         end
         if publish_source then
-            local written, write_err, warning = storage.write_workspace(source, before)
-            collect(warning and { warning })
-            if not written then
+            local published, write_err = persistence.publish(source, before, diagnostics)
+            if not published then
                 return false, write_err
             end
             publish_source = false
@@ -146,7 +146,7 @@ function M.switch(directory, expected, options)
         state.set_prev_session(
             previous and (not item or previous.id ~= item.id) and previous or nil
         )
-        state.commit_workspace(anchor, options.auto_resume)
+        state.commit_workspace(anchor, options.auto_resume, record ~= nil)
     end
     local context = {
         hooks = options.hooks,
@@ -208,6 +208,7 @@ function M.switch(directory, expected, options)
         commit_workspace()
     end
     record = state.get_workspace_record(anchor)
+    persistence.record_use(anchor, identity, diagnostics)
     observer.finish(
         "workspace",
         state.get_current_session(),
