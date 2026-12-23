@@ -88,7 +88,7 @@ local ok, failure = xpcall(function()
     assert(saved.entries[shell.id] and saved.entries[command.id])
     assert(not saved.entries[closed.id] and not saved.entries[stopped.id])
 
-    local function load(assertions)
+    local function load(assertions, expected_diagnostics, before_load)
         fixture.startup(([[
 check(function()
     vim.o.shell = "/bin/sh"
@@ -99,14 +99,15 @@ check(function()
         integrations = { tmux = { server_name = "reboot" } },
     }))
     local api = require("sess.api")
+    local tmux = require("sess.terminal.tmux")
+    %s
     local ok, load_err, _, diagnostics = api.session.load("reboot")
     assert(ok, load_err)
-    assert(#diagnostics == 0, table.concat(diagnostics, "; "))
-    local tmux = require("sess.terminal.tmux")
+    assert(vim.deep_equal(%s, diagnostics), vim.inspect(diagnostics))
     local records = assert(tmux.discover("reboot", true))
     %s
 end)
-]]):format(store, assertions))
+]]):format(store, before_load or "", vim.inspect(expected_diagnostics or {}), assertions))
     end
     load("assert(#records == 0, 'same-boot server loss must not start a shell')")
     for _, entry in pairs(saved.entries) do
@@ -128,6 +129,16 @@ end)
         window = "@0",
     }
     saved.entries[legacy_id] = legacy
+    local function add_pre_reboot_shell(destination, character)
+        local id = character:rep(32)
+        local entry = vim.deepcopy(saved.entries[shell.id])
+        entry.physical = id
+        destination.entries[id] = entry
+        return entry
+    end
+    local stale_b, stale_c = add_pre_reboot_shell(saved, "b"), add_pre_reboot_shell(saved, "c")
+    stale_b.identity.ino = stale_b.identity.ino + 1
+    stale_c.identity.ino = stale_c.identity.ino + 1
     assert(vim.fn.writefile({ vim.json.encode(saved) }, ledger) == 0)
     load(([[
     assert(#records == 2 and #vim.api.nvim_list_tabpages() == 3)
@@ -142,8 +153,41 @@ end)
     assert(#assert(tmux.discover("reboot", true)) == 2)
 ]]):format(shell.id, next_cwd, command.id, initial))
     fixture.equal({ "ran" }, vim.fn.readfile(root .. "/launches"))
-    fixture.equal(legacy, assert(recovery.read()).entries[legacy_id])
+    local restored = assert(recovery.read())
+    fixture.equal(legacy, restored.entries[legacy_id])
+    fixture.equal(stale_b, restored.entries[("b"):rep(32)])
+    fixture.equal(stale_c, restored.entries[("c"):rep(32)])
     load("assert(#records == 2, 'a second editor duplicated terminal panes')")
+
+    local blocked = vim.deepcopy(restored)
+    add_pre_reboot_shell(blocked, "d").socket = root .. "/other-socket"
+    add_pre_reboot_shell(blocked, "e").socket = root .. "/other-socket"
+    local other_device = add_pre_reboot_shell(blocked, "f")
+    other_device.identity.dev = other_device.identity.dev + 1
+    add_pre_reboot_shell(blocked, "0").identity.extra = true
+    assert(vim.fn.writefile({ vim.json.encode(blocked) }, ledger) == 0)
+    load("assert(#records == 2, 'restored a blocked terminal')", {
+        "could not restore terminal "
+            .. ("0"):rep(32)
+            .. ": the saved Sess session identity has unexpected fields",
+        "could not restore 2 terminals: select the original tmux socket to recover this terminal",
+        "could not restore terminal " .. ("f"):rep(32) .. ": the Sess session device changed",
+    })
+
+    add_pre_reboot_shell(restored, "1")
+    add_pre_reboot_shell(restored, "2")
+    assert(vim.fn.writefile({ vim.json.encode(restored) }, ledger) == 0)
+    load(
+        "assert(#records == 2, 'unexpected pane after failed launches')",
+        {
+            "could not restore 2 terminals: shell restore reserved; could not confirm creation of terminal <new terminal ID>: tmux unavailable",
+        },
+        [[
+    tmux.create = function(_, _, _, _, _, recovery)
+        return nil, "could not confirm creation of terminal " .. recovery.physical .. ": tmux unavailable"
+    end
+    ]]
+    )
 end, debug.traceback)
 vim.system({ "tmux", "-L", "reboot", "kill-server" }):wait(1500)
 assert(ok, failure)

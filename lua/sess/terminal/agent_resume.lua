@@ -266,9 +266,17 @@ end
 function M.identity(entry)
     local actual, err = storage.session_identity(entry.owner)
     if not actual then
-        return false, err
+        return nil, err
     end
-    if not vim.deep_equal(actual, entry.identity) then
+    local expected = entry.identity
+    if not vim.deep_equal(expected, { dev = expected.dev, ino = expected.ino }) then
+        return nil, "the saved Sess session identity has unexpected fields"
+    end
+    if actual.dev ~= expected.dev then
+        -- Device numbers can change across boots even on the same filesystem.
+        return nil, "the Sess session device changed"
+    end
+    if actual.ino ~= expected.ino then
         return false, "the Sess session identity changed"
     end
     return true
@@ -311,21 +319,18 @@ local function original_workload_lost(entry, host)
     end)
 end
 
-local function recovery_identity(entry)
+local function restore_shell(entry, logical, data, host)
     local valid, err = M.identity(entry)
+    if valid == false then
+        -- A verified mismatch belongs to a previous session, not this one.
+        -- Keep the record without reporting it as a restore failure.
+        return nil
+    end
     if not valid then
         return nil, err
     end
     if entry.socket ~= tmux.server_socket() then
         return nil, "select the original tmux socket to recover this terminal"
-    end
-    return true
-end
-
-local function restore_shell(entry, logical, data, host)
-    local valid, err = recovery_identity(entry)
-    if not valid then
-        return nil, err
     end
     local panes, discover_err, warnings = tmux.discover(entry.owner, true)
     if not panes or #warnings > 0 then
@@ -356,7 +361,9 @@ local function restore_shell(entry, logical, data, host)
     end
     local pane, launch_err = tmux.create(entry.owner, entry.cwd, vim.o.shell, "", nil, info)
     if not pane then
-        return nil, "shell restore reserved; " .. launch_err
+        local reason = "shell restore reserved; " .. launch_err
+        -- tmux errors can contain the newly allocated ID, even for the same failure.
+        return nil, reason, (reason:gsub(physical, "<new terminal ID>"))
     end
     local confirmed, confirm_err = M.confirm(pane)
     if not confirmed then
@@ -369,6 +376,7 @@ function M.resume_after_reboot(owner, diagnostics)
     if uv.os_uname().sysname ~= "Linux" or not opts.get().integrations.tmux.restore_on_reboot then
         return
     end
+    local failure_order, failures = {}, {}
     local ok, err, _, lock_diagnostic = storage.with_create_lock(function()
         local data, read_err = M.read()
         if not data then
@@ -407,17 +415,35 @@ function M.resume_after_reboot(owner, diagnostics)
             end
             local entry = latest.entries[id]
             if should_restore(entry) then
-                local pane, restore_err = restore_shell(entry, id, latest, host)
+                local pane, restore_err, cause = restore_shell(entry, id, latest, host)
                 if not pane and restore_err then
-                    diagnostics[#diagnostics + 1] = "could not restore terminal "
-                        .. id
-                        .. ": "
-                        .. restore_err
+                    cause = cause or restore_err
+                    local group = failures[cause]
+                    if group then
+                        group.count = group.count + 1
+                    else
+                        failures[cause] = { id = id, reason = restore_err, count = 1 }
+                        failure_order[#failure_order + 1] = cause
+                    end
                 end
             end
         end
         return true
     end)
+    for _, cause in ipairs(failure_order) do
+        local group = failures[cause]
+        if group.count == 1 then
+            diagnostics[#diagnostics + 1] = "could not restore terminal "
+                .. group.id
+                .. ": "
+                .. group.reason
+        else
+            diagnostics[#diagnostics + 1] = "could not restore "
+                .. group.count
+                .. " terminals: "
+                .. cause
+        end
+    end
     if not ok then
         diagnostics[#diagnostics + 1] = "agent recovery: " .. err
     end

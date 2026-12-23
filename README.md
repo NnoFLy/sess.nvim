@@ -357,8 +357,9 @@ the terminal's split layout or scrollback position.
 
 On Linux, loading a session after a reboot reopens its previously running
 terminals in fresh tabs at their saved directories. It doesn't replay commands
-or restore scrollback. Set `integrations.tmux.restore_on_reboot = false` to
-turn off fresh-shell restore. Unloading asks before stopping workloads;
+or restore scrollback, and silently skips records from an older session
+with the same ID. Set `integrations.tmux.restore_on_reboot = false` to turn
+off fresh-shell restore. Unloading asks before stopping workloads;
 deleting asks before removing their history.
 
 Persistent terminals require the options used by tmux 3.8. Keep tmux's global

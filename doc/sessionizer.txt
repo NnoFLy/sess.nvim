@@ -1246,8 +1246,11 @@ shells for recorded terminals when Sess loads a session after a reboot on
 the same host. Sess remembers the launch directory and updates it when a
 live view observes a change. Sess does not restore commands, terminal
 history, or split layouts. A recorded completion or stop prevents restore.
-Missing directories, unsafe ownership, or failed reservations can produce
-diagnostics without failing the session load.
+Records that belong to a different incarnation of the session are left
+untouched and skipped without a warning. A changed filesystem device number,
+missing directory, or failed reservation can produce a diagnostic without
+failing the session load.
+Restore failures with the same reason are reported together.
 This setting controls fresh shells, not agent conversation recovery.
 
 Snapshots omit managed terminal and history views, including windows and
