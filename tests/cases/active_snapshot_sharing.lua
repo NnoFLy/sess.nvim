@@ -221,8 +221,10 @@ vim.async, vim.schedule = original_async, original_schedule
 
 if original_async then
     local release, started, closed = nil, 0, 0
+    local freeze_observation = false
     api.agent.snapshot_active = function(session_id, epochs)
         started = started + 1
+        local sampled = freeze_observation and vim.F.pack_len(probe(session_id, epochs))
         if started % 2 == 1 then
             original_async.await(function(done)
                 release = done
@@ -233,6 +235,9 @@ if original_async then
                     end,
                 }
             end)
+        end
+        if sampled then
+            return vim.F.unpack_len(sampled)
         end
         return probe(session_id, epochs)
     end
@@ -275,4 +280,46 @@ if original_async then
         return completed == 5
     end))
     assert(started == 4 and #probes == probes_before + 1)
+
+    -- A late sidebar subscriber needs targets captured with its own observation.
+    -- An ordinary late subscriber still shares the suspended probe.
+    release = nil
+    freeze_observation = true
+    status = "shared observation"
+    local first, peer, sidebar_snapshot, sidebar_targets, captured_at
+    api.active.snapshot_async(function(snapshot)
+        first = snapshot
+    end, normal)
+    assert(vim.wait(1000, function()
+        return release ~= nil
+    end))
+    status = "with captured targets"
+    api.active.snapshot_async(function(snapshot, captured_targets)
+        sidebar_snapshot, sidebar_targets = snapshot, captured_targets
+    end, {
+        marks = false,
+        capture_current_agent_targets = function()
+            captured_at = started
+            return { [12] = "terminal" }
+        end,
+    })
+    api.active.snapshot_async(function(snapshot)
+        peer = snapshot
+    end, normal)
+    assert(vim.wait(1000, function()
+        return sidebar_snapshot ~= nil
+    end))
+    assert(first == nil and peer == nil and started == 6 and captured_at == 5)
+    fixture.equal({ [12] = "terminal" }, sidebar_targets)
+    fixture.equal("with captured targets", row(sidebar_snapshot, other.id).status)
+    fixture.equal("with captured targets", row(api.active.initial_snapshot(), other.id).status)
+    release()
+    assert(vim.wait(1000, function()
+        return first and peer
+    end))
+    assert(started == 6)
+    for _, snapshot in ipairs({ first, peer }) do
+        fixture.equal("shared observation", row(snapshot, other.id).status)
+    end
+    fixture.equal("with captured targets", row(api.active.initial_snapshot(), other.id).status)
 end

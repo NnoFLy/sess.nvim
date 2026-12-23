@@ -938,6 +938,48 @@ function cases.allocations()
     end
 end
 
+local function sibling(name)
+    return dofile(vim.fn.fnamemodify(vim.env.SESS_BENCH_SCRIPT, ":h") .. "/" .. name .. ".lua")
+end
+
+local bench = {
+    add = add,
+    checked = checked,
+    setup = setup,
+    source_plugin = source_plugin,
+    project = project,
+    instrument = instrument,
+    count_calls = count_calls,
+}
+
+local function runtime(case)
+    return sibling("runtime")[case](config, bench)
+end
+
+function cases.runtime_save()
+    return sibling("runtime_save")(config, bench)
+end
+
+function cases.runtime_soak()
+    return sibling("runtime_soak")(config, bench)
+end
+
+function cases.runtime_picker()
+    return sibling("runtime_picker")(config, bench)
+end
+
+function cases.runtime_seed()
+    runtime("seed")
+end
+
+function cases.runtime_ui()
+    stages = runtime("parent")
+end
+
+function cases.runtime_child()
+    runtime("child")
+end
+
 local function run()
     for _, path in ipairs(config.deps) do
         vim.opt.runtimepath:prepend(path)
@@ -949,6 +991,9 @@ local function run()
         return { unavailable = "this Neovim does not expose vim.loader.enable" }
     end
     local unavailable = assert(cases[config.case], "unknown benchmark scenario")()
+    if config.case == "runtime_child" then
+        return
+    end
     return unavailable and { unavailable = unavailable } or { stages = stages }
 end
 
@@ -956,7 +1001,7 @@ local ok, result = xpcall(run, debug.traceback)
 if not ok then
     io.stderr:write(result .. "\n" .. vim.fn.execute("messages") .. "\n")
     vim.cmd("cquit 1")
-else
+elseif result then
     local output = assert(io.open(config.result, "w"))
     assert(output:write(vim.json.encode(result)))
     assert(output:close())

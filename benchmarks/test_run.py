@@ -54,6 +54,46 @@ class BenchmarkReportTests(unittest.TestCase):
             self.assertEqual(metrics["sess_modules"]["samples"], 1)
         self.assertIn("fresh/off/picker", report["unavailable"])
 
+    def test_runtime_replay_and_save_profile(self):
+        report = json.loads(
+            subprocess.check_output(
+                [
+                    sys.executable,
+                    str(Path(__file__).with_name("run.py")),
+                    "--samples",
+                    "1",
+                    "--suite",
+                    "runtime",
+                    "--suite",
+                    "runtime-save",
+                ],
+                text=True,
+                timeout=45,
+            )
+        )
+        self.assertIn("120x40", report["environment"]["attached_ui"])
+        scenarios = report["scenarios"]
+        runtime = "attached/runtime/five"
+        for mode in ("none", "default", "all"):
+            for action in ("type", "scroll", "buffer", "tab"):
+                metrics = scenarios[f"{runtime}/warm/{mode}/editing/{action}"]
+                self.assertEqual(metrics["first_usable_ms"]["samples"], 1)
+                self.assertEqual(metrics["next_key_ms"]["samples"], 1)
+        for mode in ("autosave-on", "autosave-off"):
+            current = scenarios[f"{runtime}/warm/all/{mode}/current-selection"]
+            switch = scenarios[f"{runtime}/warm/all/{mode}/alternate-next"]
+            self.assertEqual(current["snapshot_save_calls"]["median"], 0)
+            self.assertEqual(switch["snapshot_save_calls"]["median"], 1)
+        save = "headless/runtime/save"
+        for case, writes in (
+            ("unchanged", 1),
+            ("exit_auto_save_on", 1),
+            ("exit_auto_save_off", 0),
+        ):
+            self.assertEqual(
+                scenarios[f"{save}/{case}"]["replace_calls"]["median"], writes
+            )
+
     def test_ui_agents_and_work_cases_measure_disposable_fixtures(self):
         report = json.loads(
             subprocess.check_output(

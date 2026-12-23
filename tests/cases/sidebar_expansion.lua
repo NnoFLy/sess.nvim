@@ -111,6 +111,22 @@ for _, mode in ipairs({ "all", "none", "current" }) do
     fixture.equal({ [3] = stripe, [4] = stripe, [5] = stripe, [6] = stripe }, shaded_lines(buf))
     assert(sidebar.refresh())
     fixture.equal(mode ~= "none", has_agent(buf, "agent-two"))
+
+    -- Expanding and collapsing the first session shifts the next header.
+    -- Navigation from a child uses its position in the committed rows.
+    local toggle = vim.fn.maparg("<Tab>", "n", false, true).callback
+    local next_header = vim.fn.maparg("<C-j>", "n", false, true).callback
+    vim.api.nvim_win_set_cursor(win, { 3, 0 })
+    assert(toggle())
+    assert(has_agent(buf, "agent-one"))
+    vim.api.nvim_win_set_cursor(win, { 5, 0 })
+    assert(next_header())
+    fixture.equal({ 6, 0 }, vim.api.nvim_win_get_cursor(win))
+    vim.api.nvim_win_set_cursor(win, { 5, 0 })
+    assert(toggle())
+    assert(next_header())
+    fixture.equal({ 5, 0 }, vim.api.nvim_win_get_cursor(win))
+    fixture.equal({ [3] = stripe, [4] = stripe, [5] = stripe, [6] = stripe }, shaded_lines(buf))
     assert(sidebar.close())
     assert(sidebar.open())
     buf = vim.api.nvim_get_current_buf()

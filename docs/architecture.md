@@ -284,7 +284,9 @@ fixed context label, selection, mappings and refresh generations. Sessions
 keeps its existing finder and asynchronous agent hydration; the other providers
 adapt workspace, terminal, trash, agent, mark and worktree queries to finder rows.
 Context switches drop the previous selection and preview and cancel its
-hydration. Providers do not read storage or inspect jobs directly.
+hydration. Leaving or closing the Worktrees context also stops obsolete Git
+discovery from advancing to the next query. Providers do not read storage or
+inspect jobs directly.
 
 The search adapter normalizes fields once per entry and parses only the current
 provider's `field=value` filters. Name matches beat path-only matches; exact names and marks rank highest.
@@ -350,7 +352,9 @@ sidebar consumes shared active snapshots and semantic rows in snapshot order.
 It skips rebuilding rows when the inputs are unchanged. With stable row positions,
 it updates only lines whose text or highlights changed. Reattachment restores the
 view without rewriting intact text, and a cleared sidebar namespace is restored
-without rebuilding rows. Row actions resolve the actual cursor row and revalidate
+without rebuilding rows. Header navigation moves the cursor directly when the
+rendered view is intact; if it is not, it uses the usual repair path. Row
+actions resolve the actual cursor row and revalidate
 live parent IDs; a failed redraw leaves those actions disabled until repair.
 Pending tokens span complete input prompts, reject competing refresh/actions,
 and invalidate late callbacks on close/reopen. Mutations remain
@@ -386,10 +390,15 @@ terminal views supply the label kind and detail, while `ui/icons.lua` supplies
 the glyphs and abbreviated text. A managed view emits the internal
 `SessTerminalViewDirectoryChanged` event after updating its runtime directory.
 Both native UIs listen for it and redraw their labels. The built-in tabline
-tracks one entry per terminal buffer shown as a tab label. While visible, it
-refreshes names outside tabline evaluation, one buffer at a time. It can
-prioritize a newly focused terminal before continuing the sweep. These checks
-reuse the discovery identity cache and skip screen status classification.
+tracks one display entry per terminal buffer and job shown as a tab label.
+Rendering reads editor and label state, including cached workload identity, but
+does not sample the workload or run discovery. While visible, a deferred sweep
+checks liveness and refreshes names one buffer at a time, optionally sampling
+agent status. Terminal lifecycle
+events and identity changes retire stale names. With the sidebar open, the
+tabline can reuse a label from the shared agent probe only if its observed
+buffer and terminal identity still match. This display state is not used for
+decisions about discarding terminal jobs.
 The sidebar opts into pins and the previous-session marker and displays each
 session's directory on its own line. Both lines resolve to the same session row.
 Setup installs `ui/tabline.lua`'s

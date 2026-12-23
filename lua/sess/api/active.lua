@@ -214,6 +214,7 @@ local function apply_agent_probe(result, session, previous, probe, copy_agents, 
         result.focused_by_id[session.id] = focused_id
     end
     result.agents_loaded_by_id[session.id] = true
+    return not stale
 end
 
 -- Compose the active-session view once at the application boundary. UI
@@ -272,22 +273,42 @@ local function schedule_work(work)
 end
 
 local pending_agent_probes = {}
+local probe_sequence = 0
+local cached_probe_sequences = {}
 
-local function join_agent_probe(generation, session_id, fresh, include_status_epoch, deliver)
+local function cache_if_current(result, sequences)
+    for id, sequence in pairs(sequences) do
+        if sequence < (cached_probe_sequences[id] or 0) then
+            -- Keep the whole newer view rather than mixing rows from two snapshots.
+            return
+        end
+    end
+    cached_snapshot = vim.deepcopy(result)
+    cached_probe_sequences = sequences
+end
+
+local function join_agent_probe(generation, session_id, fresh, consumer, deliver)
     local probe = pending_agent_probes[session_id]
-    -- Cache opt-out callers can share work queued *before* sampling, but must
-    -- start a fresh probe if an earlier request has already begun observing.
-    if not probe or probe.generation ~= generation or (fresh and probe.started) then
+    local capture_late = probe
+        and probe.generation == generation
+        and probe.started
+        and consumer.capture_agent_targets
+        and not probe.captures_agent_targets
+    -- A late capture needs its own observation; leave the ordinary probe joinable.
+    -- Cache opt-out callers can only share work queued before sampling.
+    if not probe or probe.generation ~= generation or (fresh and probe.started) or capture_late then
         probe = { generation = generation, consumers = {} }
-        pending_agent_probes[session_id] = probe
+        if not capture_late then
+            pending_agent_probes[session_id] = probe
+        end
 
-        local function publish(probed_status_epoch, outcome)
+        local function publish(probed_status_epoch, outcome, agent_targets)
             if pending_agent_probes[session_id] == probe then
                 pending_agent_probes[session_id] = nil
             end
             for consumer in pairs(probe.consumers) do
                 probe.consumers[consumer] = nil
-                consumer(probed_status_epoch, outcome)
+                consumer(probed_status_epoch, outcome, agent_targets, probe.sequence)
             end
         end
 
@@ -296,15 +317,28 @@ local function join_agent_probe(generation, session_id, fresh, include_status_ep
                 publish(false)
                 return
             end
-            local probe_status_epoch = false
-            for _, wants_status_epoch in pairs(probe.consumers) do
-                probe_status_epoch = probe_status_epoch or wants_status_epoch
+            local probe_status_epoch, capture_agent_targets = false, nil
+            for _, options in pairs(probe.consumers) do
+                probe_status_epoch = probe_status_epoch or options.include_status_epoch
+                capture_agent_targets = capture_agent_targets or options.capture_agent_targets
             end
             probe.started = true
-            publish(probe_status_epoch, probe_agents(session_id, probe_status_epoch))
+            probe_sequence = probe_sequence + 1
+            probe.sequence = probe_sequence
+            probe.captures_agent_targets = capture_agent_targets ~= nil
+            -- Capture beside the shared observation, not when a late consumer joins it.
+            local captured, agent_targets
+            if capture_agent_targets then
+                captured, agent_targets = pcall(capture_agent_targets)
+            end
+            publish(
+                probe_status_epoch,
+                probe_agents(session_id, probe_status_epoch),
+                captured and agent_targets or nil
+            )
         end)
     end
-    probe.consumers[deliver] = include_status_epoch
+    probe.consumers[deliver] = consumer
 
     return function()
         probe.consumers[deliver] = nil
@@ -324,7 +358,7 @@ function M.snapshot_async(callback, options)
     local include_marks = options.marks ~= false
     local fresh = options.cache == false
     local include_status_epoch = fresh and options.include_status_epoch == true
-    local result, index, cancel_work, cancel_probe
+    local result, index, cancel_work, cancel_probe, current_agent_targets, sequences
     local cancelled = false
     local start, step
 
@@ -357,9 +391,13 @@ function M.snapshot_async(callback, options)
             local ok, err = pcall(function()
                 complete_snapshot(result)
                 if not fresh then
-                    cached_snapshot = vim.deepcopy(result)
+                    cache_if_current(result, sequences)
                 end
-                callback(result)
+                if options.capture_current_agent_targets then
+                    callback(result, current_agent_targets)
+                else
+                    callback(result)
+                end
             end)
             if not ok then
                 report_error(err)
@@ -369,40 +407,43 @@ function M.snapshot_async(callback, options)
         end
 
         cancel_work = nil
-        cancel_probe = join_agent_probe(
-            result.generation,
-            session.id,
-            fresh,
-            include_status_epoch,
-            function(probed_status_epoch, outcome)
-                cancel_probe = nil
-                cancel_work = schedule_work(function()
-                    if cancelled or restart_if_stale() then
-                        return
-                    end
-                    local ok, err = pcall(
-                        apply_agent_probe,
-                        result,
-                        session,
-                        options.previous_snapshot,
-                        outcome,
-                        true,
-                        probed_status_epoch and not include_status_epoch
-                    )
-                    if not ok then
-                        report_error(err)
-                        cancel_work = nil
-                        return
-                    end
-                    step()
-                end)
-            end
-        )
+        cancel_probe = join_agent_probe(result.generation, session.id, fresh, {
+            include_status_epoch = include_status_epoch,
+            capture_agent_targets = session.id == result.current_id
+                    and options.capture_current_agent_targets
+                or nil,
+        }, function(probed_status_epoch, outcome, agent_targets, sequence)
+            cancel_probe = nil
+            cancel_work = schedule_work(function()
+                if cancelled or restart_if_stale() then
+                    return
+                end
+                local ok, fresh_membership = pcall(
+                    apply_agent_probe,
+                    result,
+                    session,
+                    options.previous_snapshot,
+                    outcome,
+                    true,
+                    probed_status_epoch and not include_status_epoch
+                )
+                if not ok then
+                    report_error(fresh_membership)
+                    cancel_work = nil
+                    return
+                end
+                sequences[session.id] = sequence
+                if fresh_membership and session.id == result.current_id then
+                    current_agent_targets = agent_targets
+                end
+                step()
+            end)
+        end)
     end
 
     start = function()
         result = new_snapshot()
-        index = 0
+        index, current_agent_targets, sequences = 0, nil, {}
         if options.previous_snapshot then
             result.marks_by_id = vim.deepcopy(options.previous_snapshot.marks_by_id or {})
             result.marks_loaded = options.previous_snapshot.marks_loaded == true

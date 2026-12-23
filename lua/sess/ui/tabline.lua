@@ -6,6 +6,7 @@ local display = require("sess.ui.display")
 local icons = require("sess.ui.icons")
 local state = require("sess.state")
 local tab_name = require("sess.tab_name")
+local terminal_views = require("sess.terminal.views")
 
 local M = {}
 local built_in = "%!v:lua.require'sess.ui.tabline'.provider()"
@@ -43,6 +44,39 @@ local function built_in_visible()
     return expression == built_in and vim.o.tabline == built_in and tabline_visible()
 end
 
+local function matches_terminal(buf, target, job)
+    return target
+        and target.job == job
+        and target.buffer_name == vim.api.nvim_buf_get_name(buf)
+        and target.workload == terminal_views.agent_workload_identity(buf, job)
+end
+
+local function park_terminal(target, reason)
+    target.inactive = reason
+    target.name, target.status = nil, nil
+    for index, candidate in ipairs(terminal_tabs) do
+        if candidate == target then
+            table.remove(terminal_tabs, index)
+            if index < next_terminal then
+                next_terminal = next_terminal - 1
+            end
+            break
+        end
+    end
+    if focused_terminal == target then
+        focused_terminal = nil
+    end
+end
+
+local function terminal_is_displayed(buf)
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+        if editor.editing_window(vim.api.nvim_win_get_tabpage(win)) == win then
+            return true
+        end
+    end
+    return false
+end
+
 local function refresh_agent_labels(delay)
     if agent_refresh_pending or #terminal_tabs == 0 then
         return
@@ -54,10 +88,13 @@ local function refresh_agent_labels(delay)
             vim.v.exiting ~= vim.NIL
             or not built_in_visible()
             or session ~= state.get_current_session_id()
-            or #terminal_tabs == 0
         then
             terminal_tabs, terminals_by_buffer, agent_session = {}, {}, nil
             focused_terminal, last_focused_terminal, next_terminal = nil, nil, 1
+            agent_refresh_pending = false
+            return
+        end
+        if #terminal_tabs == 0 then
             agent_refresh_pending = false
             return
         end
@@ -79,16 +116,32 @@ local function refresh_agent_labels(delay)
         end
         target.checked_at = now
         local buf = target.buf
-        local name, status, ok = nil, nil, true
+        local changed = false
         if
-            vim.api.nvim_buf_is_valid(buf)
-            and vim.b[buf].terminal_job_id == target.job
-            and not terminal_probe.job_exited(buf, target.job)
-            and terminal_probe.workload(buf, target.job) ~= false
+            not vim.api.nvim_buf_is_valid(buf)
+            or vim.bo[buf].buftype ~= "terminal"
+            or not matches_terminal(buf, target, vim.b[buf].terminal_job_id)
+            or not terminal_is_displayed(buf)
         then
+            park_terminal(target, "view")
+            terminals_by_buffer[buf] = nil
+            changed = true
+        elseif not terminal_probe.job_alive(buf) then
+            changed = target.name ~= nil or target.status ~= nil
+            -- A failed job query is not proof of exit. Retry on the next sweep.
+            if terminal_probe.job_exited(buf, target.job) then
+                park_terminal(target, "exited")
+            else
+                target.name, target.status = nil, nil
+            end
+        elseif terminal_probe.workload(buf, target.job) == false then
+            park_terminal(target, "workload")
+            changed = true
+        else
+            local name, status, ok = nil, nil, true
             local registered = session and state.get_registered_agent(session, buf)
             if registered then
-                name = terminal_probe.job_alive(buf) and registered.name or nil
+                name = registered.name
             else
                 ok, name = pcall(detector.terminal_agent, buf)
             end
@@ -98,16 +151,16 @@ local function refresh_agent_labels(delay)
                     pcall(agents.status_for_terminal, session, buf, name, registered)
                 status = status_ok and icons.status[observed] and observed or "unknown"
             end
-        end
-        local changed = false
-        if
-            ok
-            and session == state.get_current_session_id()
-            and terminals_by_buffer[buf] == target
-        then
-            name = type(name) == "string" and name:gsub("[%c]", " ") or nil
-            changed = name ~= target.name or status ~= target.status
-            target.name, target.status = name, status
+            if
+                ok
+                and session == state.get_current_session_id()
+                and terminals_by_buffer[buf] == target
+                and not target.inactive
+            then
+                name = type(name) == "string" and name:gsub("[%c]", " ") or nil
+                changed = name ~= target.name or status ~= target.status
+                target.name, target.status = name, status
+            end
         end
         agent_refresh_pending = false
         if #terminal_tabs > 0 then
@@ -164,7 +217,7 @@ end
 local function display_name(tab, win, buf, session, terminal)
     local sidebar = package.loaded["sess.ui.sidebar"]
     local agent, status
-    if sidebar and session then
+    if sidebar and session and not (terminal and terminal.inactive) then
         agent, status = sidebar.tabline_agent(session.id, tab, win, buf)
     end
     if agent then
@@ -189,9 +242,8 @@ function M.tab_name(tab)
     if
         terminal
         and (
-            vim.b[buf].terminal_job_id ~= terminal.job
-            or terminal_probe.job_exited(buf, terminal.job)
-            or terminal_probe.workload(buf, terminal.job) == false
+            vim.bo[buf].buftype ~= "terminal"
+            or not matches_terminal(buf, terminal, vim.b[buf].terminal_job_id)
         )
     then
         terminal = nil
@@ -249,23 +301,27 @@ function M.provider()
         local buf = win and vim.api.nvim_win_get_buf(win)
         local terminal
         if collect_terminals and buf and vim.bo[buf].buftype == "terminal" then
-            local job = vim.b[buf].terminal_job_id
-            if
-                job
-                and not terminal_probe.job_exited(buf, job)
-                and terminal_probe.workload(buf, job) ~= false
-            then
-                terminal = by_buffer[buf]
-                if not terminal then
+            terminal = by_buffer[buf]
+            if not terminal then
+                local job = vim.b[buf].terminal_job_id
+                if job then
                     terminal = previous[buf]
-                    if not terminal or terminal.job ~= job then
-                        terminal = { buf = buf, job = job }
+                    if not matches_terminal(buf, terminal, job) then
+                        terminal = {
+                            buf = buf,
+                            job = job,
+                            buffer_name = vim.api.nvim_buf_get_name(buf),
+                            workload = terminal_views.agent_workload_identity(buf, job),
+                        }
                     end
-                    terminals[#terminals + 1], by_buffer[buf] = terminal, terminal
+                    by_buffer[buf] = terminal
+                    if not terminal.inactive then
+                        terminals[#terminals + 1] = terminal
+                    end
                 end
-                if tab == current then
-                    focused = terminal
-                end
+            end
+            if terminal and not terminal.inactive and tab == current then
+                focused = terminal
             end
         end
         local name, status = display_name(tab, win, buf, session, terminal)
@@ -284,7 +340,7 @@ function M.provider()
     end
     terminal_tabs, terminals_by_buffer, agent_session = terminals, by_buffer, session_id
     focused_terminal = focused
-    -- Process discovery runs in the event loop, outside tabline evaluation.
+    -- Job checks and discovery run in the event loop, outside tabline evaluation.
     refresh_agent_labels(0)
     return M.render(table.concat(tabs) .. "%T%#TabLineFill#")
 end
@@ -440,11 +496,43 @@ function M.redraw_labels()
 end
 
 local group = vim.api.nvim_create_augroup("sess-tabline", { clear = true })
-vim.api.nvim_create_autocmd({ "BufEnter", "WinEnter", "TermOpen", "TermClose", "TermRequest" }, {
+vim.api.nvim_create_autocmd(
+    { "BufEnter", "BufFilePost", "WinEnter", "TermOpen", "TermClose", "TermRequest" },
+    {
+        group = group,
+        callback = function(event)
+            if event.event == "TermClose" then
+                local target = terminals_by_buffer[event.buf]
+                if
+                    target
+                    and (
+                        not vim.api.nvim_buf_is_valid(event.buf)
+                        or vim.b[event.buf].terminal_job_id == target.job
+                    )
+                then
+                    park_terminal(target, "exited")
+                end
+            end
+            if event.event ~= "TermRequest" or tab_name.is_title_request(event) then
+                M.redraw_labels()
+            end
+        end,
+    }
+)
+vim.api.nvim_create_autocmd("User", {
     group = group,
-    callback = function(event)
-        if event.event ~= "TermRequest" or tab_name.is_title_request(event) then
-            M.redraw_labels()
+    pattern = "SessTerminalViewChanged",
+    callback = function()
+        -- A workload change can invalidate both a sidebar row and the fallback.
+        for buf, target in pairs(terminals_by_buffer) do
+            if
+                target.inactive == "workload"
+                or target.workload ~= terminal_views.agent_workload_identity(buf, target.job)
+            then
+                park_terminal(target, "workload")
+                terminals_by_buffer[buf] = nil
+                M.redraw_labels()
+            end
         end
     end,
 })

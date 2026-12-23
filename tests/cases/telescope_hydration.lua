@@ -98,6 +98,7 @@ package.loaded["telescope.pickers"] = {
 
 local finders = require("telescope._extensions.sess.finders")
 local hydration_callback
+local original_generate_new_finder = finders.generate_new_finder
 finders.generate_new_finder = function(_, callback)
     if callback then
         hydration_callback = callback
@@ -348,6 +349,151 @@ keys.i["<C-n>"]()
 fixture.equal({ "enter", "next", "previous", "terminal", "terminal" }, calls)
 fixture.equal("pi", filter())
 fixture.equal("agent", literal_picker._sess_context)
+
+-- Exercise the real session finder with enrichment held until after the base
+-- rows, query and selection are usable.
+finders.generate_new_finder = original_generate_new_finder
+local _, second_err, second = api.session.create(fixture.directory("second hydration"))
+assert(second, second_err)
+local finish_hydration
+api.active.snapshot_async = function(callback)
+    finish_hydration = callback
+    return function() end
+end
+local session_picker, _, session_filter = open_picker("hydration")
+local base_finder = session_picker.finder
+local function session_entry(finder, id)
+    for index, row in ipairs(finder.results) do
+        local entry = finder.entry_maker(row)
+        if entry and entry.value.id == id then
+            return entry, index
+        end
+    end
+end
+session_picker.get_selection = function(self)
+    return self._selection_entry
+end
+session_picker.set_selection = function(self, index)
+    self._selection_entry = self.finder.entry_maker(self.finder.results[index])
+end
+session_picker._selection_entry = assert(session_entry(base_finder, session.id))
+fixture.equal("", session_picker:get_selection().search_fields.agent)
+local refresh_session = session_picker.refresh
+session_picker.refresh = function(self, finder, options)
+    fixture.equal(false, options.reset_prompt)
+    self._selection_entry = nil -- emulate Telescope resetting selection on refresh
+    refresh_session(self, finder)
+end
+session_picker:reset_prompt("latest query")
+fixture.equal("latest query", session_filter())
+finish_hydration({
+    agents_by_id = { [session.id] = { { name = "held-agent", status = "working" } } },
+    diagnostics = {},
+})
+assert(session_picker.finder ~= base_finder, "enriched rows were not published")
+fixture.equal(session.id, session_picker:get_selection().value.id)
+fixture.equal("held-agent", session_picker:get_selection().search_fields.agent)
+fixture.equal(
+    session_picker.prompt_prefix .. "latest query",
+    vim.api.nvim_buf_get_lines(session_picker.prompt_bufnr, 0, 1, false)[1]
+)
+api.active.snapshot_async = original_snapshot_async
+
+-- Hold subprocess completions at vim.system, while using real Git for the
+-- results. Release even a killed process with valid output to model the race
+-- where completion has already been queued.
+local worktree = require("sess.worktree")
+local git_root = fixture.directory("picker worktree repository")
+local system = vim.system
+local initialized = system({ "git", "init", "-b", "main" }, { cwd = git_root }):wait()
+assert(initialized.code == 0, initialized.stderr)
+local original_origin = worktree.origin
+worktree.origin = function()
+    return git_root
+end
+local jobs = {}
+vim.system = function(argv, opts, done)
+    if argv[1] ~= "git" or argv[2] ~= "--no-optional-locks" or not done then
+        return system(argv, opts, done)
+    end
+    local job = { argv = argv, opts = opts, done = done, kills = 0 }
+    jobs[#jobs + 1] = job
+    return {
+        kill = function(_, signal)
+            fixture.equal(15, signal)
+            job.kills = job.kills + 1
+        end,
+    }
+end
+local function flush_scheduled()
+    local flushed = false
+    vim.schedule(function()
+        flushed = true
+    end)
+    assert(vim.wait(1000, function()
+        return flushed
+    end))
+end
+local function release(job, result)
+    job.done(result or system(job.argv, job.opts):wait())
+    flush_scheduled()
+    flush_scheduled() -- the picker schedules publication after discovery completes
+end
+local wt_picker, wt_keys, wt_filter = open_picker("wt:")
+fixture.equal("Discovering Git worktrees…", wt_picker.finder._sess_listing)
+fixture.equal({}, wt_picker.finder.results)
+flush_scheduled()
+fixture.equal(1, #jobs)
+wt_picker:reset_prompt("ss: keep this query")
+fixture.equal("keep this query", wt_filter())
+flush_scheduled()
+local switched_refreshes = wt_picker.refresh_count
+local released = 0
+while released < #jobs do
+    released = released + 1
+    release(jobs[released])
+end
+fixture.equal(switched_refreshes, wt_picker.refresh_count)
+fixture.equal(0, #jobs - 1) -- discarded follow-on commands after leaving Worktrees
+fixture.equal(1, jobs[1].kills)
+
+wt_picker, wt_keys = open_picker("wt:")
+flush_scheduled()
+local restarted = jobs[#jobs]
+wt_keys.i["<C-r>"]()
+flush_scheduled()
+local current = jobs[#jobs]
+assert(current ~= restarted)
+fixture.equal(1, restarted.kills)
+release(restarted)
+assert(jobs[#jobs] == current, "replaced discovery advanced")
+release(current)
+fixture.equal("worktree", jobs[#jobs].argv[3])
+release(jobs[#jobs])
+fixture.equal("for-each-ref", jobs[#jobs].argv[3])
+release(jobs[#jobs])
+fixture.equal("remote", jobs[#jobs].argv[3])
+release(jobs[#jobs])
+fixture.equal(1, #wt_picker.finder.results)
+fixture.equal("No unambiguous default branch is known locally", wt_picker.finder._sess_listing)
+
+wt_keys.i["<C-r>"]()
+flush_scheduled()
+release(jobs[#jobs], { code = 1, stderr = "held Git failure" })
+fixture.equal("Git rev-parse failed: held Git failure", wt_picker.finder._sess_listing)
+fixture.equal({}, wt_picker.finder.results)
+
+wt_keys.i["<C-r>"]()
+flush_scheduled()
+local closed_job = jobs[#jobs]
+vim.api.nvim_exec_autocmds("BufHidden", { buffer = wt_picker.prompt_bufnr })
+local closed_refreshes = wt_picker.refresh_count
+release(closed_job)
+fixture.equal(1, closed_job.kills)
+assert(jobs[#jobs] == closed_job, "closed discovery advanced")
+fixture.equal(closed_refreshes, wt_picker.refresh_count)
+vim.system = system
+worktree.origin = original_origin
 
 for _, item in ipairs(picker_instances) do
     if vim.api.nvim_win_is_valid(item.prompt_win) then

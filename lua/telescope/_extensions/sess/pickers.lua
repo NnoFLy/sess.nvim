@@ -188,6 +188,7 @@ local function make_picker(opts)
     local context_generation = 0
     local worktree_origin = worktree.origin()
     local worktree_generation = 0
+    local worktree_cancel
     local worktree_repo, worktree_status, pending_worktree
     local regular_sorting, regular_selection, regular_scroller, worktree_scroller
     local regular_prompt_title
@@ -348,6 +349,10 @@ local function make_picker(opts)
 
     local function invalidate_worktrees()
         worktree_generation = worktree_generation + 1
+        if worktree_cancel then
+            worktree_cancel()
+            worktree_cancel = nil
+        end
         worktree_repo, worktree_status, pending_worktree = nil, nil, nil
     end
 
@@ -482,7 +487,7 @@ local function make_picker(opts)
         invalidate_worktrees()
         worktree_status = "Discovering Git worktrees…"
         local generation = worktree_generation
-        worktree.discover(worktree_origin, function(repo, err)
+        worktree_cancel = worktree.discover(worktree_origin, function(repo, err)
             vim.schedule(function()
                 if
                     generation ~= worktree_generation
@@ -491,6 +496,7 @@ local function make_picker(opts)
                 then
                     return
                 end
+                worktree_cancel = nil
                 worktree_repo = repo
                 worktree_status = not repo and vim.fn.strtrans(tostring(err))
                     or #repo.diagnostics > 0 and vim.fn.strtrans(repo.diagnostics[1])

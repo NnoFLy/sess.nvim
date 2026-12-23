@@ -286,6 +286,56 @@ class Benchmark:
                     ),
                 )
 
+    def runtime(self):
+        self.runtime_fixture("five")
+
+    def runtime_busy(self):
+        self.runtime_fixture("busy")
+
+    def runtime_save(self):
+        self.collect("headless/runtime/save", self.run("runtime_save"))
+
+    def runtime_soak(self):
+        self.collect("headless/runtime/soak", self.run("runtime_soak"))
+
+    def runtime_picker(self):
+        self.collect("headless/runtime/picker", self.run("runtime_picker"))
+
+    def runtime_fixture(self, fixture):
+        store = self.root / f"runtime-{fixture}"
+        self.run("runtime_seed", store=store, fixture=fixture)
+        modes = ("none", "default", "all") if fixture == "five" else ("all",)
+        prefix = f"attached/runtime/{fixture}"
+        for mode in modes:
+            self.collect(
+                f"{prefix}/warm/{mode}/editing",
+                self.run(
+                    "runtime_ui",
+                    clone=store,
+                    fixture=fixture,
+                    mode=mode,
+                    workload="editing",
+                    auto_save=True,
+                ),
+            )
+        for auto_save in (True, False):
+            mode = "autosave-on" if auto_save else "autosave-off"
+            options = {
+                "clone": store,
+                "fixture": fixture,
+                "mode": "all",
+                "auto_save": auto_save,
+            }
+            self.collect(
+                f"{prefix}/warm/all/{mode}",
+                self.run("runtime_ui", workload="switch", **options),
+            )
+            for _ in range(self.args.samples):
+                self.collect(
+                    f"{prefix}/fresh/all/{mode}",
+                    self.run("runtime_ui", workload="inactive", **options),
+                )
+
     def work_cases(self):
         self.collect("headless/work/active", self.run("overlapping_snapshots"))
         self.collect("headless/work/sidebar", self.run("sidebar_unchanged"))
@@ -321,6 +371,11 @@ def main():
             "switch-work",
             "idle",
             "ui-agents",
+            "runtime",
+            "runtime-busy",
+            "runtime-save",
+            "runtime-soak",
+            "runtime-picker",
             "work-cases",
             "tools",
             "allocations",
@@ -400,10 +455,15 @@ def main():
                 },
                 "unavailable": benchmark.unavailable,
             }
+            attached_uis = []
             if "ui-agents" in suites:
-                report["environment"]["attached_ui"] = (
-                    "embedded RPC, 80x24 ext_linegrid"
+                attached_uis.append("embedded RPC, 80x24 ext_linegrid (ui-agents)")
+            if set(suites) & {"runtime", "runtime-busy"}:
+                attached_uis.append(
+                    "embedded RPC, 120x40 ext_linegrid (runtime suites)"
                 )
+            if attached_uis:
+                report["environment"]["attached_ui"] = "; ".join(attached_uis)
         print(json.dumps(report, indent=2, sort_keys=True))
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, f"{error}\n")

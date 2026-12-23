@@ -129,6 +129,48 @@ equal(nil, async_error)
 equal(repo, async_repo)
 vim.fn.chdir(fixture.root)
 equal(fs_before, git(main, "worktree", "list", "--porcelain", "-z"))
+
+-- Cancel both before the first spawn and after a child has finished but its
+-- continuation is still queued. Neither cancellation reports a Git failure.
+local commands, callbacks, kills = 0, 0, 0
+local done
+vim.system = function(_, _, on_exit)
+    commands = commands + 1
+    done = assert(on_exit)
+    return {
+        kill = function()
+            kills = kills + 1
+        end,
+    }
+end
+local function flush_scheduled()
+    local flushed = false
+    vim.schedule(function()
+        flushed = true
+    end)
+    assert(vim.wait(1000, function()
+        return flushed
+    end))
+end
+local function on_discover()
+    callbacks = callbacks + 1
+end
+local cancel = backend.discover(main, on_discover)
+cancel()
+cancel()
+flush_scheduled()
+equal(0, commands)
+cancel = backend.discover(main, on_discover)
+flush_scheduled()
+equal(1, commands)
+done({ code = 0, stdout = main .. "/.git\n" .. main .. "\n" })
+cancel()
+flush_scheduled()
+vim.system = system
+equal(1, commands)
+equal(0, kills)
+equal(0, callbacks)
+
 local non_repo_calls = 0
 vim.system = function(...)
     non_repo_calls = non_repo_calls + 1

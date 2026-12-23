@@ -130,6 +130,20 @@ local ok, failure = xpcall(function()
     finish(first, captured("late selection"))
     fixture.equal(selected, text())
 
+    local burst = {}
+    for index = 1, 20 do
+        burst[index] = start("selection " .. index)
+    end
+    assert(not burst[20].killed)
+    finish(burst[20], captured("latest burst output"))
+    local latest = text()
+    assert(latest:match("^selection 20\n") and latest:find("latest burst output", 1, true))
+    for index = 19, 1, -1 do
+        assert(burst[index].killed)
+        finish(burst[index], captured("obsolete burst output"))
+    end
+    fixture.equal(latest, text())
+
     local reset = start("reset")
     preview.invalidate(picker)
     assert(reset.killed)

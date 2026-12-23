@@ -147,6 +147,16 @@ function M.agent_workload(buf, job)
     return association.workload or false
 end
 
+-- A pane may switch workloads without replacing its terminal client or buffer.
+function M.agent_workload_identity(buf, job)
+    local workload = M.agent_workload(buf, job)
+    if not workload then
+        return workload
+    end
+    local command = workload.command or ""
+    return string.format("%s:%d:%s:%s", workload.pid or "", #command, command, workload.title or "")
+end
+
 local function notify_view(pattern)
     local notified, err = pcall(vim.api.nvim_exec_autocmds, "User", {
         pattern = pattern,

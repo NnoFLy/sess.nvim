@@ -288,30 +288,47 @@ local function discover(run, directory, registrations_only)
     return repo
 end
 
---- Call with a callback for nonblocking discovery; it runs on Neovim's main loop.
+--- Async discovery returns a cancel function and delivers results on Neovim's main loop.
+--- Cancelled discovery does not call the callback.
 function M.discover(directory, callback)
     directory = path.identity(directory)
     if not callback then
         return discover(sync_runner(), directory)
     end
-    local thread
+    local thread, process
+    local function resume(result)
+        -- Cancellation may race with a completion that has already been queued.
+        if thread then
+            assert(coroutine.resume(thread, result))
+        end
+    end
     local run = git_runner(function(argv, opts)
-        local ok, err = pcall(vim.system, argv, opts, function(result)
+        local ok, proc = pcall(vim.system, argv, opts, function(result)
+            process = nil
             vim.schedule(function()
-                assert(coroutine.resume(thread, result))
+                resume(result)
             end)
         end)
         if not ok then
-            return nil, err
+            return nil, proc
         end
+        process = proc
         return coroutine.yield()
     end)
     thread = coroutine.create(function()
-        callback(discover(run, directory))
+        local repo, err = discover(run, directory)
+        thread = nil
+        callback(repo, err)
     end)
-    vim.schedule(function()
-        assert(coroutine.resume(thread))
-    end)
+    vim.schedule(resume)
+    return function()
+        thread = nil
+        if process then
+            local proc = process
+            process = nil
+            pcall(proc.kill, proc, 15)
+        end
+    end
 end
 
 --- Pure picker prefilter. Git also checks the exact name before any write.

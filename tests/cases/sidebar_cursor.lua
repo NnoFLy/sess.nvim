@@ -195,7 +195,68 @@ assert(sidebar.refresh())
 vim.cmd.redraw()
 fixture.equal(topline, vim.fn.line("w0"))
 fixture.equal({ bottom, 0 }, vim.api.nvim_win_get_cursor(win))
-vim.fn.maparg("<C-j>", "n", false, true).callback()
+local next_header = vim.fn.maparg("<C-j>", "n", false, true).callback
+local prev_header = vim.fn.maparg("<C-k>", "n", false, true).callback
+assert(next_header())
 fixture.equal({ 3 + bottom_session * 2, 0 }, vim.api.nvim_win_get_cursor(win))
 assert(vim.fn.line("w0") > topline)
+
+-- Header moves in a committed view should not diff the rendered lines or
+-- disturb their highlights, even when wrapping from one end to the other.
+local function marks()
+    return vim.api.nvim_buf_get_extmarks(buf, namespace, 0, -1, {})
+end
+lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+local last_header = #lines - 2
+local mark_ids = marks()
+local changedtick = vim.api.nvim_buf_get_changedtick(buf)
+local refresh_count = refreshes
+local comparisons, deep_equal = 0, vim.deep_equal
+vim.deep_equal = function(...)
+    comparisons = comparisons + 1
+    return deep_equal(...)
+end
+vim.api.nvim_win_set_cursor(win, { last_header, 0 })
+local next_ok = next_header()
+local after_next = vim.api.nvim_win_get_cursor(win)
+local prev_ok = prev_header()
+vim.deep_equal = deep_equal
+assert(next_ok and prev_ok)
+fixture.equal(0, comparisons)
+fixture.equal({ 3, 0 }, after_next)
+fixture.equal({ last_header, 0 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal(win, vim.api.nvim_get_current_win())
+fixture.equal(changedtick, vim.api.nvim_buf_get_changedtick(buf))
+fixture.equal(mark_ids, marks())
+
+-- Navigation still repairs a cleared namespace and a corrupted buffer.
+vim.api.nvim_buf_clear_namespace(buf, namespace, 0, -1)
+fixture.equal({}, marks())
+assert(next_header())
+fixture.equal({ 3, 0 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal(#mark_ids, #marks())
+fixture.equal(changedtick, vim.api.nvim_buf_get_changedtick(buf))
+vim.bo[buf].modifiable = true
+vim.api.nvim_buf_set_lines(buf, 0, 1, false, { "external edit" })
+vim.bo[buf].modifiable = false
+vim.api.nvim_win_set_cursor(win, { last_header, 0 })
+assert(next_header())
+fixture.equal({ 5, 0 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal(lines, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+
+-- A changed heading or width must use the updated geometry for navigation.
+local tabline = require("sess.ui.tabline")
+local heading_visible = tabline.heading_visible
+tabline.heading_visible = function()
+    return true
+end
+assert(prev_header())
+fixture.equal({ 2, 0 }, vim.api.nvim_win_get_cursor(win))
+local narrower = vim.api.nvim_win_get_width(win) - 1
+vim.api.nvim_win_set_width(win, narrower)
+assert(next_header())
+fixture.equal({ 4, 0 }, vim.api.nvim_win_get_cursor(win))
+fixture.equal({ string.rep("─", narrower) }, vim.api.nvim_buf_get_lines(buf, 0, 1, false))
+tabline.heading_visible = heading_visible
+fixture.equal(refresh_count, refreshes)
 assert(sidebar.close())

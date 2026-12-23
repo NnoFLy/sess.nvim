@@ -1,6 +1,6 @@
 # Sess performance benchmarks
 
-This opt-in harness runs Neovim against disposable fixtures in a temporary directory. It does not read the user's Neovim config or session store. `run.py` uses Python 3's standard library and a Neovim version supported by Sess; it does not install plugins or fetch dependencies. Use trusted Sess and dependency checkouts: their Lua code runs in Neovim, not in a security sandbox. See the [foundations results](RESULTS.md) for a matched baseline and comparison.
+This opt-in harness runs Neovim against disposable fixtures in a temporary directory. It does not read the user's Neovim config or session store. `run.py` uses Python 3's standard library and a Neovim version supported by Sess; it does not install plugins or fetch dependencies. Use trusted Sess and dependency checkouts: their Lua code runs in Neovim, not in a security sandbox. See the [foundations results](RESULTS.md) and [runtime results](RUNTIME.md) for matched baselines and comparisons.
 
 ## Run and compare
 
@@ -30,6 +30,25 @@ For a baseline, use the **same harness** and options with `--repo /path/to/basel
 
 `--suite` is repeatable and defaults to `startup` plus `catalog`. `--loader off|warm-cache|both` applies to `startup` only (`both` by default). For actual Telescope results, provide local `--telescope /path/to/telescope.nvim --plenary /path/to/plenary.nvim` checkouts. Missing dependencies produce an `unavailable` entry, never a zero-duration sample. If configured plugins fail to render the known fixture, the run fails with Neovim diagnostics. No user-installed packages are discovered implicitly. Longer `--idle-ms` settings or more samples may require increasing the per-process `--timeout` (seconds). `ui-agents` uses the same observation duration and requires at least 1,000 ms; its five variants at default settings take several minutes.
 
+## Runtime profiles
+
+```sh
+heavy --dir /home/nnofly/.local/state/heavy --pool checks --slots 1 --no-skip-ci --on-timeout fail -- \
+  python3 benchmarks/run.py --suite runtime --suite runtime-busy --suite runtime-save --timeout 180
+```
+
+`runtime` replays the same typing, scrolling, buffer, and tab inputs with Sess absent, with default settings, and with the sidebar also open. It uses five active projects with two tabs, two windows per tab, and ten file buffers per project. It also measures same-session selection, tab selection, alternating and cycling active switches, return to the previous session, and first activation of a saved inactive session. Each inactive sample uses a separate process and cloned store after the active set is loaded; it is not cold startup or cold disk. Switches run under both exit `auto_save` settings. They **save outgoing state in both modes**.
+
+`runtime-busy` uses ten active sessions across six repositories (four linked worktrees), 15 shell jobs, and eight registered agents. It includes two views of the same terminal and a four-action rapid switch packet. The jobs and agents are fixtures, not real external agent programs. This suite needs Git and a POSIX shell.
+
+Both suites attach a 120×40 RPC UI, replay through `nvim_input`, and validate the action and a follow-up normal-mode cursor key. `action_completion_ms` measures through the first input acknowledgment; `first_usable_ms` measures through the verified follow-up key, and `next_key_ms` measures that key alone. These include the RPC driver overhead. `first_flush_ms` is the first **observed** RPC flush, which can include unrelated work; the driver does not render pixels or verify grid content in that frame. Work counts and the 5 ms event-loop heartbeat cover a short window through 25 ms after the follow-up key, not eventual quiescence. Lua wrappers count selected entry points, not all editor or OS work. Cycle rows have multiple samples per replay.
+
+`runtime-save` profiles manual saves after no change, cursor movement, split resize, tab creation, a local CWD change, and opening a terminal. It also counts work during an outgoing switch and the managed exit dispatch with auto-save on/off. Stage times are inclusive and overlap: snapshot serialization includes `:mksession` and bookkeeping, and snapshot replacement includes serialization. The exit cases do not quit Neovim or publish a workspace record.
+
+`runtime-picker` uses real Telescope in headless Neovim with both optional dependencies. It times opening a 30-session picker, filtering the prompt to 25 matches, and 20 sequential selection moves, each through the matching preview buffer. It counts session-directory scans and metadata listings in each stage. These are Telescope actions, not UI key or client-rendering measurements.
+
+`runtime-soak` runs two consecutive headless batches: 20 active sessions, 500 switches, 100 sidebar open/close cycles, 20 shell jobs started and stopped, then all sessions unloaded. Providing `--telescope` and `--plenary` adds 100 real picker open/close cycles per batch; otherwise the picker count is zero and marked unavailable in that batch. Use `--timeout 180` or higher; `--samples` does not change the fixed batch sizes. The report includes each batch's median and p95 action time, Lua-visible libuv handles/timers, autocmds, and heap after a settling window and collection. This detects growth over these batches, not production GC pauses, private cache sizes, or pending-request counts.
+
 ## What the report measures
 
 The JSON records the checkout, Neovim/OS/tool versions, scratch filesystem, and options. Each metric records its sample count, median, and nearest-rank p95. Timings are in milliseconds. Review counts as well as time when comparing revisions.
@@ -46,8 +65,8 @@ The JSON records the checkout, Neovim/OS/tool versions, scratch filesystem, and 
 | `tools` | Synchronous Git worktree discovery in a disposable repository and capture of a running pane on a private tmux server. Time completion and count `vim.system` calls in separate passes; time async tmux dispatch when available. The tmux measurement is the capture seam, not a Telescope render. |
 | `allocations` | Warm storage metadata reads at 100 and 1,000 entries and an async active snapshot for two sessions and one registered agent. Measure Lua heap growth with GC paused for one request and the duration of a forced full collection immediately afterward. These are allocation and collection proxies, not retained memory or production pause times. Time uninstrumented requests and measure inclusive `vim.deepcopy` calls and duration in separate passes. |
 
-Loaded module counts cover `sess`, `sess.*`, and `telescope._extensions.sess*` entries in `package.loaded`. Only `ui-agents` attaches a UI. The parent drains redraw messages without rendering them; these timings do **not** measure client rendering, end-to-end frame latency, or next-keystroke responsiveness.
+Loaded module counts cover `sess`, `sess.*`, and `telescope._extensions.sess*` entries in `package.loaded`. `ui-agents`, `runtime`, and `runtime-busy` attach a UI. The parent drains redraw messages without rendering them; none of those timings measure client rendering or end-to-end frame latency. The runtime suites do measure a follow-up editor key.
 
 ## Coverage limits
 
-The registered-agent fixture exercises supported status updates, not terminal discovery, SSH/tmux or real agent processes. Poll timers can run in different turns: the combined UI variant does not guarantee overlapping probes; use `work-cases` for the controlled same-turn comparison. Lua buffer call counts do not measure RPC redraw traffic, and heartbeat lateness is a scheduling proxy, not attribution to a specific function. The harness does not measure retained allocations or production GC pauses, simulate UI-attached typing, exercise a busy multi-repo switch, or itemize inactive restoration stages. The current switch implementation saves an outgoing session independently of the exit-only `auto_save` option, so the harness does not present that toggle as a switch workload. No OS page-cache controls are applied, even to fresh-process samples.
+The registered-agent fixture exercises supported status updates, not terminal discovery, SSH/tmux or real agent processes. Poll timers can run in different turns: the combined UI variant does not guarantee overlapping probes; use `work-cases` for the controlled same-turn comparison. Lua buffer call counts do not measure RPC redraw traffic, and heartbeat lateness is a scheduling proxy, not attribution to a specific function. The runtime replay does not itemize inactive restoration stages or measure interactive Telescope filtering. The current switch implementation saves an outgoing session independently of the exit-only `auto_save` option, so the harness does not present that toggle as a switch workload. No OS page-cache controls are applied, even to fresh-process samples.

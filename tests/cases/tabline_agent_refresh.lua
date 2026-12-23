@@ -87,21 +87,17 @@ local function rendered()
 end
 rendered()
 local second_win = vim.api.nvim_tabpage_get_win(vim.api.nvim_list_tabpages()[3])
+local observed_agents = {
+    { id = "first", name = "claude", target = { bufnr = buffers[1] }, status = "idle" },
+    {
+        id = "second",
+        name = "pi",
+        target = { bufnr = buffers[2], winid = second_win },
+        status = "working",
+    },
+}
 api.agent.snapshot_active = function()
-    return true,
-        nil,
-        {
-            { id = "first", name = "claude", target = { bufnr = buffers[1] }, status = "idle" },
-            {
-                id = "second",
-                name = "pi",
-                target = { bufnr = buffers[2], winid = second_win },
-                status = "working",
-            },
-        },
-        nil,
-        nil,
-        true
+    return true, nil, observed_agents, nil, nil, true
 end
 local sidebar = require("sess.ui.sidebar")
 assert(sidebar.open())
@@ -115,7 +111,97 @@ assert(labels:find("2: claude ○ idle", 1, true), labels)
 assert(labels:find("3: pi ● working", 1, true), labels)
 assert(labels:find("10: claude ○ idle", 1, true), labels)
 
+local snapshot_async = api.active.snapshot_async
+local first_tab = vim.api.nvim_list_tabpages()[2]
+local first_buf = buffers[1]
+local first_win = vim.api.nvim_tabpage_get_win(first_tab)
+local tab_name = require("sess.tab_name")
+local job = vim.b[first_buf].terminal_job_id
+local original_name = vim.api.nvim_buf_get_name(first_buf)
+local function expect_sidebar_fallback()
+    fixture.equal(nil, sidebar.tabline_agent(session.id, first_tab, first_win, first_buf))
+    fixture.equal(tab_name.for_buffer(first_buf, session.metadata.cwd), tabline.tab_name(first_tab))
+    labels = rendered()
+    assert(not labels:find("2: claude", 1, true), labels)
+    assert(not labels:find("10: claude", 1, true), labels)
+    assert(labels:find("3: pi ● working", 1, true), labels)
+end
+
+-- Delay an actual sampled snapshot until the buffer has changed identity.
+local deliver_snapshot
+api.active.snapshot_async = function(callback, options)
+    return snapshot_async(function(snapshot, captured_targets)
+        deliver_snapshot = function()
+            callback(snapshot, captured_targets)
+        end
+    end, options)
+end
+assert(sidebar.refresh())
+assert(vim.wait(1000, function()
+    return deliver_snapshot ~= nil
+end, 10))
+vim.api.nvim_buf_set_name(first_buf, fixture.root .. "/renamed-during-refresh")
+deliver_snapshot()
+expect_sidebar_fallback()
+vim.api.nvim_buf_set_name(first_buf, original_name)
+fixture.equal(nil, sidebar.tabline_agent(session.id, first_tab, first_win, first_buf))
+api.active.snapshot_async = snapshot_async
+-- One status failure must not invalidate the other freshly discovered members.
+observed_agents[3] = {
+    id = "failed",
+    name = "failed status",
+    target = { bufnr = buffers[3] },
+    status = "unknown",
+    probe_failed = true,
+}
+assert(sidebar.refresh())
+assert(vim.wait(1000, function()
+    return sidebar.tabline_agent(session.id, first_tab, first_win, first_buf) == "claude"
+end, 10))
+local failed_tab = vim.api.nvim_list_tabpages()[4]
+local failed_win = vim.api.nvim_tabpage_get_win(failed_tab)
+fixture.equal(nil, sidebar.tabline_agent(session.id, failed_tab, failed_win, buffers[3]))
+
+-- Keep the committed agent observations while the editor changes underneath them.
+api.active.snapshot_async = function()
+    return function() end
+end
+assert(sidebar.refresh())
+-- A changed job ID in the same buffer must not inherit the previous job's label.
+vim.b[first_buf].terminal_job_id = job + 1000
+expect_sidebar_fallback()
+vim.b[first_buf].terminal_job_id = job
+vim.api.nvim_buf_set_name(first_buf, fixture.root .. "/renamed-terminal")
+expect_sidebar_fallback()
+local redrawn = false
+vim.schedule(function()
+    redrawn = true
+end)
+assert(vim.wait(1000, function()
+    return redrawn
+end, 10))
+-- A sidebar redraw for BufFilePost must not restamp the old agent with the new name.
+fixture.equal(nil, sidebar.tabline_agent(session.id, first_tab, first_win, first_buf))
+tab_name.set(first_tab, "custom label")
+fixture.equal("custom label", tabline.tab_name(first_tab))
+tab_name.set(first_tab, nil)
+
+vim.api.nvim_buf_set_name(first_buf, original_name)
+fixture.equal("claude", tabline.tab_name(first_tab))
+-- Drop the tabline's own target so only the sidebar could reintroduce the old name.
+vim.o.showtabline = 0
+tabline.provider()
+assert(vim.fn.jobstop(job) == 1)
+local probe = require("sess.agent.terminal_probe")
+assert(vim.wait(1000, function()
+    return probe.job_exited(first_buf, job)
+end, 10))
+expect_sidebar_fallback()
+vim.o.showtabline = 2
+expect_sidebar_fallback()
+
 assert(sidebar.close())
+api.active.snapshot_async = snapshot_async
 vim.api.nvim_set_current_win(second_win)
 assert(api.agent.register(session.id, {
     id = "registered",

@@ -33,9 +33,11 @@ local state = {
     git_enabled = false,
     rows = {},
     tabline_agents = {},
+    tabline_agent_targets = {},
     selected_key = nil,
     view = nil,
     expanded = {},
+    row_lines = {},
     line_rows = {},
     timer = nil,
     git_timer = nil,
@@ -259,6 +261,7 @@ local function save_view()
     local row = row_at_line(view.lnum)
     if row then
         state.selected_key = row.key
+        return state.line_rows[view.lnum]
     end
 end
 
@@ -271,7 +274,9 @@ local function get_buffer()
         vim.api.nvim_create_autocmd("CursorMoved", {
             group = sidebar_group,
             buffer = state.buf,
-            callback = save_view,
+            callback = function()
+                save_view()
+            end,
         })
     end
     return state.buf
@@ -614,7 +619,7 @@ local function update_buffer(lines, highlights, replace, repair_highlights)
     return true
 end
 
-local function render(candidate, selected, force_selection, allow_scroll, new_window)
+local function render(candidate, selected, force_selection, scroll_row, new_window)
     if not valid_buffer(state.buf) or not valid_window(state.win) then
         return false, "sidebar window is unavailable"
     end
@@ -629,11 +634,18 @@ local function render(candidate, selected, force_selection, allow_scroll, new_wi
         and intact
         and same_layout
         and candidate == state.rows
-        and not force_selection
+        and (not force_selection or scroll_row)
     then
         if repair_highlights then
             local ok, err = pcall(highlight_all, state.rendered_highlights, #state.rendered_lines)
-            return ok, not ok and tostring(err) or nil
+            if not ok then
+                return false, tostring(err)
+            end
+        end
+        if scroll_row then
+            state.rendering = true
+            pcall(vim.api.nvim_win_set_cursor, state.win, { state.row_lines[scroll_row], 0 })
+            state.rendering = false
         end
         return true
     end
@@ -647,18 +659,18 @@ local function render(candidate, selected, force_selection, allow_scroll, new_wi
         return false, err
     end
     state.rendering = true
-    local cursor = 1
-    if selected then
-        for index, row in ipairs(candidate) do
-            if row.key == selected then
-                cursor = row_lines[index]
-                break
+    if scroll_row then
+        pcall(vim.api.nvim_win_set_cursor, state.win, { row_lines[scroll_row], 0 })
+    else
+        local cursor = 1
+        if selected then
+            for index, row in ipairs(candidate) do
+                if row.key == selected then
+                    cursor = row_lines[index]
+                    break
+                end
             end
         end
-    end
-    if allow_scroll then
-        pcall(vim.api.nvim_win_set_cursor, state.win, { cursor, 0 })
-    else
         local view = vim.deepcopy(state.view or { lnum = 1, topline = 1 })
         local old_heading_lines = state.buffer_heading_visible and 1 or 0
         local heading_lines = show_heading and 1 or 0
@@ -692,7 +704,7 @@ local function render(candidate, selected, force_selection, allow_scroll, new_wi
         view.lnum = math.min(view.lnum, #lines)
         restore_view(view)
     end
-    state.line_rows = line_rows
+    state.row_lines, state.line_rows = row_lines, line_rows
     state.rendered_width = width
     state.rendered_buffer = state.buf
     state.rendered_tick = vim.api.nvim_buf_get_changedtick(state.buf)
@@ -825,7 +837,48 @@ local function build(snapshot)
     return vim.deepcopy(candidate), nil, inputs
 end
 
-local function commit(snapshot, new_window, session_loaded, alive)
+local function terminal_identity(buf)
+    if vim.bo[buf].buftype ~= "terminal" then
+        return false
+    end
+    local job = vim.b[buf].terminal_job_id
+    return {
+        job = job,
+        name = vim.api.nvim_buf_get_name(buf),
+        workload = require("sess.terminal.views").agent_workload_identity(buf, job),
+    }
+end
+
+local function capture_current_agent_targets()
+    local terminal_views = require("sess.terminal.views")
+    local targets = {}
+    for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+        local win = editor.editing_window(tab)
+        local buf = win and terminal_views.live_buffer(vim.api.nvim_win_get_buf(win))
+        if valid_buffer(buf) and targets[buf] == nil then
+            targets[buf] = terminal_identity(buf)
+        end
+    end
+    return targets
+end
+
+local function tabline_agent_targets(snapshot, captured_targets)
+    local targets = {}
+    for _, agent in ipairs((snapshot.agents_by_id or {})[snapshot.current_id] or {}) do
+        if type(agent) == "table" and agent.id and not agent.probe_failed then
+            local buf = type(agent.target) == "table" and agent.target.bufnr
+            if valid_buffer(buf) then
+                local terminal = captured_targets[buf]
+                if terminal ~= nil and vim.deep_equal(terminal, terminal_identity(buf)) then
+                    targets[agent.id] = { buf = buf, terminal = terminal }
+                end
+            end
+        end
+    end
+    return targets
+end
+
+local function commit(snapshot, new_window, session_loaded, alive, captured_targets)
     local candidate, build_err, inputs = build(snapshot)
     if not candidate then
         return false, build_err
@@ -857,31 +910,51 @@ local function commit(snapshot, new_window, session_loaded, alive)
             end
         end
     end
-    local ok, err = render(candidate, selected, follow, false, new_window)
+    local ok, err = render(candidate, selected, follow, nil, new_window)
     if not ok then
         return false, err
     end
-    if candidate ~= state.rows then
-        state.snapshot, state.rows, state.row_inputs = vim.deepcopy(snapshot), candidate, inputs
+    local previous = state.snapshot
+    local targets = state.tabline_agent_targets
+    if captured_targets then
+        targets = tabline_agent_targets(snapshot, captured_targets)
+    elseif
+        not previous
+        or previous.current_id ~= snapshot.current_id
+        or previous.agents_by_id ~= snapshot.agents_by_id
+    then
+        -- An initial/cached snapshot carries no live terminal identity.
+        targets = {}
+    end
+    -- Redrawing old rows must not attach old observations to a renamed or replaced job.
+    if candidate ~= state.rows or targets ~= state.tabline_agent_targets then
         local agents = {}
         for _, row in ipairs(candidate) do
+            local target = targets[row.agent_id]
             if
                 row.handle
                 and row.session_id == snapshot.current_id
                 and type(row.agent_name) == "string"
+                and target
+                and target.buf == row.bufnr
             then
                 agents[row.handle] = {
                     win = row.winid,
                     buf = row.bufnr,
+                    terminal = target.terminal,
                     name = row.agent_name,
                     status = row.agent_status,
                 }
             end
         end
+        state.tabline_agent_targets = targets
         if not vim.deep_equal(state.tabline_agents, agents) then
             state.tabline_agents = agents
             tabline.redraw_labels()
         end
+    end
+    if candidate ~= state.rows then
+        state.snapshot, state.rows, state.row_inputs = vim.deepcopy(snapshot), candidate, inputs
     end
     state.rendered_tab = state.tab
     state.selected_key = selected
@@ -1023,12 +1096,13 @@ request_refresh = function(options)
             queue_terminal_refresh()
         end
     end
-    local function done(snapshot)
+    local function done(snapshot, captured_targets)
         if not alive() then
             return
         end
         local called, committed, err = pcall(function()
-            local rendered, render_err = commit(snapshot, false, false, alive)
+            local rendered, render_err =
+                commit(snapshot, false, false, alive, captured_targets or {})
             if rendered and alive() then
                 notify_refresh_diagnostics(snapshot.diagnostics)
             end
@@ -1045,6 +1119,7 @@ request_refresh = function(options)
     end
     local async_options = vim.tbl_extend("force", {
         previous_snapshot = state.snapshot,
+        capture_current_agent_targets = capture_current_agent_targets,
         on_error = function(err)
             if not alive() then
                 return
@@ -1585,8 +1660,7 @@ local function expand_all()
 end
 
 local function move_header(direction)
-    save_view()
-    local current = selected_index(state.rows) or 1
+    local current = save_view() or selected_index(state.rows) or 1
     local target
     if direction > 0 then
         for index = current + 1, #state.rows do
@@ -1623,7 +1697,7 @@ local function move_header(direction)
         return true
     end
     local selected = state.rows[target].key
-    local ok, err = render(state.rows, selected, true, true)
+    local ok, err = render(state.rows, selected, true, target)
     if not ok then
         return false, err
     end
@@ -2035,15 +2109,36 @@ end
 function M.tabline_agent(session, tab, win, buf)
     local agent = state.tabline_agents[tab]
     if
-        agent
-        and M.is_open()
-        and state.tab == vim.api.nvim_get_current_tabpage()
-        and session == state.snapshot.current_id
-        and win == agent.win
-        and require("sess.terminal.views").live_buffer(buf) == agent.buf
+        not agent
+        or not M.is_open()
+        or state.tab ~= vim.api.nvim_get_current_tabpage()
+        or session ~= state.snapshot.current_id
+        or win ~= agent.win
     then
-        return agent.name, agent.status
+        return
     end
+    local terminal_views = require("sess.terminal.views")
+    buf = terminal_views.live_buffer(buf)
+    if buf ~= agent.buf or not valid_buffer(buf) then
+        return
+    end
+    local terminal = agent.terminal
+    if vim.bo[buf].buftype == "terminal" then
+        local job = vim.b[buf].terminal_job_id
+        if
+            not terminal
+            or not job
+            or job ~= terminal.job
+            or terminal.name ~= vim.api.nvim_buf_get_name(buf)
+            or terminal.workload ~= terminal_views.agent_workload_identity(buf, job)
+            or require("sess.agent.terminal_probe").job_exited(buf, job)
+        then
+            return
+        end
+    elseif terminal then
+        return
+    end
+    return agent.name, agent.status
 end
 
 -- Internal UI seam: report only an attached edge split in the current tab.

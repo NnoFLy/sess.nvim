@@ -312,7 +312,7 @@ function M.capture()
             name = tab_name.get(tab),
         }
 
-        entry.cwd = vim.fn.haslocaldir(-1, index) == 2 and vim.fn.getcwd(-1, index) or nil
+        entry.cwd = vim.fn.haslocaldir(-1, index) == 1 and vim.fn.getcwd(-1, index) or nil
 
         for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
             local config = vim.api.nvim_win_get_config(win)
@@ -320,13 +320,15 @@ function M.capture()
             if not is_session_excluded_window(win, buf) then
                 view.buffers[buf] = true
 
+                -- nvim_win_call changes window context, not the effective cwd.
+                local cwd = vim.fn.haslocaldir(win, index) == 1 and vim.fn.getcwd(win, index) or nil
                 local saved = vim.api.nvim_win_call(win, function()
                     return {
                         buf = buf,
                         view = vim.fn.winsaveview(),
                         width = vim.api.nvim_win_get_width(win),
                         height = vim.api.nvim_win_get_height(win),
-                        cwd = vim.fn.haslocaldir() == 1 and vim.fn.getcwd() or nil,
+                        cwd = cwd,
                     }
                 end)
 
