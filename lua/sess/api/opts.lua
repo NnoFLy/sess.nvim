@@ -27,6 +27,7 @@ local defaults = {
     },
     marks = { enabled = true, keymaps = { prefix = "<C-q>" } },
     terminal_icons = true,
+    terminal_follow_cwd = false,
     agent_programs = {},
     tabline = { enabled = true, show_agent_status = true },
     notifications = { enabled = true, done = true, blocked = true, refresh_interval = 1000 },
@@ -419,6 +420,10 @@ function M.setup(user_opts)
         return false, "terminal_icons must be boolean"
     end
 
+    if type(candidate.terminal_follow_cwd) ~= "boolean" then
+        return false, "terminal_follow_cwd must be boolean"
+    end
+
     local valid_integrations, integrations_err = validate_integrations(candidate.integrations)
     if not valid_integrations then
         return false, integrations_err
@@ -497,6 +502,10 @@ end
 
 function M.terminal_icons_enabled()
     return (configured or defaults).terminal_icons
+end
+
+function M.terminal_follow_cwd_enabled()
+    return (configured or defaults).terminal_follow_cwd
 end
 
 function M.tabline_agent_status_enabled()

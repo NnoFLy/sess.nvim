@@ -1,5 +1,6 @@
 local recovery = require("sess.terminal.agent_resume")
 local log = require("sess.log")
+local opts = require("sess.api.opts")
 local scope = require("sess.lifecycle.operation_scope")
 local path = require("sess.path")
 local state = require("sess.state")
@@ -292,6 +293,30 @@ local function active(association)
         and vim.fn.jobwait({ association.job }, 0)[1] == -1
 end
 
+local function follow_pane_cwd(buf, cwd)
+    -- :lcd expands environment variables even with file magic disabled.
+    if not opts.terminal_follow_cwd_enabled() or not path.is_absolute(cwd) or cwd:find("[%c$]") then
+        return
+    end
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+        pcall(vim.api.nvim_win_call, win, function()
+            -- nvim_win_call does not switch the process CWD to the target window's.
+            if vim.api.nvim_get_current_buf() ~= buf or vim.fn.getcwd(0, 0) == cwd then
+                return
+            end
+            -- The pane directory can disappear between the tmux reply and :lcd.
+            if vim.fn.isdirectory(cwd) ~= 1 then
+                return
+            end
+            vim.cmd.lcd({
+                args = { cwd },
+                magic = { file = false, bar = false },
+                mods = { noautocmd = true },
+            })
+        end)
+    end
+end
+
 local function watch_pane(buf, association, urgent)
     -- An exit check supersedes any pending poll, including an in-flight reply.
     local ticket = {}
@@ -345,6 +370,9 @@ local function watch_pane(buf, association, urgent)
             elseif urgent and not checked then
                 -- The tmux server may still be shutting down. Retry once.
                 watch_pane(buf, association)
+            end
+            if record and client_active and not association.exited then
+                follow_pane_cwd(buf, record.cwd)
             end
             if record and record.cwd and record.cwd ~= association.cwd then
                 association.cwd = record.cwd

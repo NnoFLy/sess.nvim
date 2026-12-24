@@ -211,6 +211,7 @@ require("sess").setup({
     worktree = { root = false }, -- false uses the sibling <repo>.worktrees directory
     marks = { enabled = true, keymaps = { prefix = "<C-q>" } },
     terminal_icons = true,
+    terminal_follow_cwd = false,
     tabline = { enabled = true, show_agent_status = true },
     notifications = {
         enabled = true,
@@ -326,6 +327,13 @@ integrations = {
 
 If `shell` is unset, Sess ignores both scripts. These settings apply only to
 new panes.
+
+Set `terminal_follow_cwd = true` in `require("sess").setup()` to use the tmux
+pane's directory in windows showing a live persistent terminal. After
+`cd ~/.config` in the shell, `:e <Tab>` in those windows completes from
+`~/.config`. Sess checks tmux about every half second and leaves the session
+root unchanged. No OSC 7 setup is needed. tmux may report a foreground
+program's directory instead of the shell's and cannot report remote paths.
 
 | Task | How |
 | --- | --- |

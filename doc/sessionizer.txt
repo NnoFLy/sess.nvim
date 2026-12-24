@@ -60,6 +60,7 @@ use the defaults below. Unknown options are rejected.
         hooks = {},
         marks = { enabled = true, keymaps = { prefix = "<C-q>" } },
         terminal_icons = true,
+        terminal_follow_cwd = false,
         tabline = { enabled = true, show_agent_status = true },
         notifications = {
             enabled = true,
@@ -1058,6 +1059,19 @@ To start a persistent terminal with |:Sess-term|, you need a current session
 and support for the options used by tmux 3.8. Leave tmux's global
 exit-unattached option off so workloads survive when the last client leaves.
 The smallest attached view determines the shared terminal size.
+
+terminal_follow_cwd is a boolean (default false). When true, Sess checks
+tmux pane_current_path about every half second and sets the local working
+directory in windows showing the live persistent terminal. After a shell cd,
+:edit and its completion use the pane directory. As with |:lcd|, the local
+directory stays with the window when you switch buffers.
+
+Sess does not fire DirChanged autocmds, change the tab-local or global working
+directory or the session root, or follow directories in built-in |:terminal|
+buffers. No OSC 7 setup is required. tmux may report a foreground program's
+local directory instead of the shell's and cannot report remote shell paths.
+Sess skips missing or invalid directories and paths containing control
+characters or a literal dollar sign.
 
 integrations.tmux.server_name selects the socket name, as in `tmux -L name`.
 Names may contain letters, digits, dots, underscores and hyphens; . and ..
