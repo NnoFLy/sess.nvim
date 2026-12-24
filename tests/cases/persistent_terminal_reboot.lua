@@ -173,6 +173,7 @@ end)
         "could not restore 2 terminals: select the original tmux socket to recover this terminal",
         "could not restore terminal " .. ("f"):rep(32) .. ": the Sess session device changed",
     })
+    fixture.equal(other_device, assert(recovery.read()).entries[("f"):rep(32)])
 
     add_pre_reboot_shell(restored, "1")
     add_pre_reboot_shell(restored, "2")
