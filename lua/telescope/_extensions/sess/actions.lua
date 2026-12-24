@@ -737,9 +737,9 @@ function M.unload_session(prompt_bufnr)
 end
 
 ---@param prompt_bufnr number
+---@param value Sess.TelescopeSessionEntry|nil
 ---@return nil
-function M.mark_session(prompt_bufnr)
-    local value = selected_value()
+function M.mark_session(prompt_bufnr, value)
     local session_id = value and value.id
     if not session_id then
         return
@@ -776,6 +776,10 @@ function M.mark_session(prompt_bufnr)
         if not active() then
             return
         end
+        if err == "mark cancelled" then
+            finish_action(prompt_bufnr, picker, "Cancelled")
+            return
+        end
         if not report_result(picker, ok, err, diagnostics) then
             finish_action(prompt_bufnr, picker, "Failed")
             return
@@ -809,37 +813,36 @@ function M.toggle_pin_session(prompt_bufnr)
     refresh(prompt_bufnr, nil, key)
 end
 
----@param prompt_bufnr number
----@return nil
-function M.unmark_session(prompt_bufnr)
-    local value = selected_value()
-    local id = value and value.id
-    if not id then
-        return
+function M.clear_selected_mark(prompt_bufnr, value)
+    local entry = value and value.provider == "mark" and value.data
+    if not entry then
+        return nil
     end
-    local _, _, entries = api.session.list_marks()
-    local mark
-    for _, entry in ipairs(entries or {}) do
-        if entry.id == id then
-            mark = entry.mark
-            break
-        end
-    end
-    if not mark then
-        return
-    end
-    local picker, started = begin_action(prompt_bufnr)
+    local picker, started, token = begin_action(prompt_bufnr)
     if not started then
-        return
+        return nil
     end
-    local key = selection.key(value)
-    local ok, err, _, diagnostics = api.session.clear_mark(mark)
-    if not report_result(picker, ok, err, diagnostics) then
+    local owner = entry.session.metadata.name
+    local confirmed =
+        vim.fn.confirm("Clear mark @" .. entry.mark .. " on " .. owner .. "?", "&Yes\n&No", 2)
+    if not action_is_current(prompt_bufnr, picker, token) then
+        return nil
+    end
+    if confirmed ~= 1 then
+        finish_action(prompt_bufnr, picker, "Cancelled")
+        return nil
+    end
+
+    local item, lookup_err = resolve_session(entry.session)
+    if not item then
+        report_result(picker, false, lookup_err)
         finish_action(prompt_bufnr, picker, "Failed")
-        return
+        return false
     end
-    finish_action(prompt_bufnr, picker, "Done")
-    refresh(prompt_bufnr, nil, key)
+    local ok, err, _, diagnostics = api.session.clear_mark(entry.mark, { expected_id = entry.id })
+    local success = report_result(picker, ok, err, diagnostics)
+    finish_action(prompt_bufnr, picker, success and "Done" or "Failed")
+    return success
 end
 
 function M.rename_session(prompt_bufnr)

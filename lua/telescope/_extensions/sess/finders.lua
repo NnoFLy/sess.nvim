@@ -467,7 +467,6 @@ local function build_new_finder(
                     id = nil,
                     directory = true,
                     path = entry.path,
-                    prompt = entry.prompt,
                     metadata = {
                         name = entry.name,
                         cwd = entry.path,

@@ -175,17 +175,11 @@ local function is_transient_only_buffer(buf)
 end
 
 local function is_session_excluded_buffer(buf)
-    return M.is_ui2_buffer(buf)
-        or vim.b[buf].sess_mark_window
-        or M.is_transient_buffer(buf)
-        or is_transient_only_buffer(buf)
+    return M.is_ui2_buffer(buf) or M.is_transient_buffer(buf) or is_transient_only_buffer(buf)
 end
 
-local function is_session_excluded_window(win, buf)
-    return M.is_ui2_window(win)
-        or vim.w[win].sess_mark_window
-        or (buf and vim.b[buf].sess_mark_window)
-        or M.is_transient_window(win)
+local function is_session_excluded_window(win)
+    return M.is_ui2_window(win) or M.is_transient_window(win)
 end
 
 local function is_editing_window(win, tab)
@@ -197,9 +191,7 @@ local function is_editing_window(win, tab)
         return false
     end
     local config = vim.api.nvim_win_get_config(win)
-    return config.relative == ""
-        and not config.external
-        and not is_session_excluded_window(win, vim.api.nvim_win_get_buf(win))
+    return config.relative == "" and not config.external and not is_session_excluded_window(win)
 end
 
 local function remember_editing_window(tab, win)
@@ -317,7 +309,7 @@ function M.capture()
         for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
             local config = vim.api.nvim_win_get_config(win)
             local buf = vim.api.nvim_win_get_buf(win)
-            if not is_session_excluded_window(win, buf) then
+            if not is_session_excluded_window(win) then
                 view.buffers[buf] = true
 
                 -- nvim_win_call changes window context, not the effective cwd.
@@ -540,7 +532,7 @@ function M.hide()
         if
             valid
             and (config.relative ~= "" or config.external)
-            and not is_session_excluded_window(win, vim.api.nvim_win_get_buf(win))
+            and not is_session_excluded_window(win)
         then
             local closed, err = close_window(win)
             if not closed then
@@ -573,7 +565,7 @@ function M.hide()
         if
             config.relative == ""
             and not config.external
-            and not is_session_excluded_window(win, vim.api.nvim_win_get_buf(win))
+            and not is_session_excluded_window(win)
         then
             keep = win
             break
@@ -583,10 +575,7 @@ function M.hide()
     if keep then
         vim.api.nvim_set_current_win(keep)
         for _, win in ipairs(vim.api.nvim_tabpage_list_wins(current_tab)) do
-            if
-                win ~= keep
-                and not is_session_excluded_window(win, vim.api.nvim_win_get_buf(win))
-            then
+            if win ~= keep and not is_session_excluded_window(win) then
                 local closed, err = close_window(win)
                 if not closed then
                     error(err)

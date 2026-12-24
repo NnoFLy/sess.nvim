@@ -14,8 +14,6 @@ local actions = {
     { "rename", "Rename session", "rename" },
     { "unload", "Safely unload session (Save/Discard/Cancel; Stop/Cancel)", "row" },
     { "delete", "Delete stored session (confirmation)", "row" },
-    { "set_mark", "Assign mark (a-z, 0-9)", "row" },
-    { "clear_mark", "Clear assigned mark (no-op if none)", "clear" },
     { "toggle_pin", "Toggle pin", "row" },
     { "copy_path", "Copy full session cwd to + register", "row" },
     { "focus_agent", "Focus agent without switching sessions", "focus" },
@@ -94,7 +92,6 @@ function M.show(context)
         row = context.row_reason,
         rename = context.row_reason or context.rename_reason,
         focus = context.focus_reason,
-        clear = context.clear_reason,
     }
     for _, action in ipairs(actions) do
         local name, description, condition, alias = unpack(action, 1, 4)

@@ -4,9 +4,14 @@ local root = assert(vim.env.SESS_PROBE_ROOT)
 vim.o.columns, vim.o.lines = 240, 45
 local api = require("sess.api")
 local storage = require("sess.storage")
-assert(
-    require("sess").setup({ store_path = root .. "/store", auto_resume = false, auto_save = false })
-)
+local configured = root .. "/configured-project"
+vim.fn.mkdir(configured, "p")
+assert(require("sess").setup({
+    store_path = root .. "/store",
+    paths = { configured },
+    auto_resume = false,
+    auto_save = false,
+}))
 require("sess.ui.command").setup()
 local frontend, other, deleted = root .. "/frontend", root .. "/other", root .. "/deleted"
 vim.fn.mkdir(frontend, "p")
@@ -104,6 +109,22 @@ local function select_provider(provider)
 end
 
 local steps = coroutine.create(function()
+    open("Sess configured-project")
+    expect(1, "configured-project")
+    wait_for(function()
+        local row = picker():get_selection()
+        return row and row.value.directory and row.value.path == configured
+    end, "configured directory did not appear in Sessions search")
+    press("<CR>")
+    wait_for(function()
+        local current = api.state.current()
+        return current and current.metadata.cwd == configured
+    end, "Enter did not create and load a session for the configured directory")
+    local found, err, saved = api.session.get_by_path(configured)
+    assert(found, err)
+    assert(saved and saved.id == api.state.current().id)
+    assert(api.session.load(other_session.id))
+
     open("Sess frntend")
     expect(1, "frntend")
     wait_for(function()
@@ -303,7 +324,7 @@ local steps = coroutine.create(function()
     end, "context help did not open")
     local help = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
     assert(help:find("ss:  term:  ws:  trash:  agent:  mark:", 1, true))
-    assert(help:find("Edit marks", 1, true))
+    assert(help:find("Clear selected mark", 1, true))
     assert(vim.fn.mode() == "n", "help opened in Insert mode")
     press("q")
     expect(6, "a")
@@ -343,6 +364,23 @@ local steps = coroutine.create(function()
     wait_for(function()
         return api.state.current() and api.state.current().id == other_session.id
     end, "mark activation did not load the refreshed target")
+
+    open("Sess mark: a")
+    expect(6, "a")
+    select_provider("mark")
+    local confirm_mark = vim.fn.confirm
+    vim.fn.confirm = function(question)
+        assert(question:find("Clear mark @a", 1, true))
+        return 1
+    end
+    press("<C-d>")
+    vim.fn.confirm = confirm_mark
+    expect(6, "a")
+    wait_for(function()
+        return not api.session.get_by_mark("a") and picker().manager:num_results() == 0
+    end, "cleared mark remained in the picker")
+    press("<Esc>")
+    press("<Esc>")
 
     assert(api.session.load(other_session.id))
     open("Sess agent: status=working")

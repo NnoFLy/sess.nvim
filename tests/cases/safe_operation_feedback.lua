@@ -33,7 +33,11 @@ package.loaded["telescope.finders"] = {
     end,
 }
 package.loaded["telescope.config"] = {
-    values = { generic_sorter = function() return {} end },
+    values = {
+        generic_sorter = function()
+            return {}
+        end,
+    },
 }
 
 local actions = require("telescope._extensions.sess.actions")
@@ -75,7 +79,7 @@ local mark_callback
 vim.ui.input = function(_, callback)
     mark_callback = callback
 end
-actions.mark_session(1)
+actions.mark_session(1, renamed)
 actions.on_picker_close(picker)
 mark_callback("z")
 local marks_ok, marks_err, marks = api.session.list_marks()

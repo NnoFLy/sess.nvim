@@ -1,74 +1,69 @@
 local api = require("sess.api")
-local sess = require("sess")
+local messages = {}
+vim.notify = function(message)
+    messages[#messages + 1] = message
+end
+vim.keymap.set("n", "<C-Q>z", "<Nop>")
+fixture.setup()
 
-assert(sess.setup({
-    store_path = fixture.root .. "/store",
-    auto_resume = false,
-    auto_save = false,
-    keymap = { edit_marks = "<C-e>" },
-    marks = { keymaps = { prefix = "gm", set_mark = "s", edit_marks = "e" } },
-}))
+assert(vim.fn.maparg("<C-q>", "n") == "")
+assert(vim.fn.maparg("<C-q><C-e>", "n") == "")
+assert(vim.fn.maparg("<C-q>z", "n") == "<Nop>")
+assert(vim.fn.maparg("<C-q>a", "i") == "")
 
-local first_ok, first_err, first =
-    api.session.create(fixture.directory("first"), { name = "first" })
+local first_ok, first_err, first = api.session.create(fixture.directory("first"))
 assert(first_ok, first_err)
-local second_ok, second_err, second =
-    api.session.create(fixture.directory("second"), { name = "second" })
+local second_ok, second_err, second = api.session.create(fixture.directory("second"))
 assert(second_ok, second_err)
 assert(api.session.set_mark(first, "a"))
+assert(api.session.set_mark(second, "7"))
 assert(api.session.load(second))
 
 local function feed(keys)
-    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(keys, true, false, true), "xt", false)
-    vim.wait(10)
+    vim.api.nvim_feedkeys(vim.keycode(keys), "xt", false)
 end
 
-local getcharstr = vim.fn.getcharstr
-local function input(value)
-    vim.fn.getcharstr = function()
-        return value
-    end
-end
-
-input("a")
-feed("gm")
+feed("<C-q>a")
 assert(api.state.current().id == first.id)
+feed("<C-q>7")
+assert(api.state.current().id == second.id)
+feed("<C-q>x")
+assert(api.state.current().id == second.id)
+assert(not api.session.get_by_mark("x"))
+assert(
+    vim.wait(100, function()
+        return vim.tbl_contains(messages, "[sess.nvim] mark not found: @x")
+    end),
+    vim.inspect(messages)
+)
 
-input("b")
-feed("gms")
-local marked_ok, marked_err, marked = api.session.get_by_mark("b")
-assert(marked_ok, marked_err)
-assert(marked.id == first.id)
-
-vim.fn.getcharstr = function()
-    error("edit mapping should not read another key")
-end
-feed("gme")
-assert(vim.api.nvim_win_get_config(vim.api.nvim_get_current_win()).relative ~= "")
-feed("<Esc>")
-
-input("e")
-feed("gm")
-assert(vim.api.nvim_win_get_config(vim.api.nvim_get_current_win()).relative ~= "")
-feed("<Esc>")
-
-vim.fn.getcharstr = getcharstr
+fixture.startup([[
+check(function()
+    local opts = require("sess.api").opts
+    local ok, err = opts.setup({ marks = { keymaps = { prefix = "" } } })
+    assert(not ok and err:find("marks.keymaps.prefix", 1, true))
+    assert(opts.setup({
+        store_path = vim.fn.getcwd() .. "/custom",
+        auto_resume = false,
+        marks = { keymaps = { prefix = "gm" } },
+    }))
+    assert(vim.fn.maparg("<C-q>a", "n") == "")
+    assert(vim.fn.maparg("gma", "n", false, true).desc == "Sess: jump to mark @a")
+end)
+]])
 
 fixture.startup([[
 check(function()
     local api = require("sess.api")
-    vim.keymap.set("n", "<C-q>", "<Nop>")
     assert(api.opts.setup({
         store_path = vim.fn.getcwd() .. "/disabled",
         auto_resume = false,
         marks = { enabled = false },
     }))
-    assert(api.opts.get().marks.enabled == false)
-    assert(vim.fn.maparg("<C-q>", "n") == "<Nop>")
-    assert(vim.fn.maparg("<C-q><C-q>", "n") == "")
-    assert(vim.fn.maparg("<C-q><C-e>", "n") == "")
+    assert(vim.fn.maparg("<C-q>a", "n") == "")
     local ok, err, session = api.session.create(vim.fn.getcwd())
     assert(ok, err)
     assert(api.session.set_mark(session, "a"))
+    assert(api.session.load("@a"))
 end)
 ]])

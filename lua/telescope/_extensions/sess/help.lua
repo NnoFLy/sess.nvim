@@ -227,7 +227,11 @@ local function action_rows(kind, mappings, options, value, context, provider)
     if provider and context ~= "ws" then
         rows[1] = shared(provider.action, "<CR>")
         if context == "mark" then
-            rows[2] = shared("Edit marks", "<C-e>")
+            rows[2] = value
+                    and value.provider == "mark"
+                    and value.data
+                    and shared("Clear selected mark (confirm)", "<C-d>")
+                or shared("Clear selected mark (unavailable)")
         elseif context == "term" then
             rows[2] = shared("Remove current-session persistent terminal (confirm)", "<C-d>")
         elseif context == "wt" then
@@ -462,9 +466,11 @@ local function close_popup(prompt_bufnr, resume_insert)
     end
 end
 
-function M.show(prompt_bufnr, kind, mappings, options, context, provider)
+function M.show(prompt_bufnr, kind, mappings, options, context, provider, value)
     close_popup(prompt_bufnr)
-    local value = selected_value()
+    if not context then
+        value = selected_value()
+    end
     local max_width = math.min(68, math.max(1, vim.o.columns - 4))
     local lines, section_headings =
         M.lines(kind, mappings, options, value, max_width, context, provider)

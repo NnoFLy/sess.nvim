@@ -36,7 +36,6 @@ end
 local row_reason = "cursor is not on a session/agent row"
 local lines, buf = show({
     row_reason = row_reason,
-    clear_reason = row_reason,
     focus_reason = row_reason,
     mode = "agents",
 })
@@ -63,20 +62,21 @@ fixture.equal(origin, vim.api.nvim_get_current_win())
 -- Distinct restrictions stay attached to their own group; available actions
 -- retain their catalog order rather than being sorted by key or reason.
 lines = show({
-    clear_reason = "session has no mark",
+    rename_reason = "open the tab before renaming it",
     focus_reason = "agent session is not current",
     mode = "tabs",
 })
 unavailable = find(lines, "UNAVAILABLE", true)
 assert(find(lines, "<CR>") < find(lines, "<Tab>"))
 assert(find(lines, "<2-LeftMouse>") < unavailable)
-assert(unavailable < find(lines, "  ▸ session has no mark", true))
-assert(find(lines, "session has no mark") < find(lines, "um"))
-assert(find(lines, "um") < find(lines, "agent session is not current"))
-assert(find(lines, "agent session is not current") < find(lines, "<C-o>"))
+local rename_heading = find(lines, "  ▸ open the tab before renaming it", true)
+local rename = find(lines, "Rename selected tab or session")
+local focus_heading = find(lines, "  ▸ agent session is not current", true)
+assert(unavailable < rename_heading and rename_heading < rename)
+assert(rename < focus_heading and focus_heading < find(lines, "<C-o>"))
 assert(help.close())
 
--- Pending state overrides row/mark/focus restrictions with one shared reason.
+-- Pending state overrides row/rename/focus restrictions with one shared reason.
 lines = show({ busy = true, row_reason = row_reason, mode = "agents" })
 unavailable = find(lines, "UNAVAILABLE", true)
 local busy_heading = find(lines, "  ▸ action/refresh in progress", true)

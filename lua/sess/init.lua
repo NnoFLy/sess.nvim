@@ -1,11 +1,4 @@
 return {
-    set_mark = function(...)
-        return require("sess.ui.marks").set_mark(...)
-    end,
-    goto_mark = function(...)
-        return require("sess.ui.marks").goto_mark(...)
-    end,
-
     next_session = function()
         return require("sess.ui.sidebar").next_session()
     end,

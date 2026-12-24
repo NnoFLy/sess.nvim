@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Breaking:** Manage marks with `:Sess mark`, `:Sess load @a`, `:Sess unmark`,
+  or the Telescope picker. The mark popup, its assign/edit shortcuts, and
+  sidebar mark actions are gone, along with their configuration and Lua helpers.
+  `<C-q><mark>` still jumps directly to a saved mark. Before upgrading, remove
+  `marks.keymaps.set_mark`, `marks.keymaps.edit_marks`, `sidebar.keymaps.set_mark`,
+  and `sidebar.keymaps.clear_mark` if configured; setup rejects these options.
+  Saved marks are unchanged.
+
 - **Breaking:** `auto_resume = true` now restores workspaces by directory.
   Bare launches use the working directory at `setup()`; a single directory
   argument uses the directory opened. Workspaces remember active sessions,

@@ -495,6 +495,25 @@ fixture.equal(closed_refreshes, wt_picker.refresh_count)
 vim.system = system
 worktree.origin = original_origin
 
+-- Telescope's global entry can outlive the local selection after a query change.
+local marks_picker, marks_keys = open_picker("mark: no match")
+_G.hydration_picker = marks_picker
+marks_picker.get_selection = function()
+    return nil
+end
+selected =
+    { value = { provider = "mark", data = { mark = "a", id = session.id, session = session } } }
+local api = require("sess.api")
+assert(api.session.set_mark(session, "a"))
+local prompted = false
+vim.fn.confirm = function()
+    prompted = true
+    return 1
+end
+marks_keys.i["<C-d>"]()
+assert(not prompted)
+assert(api.session.get_by_mark("a"))
+
 for _, item in ipairs(picker_instances) do
     if vim.api.nvim_win_is_valid(item.prompt_win) then
         vim.api.nvim_win_close(item.prompt_win, true)

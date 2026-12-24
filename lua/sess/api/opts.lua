@@ -1,6 +1,5 @@
 local M = {}
 
-local window = require("sess.ui.window")
 local program_status_token = require("sess.agent.program_status_token")
 
 local loaded = false
@@ -26,15 +25,7 @@ local defaults = {
             restore_on_reboot = true,
         },
     },
-    marks = {
-        enabled = true,
-        keymaps = {
-            prefix = "<C-q>",
-            set_mark = "<C-q>",
-            edit_marks = "<C-e>",
-        },
-    },
-    mark_window = window.defaults(),
+    marks = { enabled = true, keymaps = { prefix = "<C-q>" } },
     terminal_icons = true,
     agent_programs = {},
     tabline = { enabled = true, show_agent_status = true },
@@ -58,8 +49,6 @@ local defaults = {
             rename = "rr",
             unload = "uu",
             delete = "dd",
-            set_mark = "<C-b>",
-            clear_mark = "um",
             toggle_pin = "p",
             copy_path = "yp",
             focus_agent = "<C-o>",
@@ -71,8 +60,31 @@ local defaults = {
     },
 }
 
-local function keycode(value)
-    return vim.api.nvim_replace_termcodes(value, true, false, true)
+local function validate_marks(marks)
+    if type(marks) ~= "table" then
+        return false, "marks must be a table"
+    end
+    for name in pairs(marks) do
+        if defaults.marks[name] == nil then
+            return false, "unknown marks option: " .. tostring(name)
+        end
+    end
+    if type(marks.enabled) ~= "boolean" then
+        return false, "marks.enabled must be boolean"
+    end
+    if type(marks.keymaps) ~= "table" then
+        return false, "marks.keymaps must be a table"
+    end
+    for name in pairs(marks.keymaps) do
+        if name ~= "prefix" then
+            return false, "unknown marks.keymaps option: " .. tostring(name)
+        end
+    end
+    local prefix = marks.keymaps.prefix
+    if type(prefix) ~= "string" or vim.keycode(prefix) == "" or prefix:find("\0", 1, true) then
+        return false, "marks.keymaps.prefix must be a non-empty key specification"
+    end
+    return true
 end
 
 local function validate_sidebar_keymaps(sidebar)
@@ -286,46 +298,6 @@ local function validate_integrations(integrations)
     return true
 end
 
-local function validate_marks(marks)
-    if type(marks) ~= "table" then
-        return false, "marks must be a table"
-    end
-    for name in pairs(marks) do
-        if defaults.marks[name] == nil then
-            return false, "unknown marks option: " .. tostring(name)
-        end
-    end
-    if type(marks.enabled) ~= "boolean" then
-        return false, "marks.enabled must be boolean"
-    end
-    if type(marks.keymaps) ~= "table" then
-        return false, "marks.keymaps must be a table"
-    end
-
-    local seen = {}
-    for name in pairs(marks.keymaps) do
-        if defaults.marks.keymaps[name] == nil then
-            return false, "unknown marks.keymaps option: " .. tostring(name)
-        end
-    end
-    for _, name in ipairs({ "prefix", "set_mark", "edit_marks" }) do
-        local value = marks.keymaps[name]
-        local normalized = type(value) == "string" and keycode(value)
-        if not normalized or normalized == "" or value:find("\0", 1, true) then
-            return false, "marks.keymaps." .. name .. " must be a non-empty key specification"
-        end
-        if name ~= "prefix" then
-            if seen[normalized] then
-                return false,
-                    "marks.keymaps entries conflict: " .. seen[normalized] .. " and " .. name
-            end
-            seen[normalized] = name
-        end
-    end
-
-    return true
-end
-
 function M.validate_hooks(hooks)
     if type(hooks) ~= "table" then
         return false, "hooks must be a table"
@@ -359,33 +331,19 @@ function M.setup(user_opts)
             "smart_auto_load was removed; use auto_resume = false to disable workspace resume"
     end
     for name in pairs(user_opts) do
-        if defaults[name] == nil and name ~= "keymap" then
+        if defaults[name] == nil then
             return false, "unknown option: " .. tostring(name)
         end
     end
 
-    local legacy_keymap = user_opts.keymap
-    if legacy_keymap ~= nil and type(legacy_keymap) ~= "table" then
-        return false, "keymap must be a table"
-    end
-    -- The popup's legacy open key is the fallback for both keymap options.
-    local legacy_open = vim.tbl_get(user_opts, "mark_window", "keymap", "open")
-    local ok, candidate = pcall(
-        vim.tbl_deep_extend,
-        "force",
-        vim.deepcopy(defaults),
-        { marks = { keymaps = { edit_marks = legacy_open } } },
-        { marks = { keymaps = legacy_keymap } },
-        user_opts
-    )
+    local ok, candidate = pcall(vim.tbl_deep_extend, "force", vim.deepcopy(defaults), user_opts)
     if not ok then
         return false, tostring(candidate)
     end
-    candidate.keymap = nil
 
-    local valid_window, window_err = window.validate(candidate.mark_window)
-    if not valid_window then
-        return false, window_err
+    local valid_marks, marks_err = validate_marks(candidate.marks)
+    if not valid_marks then
+        return false, marks_err
     end
 
     local valid_sidebar, sidebar_err = validate_sidebar(candidate.sidebar)
@@ -416,11 +374,6 @@ function M.setup(user_opts)
     local valid_notifications, notifications_err = validate_notifications(candidate.notifications)
     if not valid_notifications then
         return false, notifications_err
-    end
-
-    local valid_marks, marks_err = validate_marks(candidate.marks)
-    if not valid_marks then
-        return false, marks_err
     end
 
     for _, name in ipairs({ "paths", "exclude_filetypes" }) do
@@ -497,14 +450,6 @@ function M.setup(user_opts)
         return false, storage_err
     end
 
-    if candidate.marks.enabled then
-        local installed, install_err =
-            require("sess.ui.marks").setup_keymap(candidate.marks.keymaps)
-        if not installed then
-            return false, install_err
-        end
-    end
-
     configured = candidate
     loaded = true
     require("sess.ui.sidebar").configure(candidate.sidebar, candidate.integrations.git.enabled)
@@ -513,11 +458,21 @@ function M.setup(user_opts)
     end
     require("sess.autocmd").setup(candidate)
 
+    local diagnostics = {}
+    if candidate.marks.enabled then
+        local mapped, mapping_err =
+            pcall(require("sess.ui.marks").map_jumps, candidate.marks.keymaps.prefix)
+        if not mapped then
+            diagnostics[#diagnostics + 1] = "Could not install mark shortcuts: "
+                .. tostring(mapping_err)
+        end
+    end
     if retention == false then
-        return true, nil, {}
+        return true, nil, diagnostics
     end
 
-    local cleaned, cleanup_err, removed, diagnostics = storage.cleanup_trash(retention)
+    local cleaned, cleanup_err, removed, cleanup_diagnostics = storage.cleanup_trash(retention)
+    vim.list_extend(diagnostics, cleanup_diagnostics)
     if not cleaned then
         diagnostics[#diagnostics + 1] = ("Trash cleanup stopped after removing %d session(s): %s"):format(
             removed,

@@ -56,13 +56,6 @@ current("fresh")
 fixture.equal("fresh", name())
 first("very late")
 fixture.equal("fresh", name())
-key("<C-b>")
-old = callback
-assert(sidebar.close())
-open()
-old("z")
-local _, _, entries = api.session.list_marks()
-fixture.equal({}, entries)
 
 -- A disappearing active target is rejected even if its stored record survives.
 key("rr")
@@ -93,19 +86,7 @@ end
 callback("throw")
 api.session.rename = original_rename
 assert(sidebar.refresh())
-key("<C-b>")
-callback("INVALID")
-assert(sidebar.refresh())
-
--- Replacement confirmation cannot mutate after the sidebar has closed.
-assert(api.session.set_mark(item.id, "a"))
-key("<C-b>")
-vim.fn.confirm = function()
-    assert(sidebar.close())
-    return 1
-end
-callback("a")
-fixture.equal("fresh", name())
+assert(sidebar.close())
 
 -- Late async refresh completion cannot overwrite a reopened instance.
 local refresh_done

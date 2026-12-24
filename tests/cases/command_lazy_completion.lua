@@ -26,7 +26,6 @@ fixture.equal({
     "sess.api.opts",
     "sess.ui.command",
     "sess.ui.picker_query",
-    "sess.ui.window",
 }, loaded)
 assert(telescope_attempts == 0)
 

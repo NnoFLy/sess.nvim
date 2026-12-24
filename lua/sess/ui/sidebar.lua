@@ -6,7 +6,6 @@ local icons = require("sess.ui.icons")
 local log = require("sess.log")
 local path = require("sess.path")
 local display = require("sess.ui.display")
-local marks = require("sess.ui.marks")
 local help = require("sess.ui.sidebar_help")
 local tabline = require("sess.ui.tabline")
 local runtime = require("sess.state")
@@ -1365,11 +1364,7 @@ local function run_action(start, switch)
         end
         notify_diagnostics(diagnostics)
         if ok == false then
-            if
-                err == "unload cancelled"
-                or err == "delete cancelled"
-                or err == "mark cancelled"
-            then
+            if err == "unload cancelled" or err == "delete cancelled" then
                 log.info(err)
             else
                 log.error("sidebar: " .. tostring(err))
@@ -1487,12 +1482,11 @@ local function focus_agent()
     end)
 end
 
-local function prompt_action(kind)
-    local row = selected_row()
+local function prompt_session_rename(row)
     if not row then
         return false
     end
-    return run_action(function(finish, alive)
+    return run_action(function(finish)
         local session, err = live_session(row.session_id)
         if not session then
             finish(function()
@@ -1502,9 +1496,8 @@ local function prompt_action(kind)
         end
         local name = session.metadata.name
         vim.ui.input({
-            prompt = kind == "rename" and ('Rename "' .. name .. '": ')
-                or ('Mark "' .. name .. '" (a-z, 0-9): '),
-            default = kind == "rename" and name or nil,
+            prompt = 'Rename "' .. name .. '": ',
+            default = name,
         }, function(value)
             finish(function()
                 local trimmed = value ~= nil and vim.trim(value) or ""
@@ -1515,16 +1508,7 @@ local function prompt_action(kind)
                 if not target then
                     return false, target_err
                 end
-                if kind == "rename" then
-                    return api().session.rename(target.id, trimmed)
-                end
-                local mark, parse_err = marks.parse(value)
-                if not mark then
-                    return false, parse_err
-                end
-                return marks.assign(target.id, mark, function()
-                    return alive() and live_session(target.id) ~= nil
-                end)
+                return api().session.rename(target.id, trimmed)
             end)
         end)
     end)
@@ -1555,27 +1539,10 @@ local function delete_session()
     end)
 end
 
-local function clear_mark()
-    return session_action(function(session)
-        local ok, err, entries, diagnostics = api().session.list_marks()
-        if not ok then
-            return false, err, nil, diagnostics
-        end
-        for _, entry in ipairs(entries or {}) do
-            if entry.id == session.id then
-                local cleared, clear_err, item, values =
-                    api().session.clear_mark(entry.mark, { expected_id = session.id })
-                return cleared, clear_err, item, vim.list_extend(diagnostics or {}, values or {})
-            end
-        end
-        return nil
-    end)
-end
-
 local function rename_selected()
     local row = selected_row()
     if not row or row.kind ~= "tab" then
-        return prompt_action("rename")
+        return prompt_session_rename(row)
     end
     if not row.handle then
         report_error("open the tab before renaming it")
@@ -1847,10 +1814,6 @@ local function install_mappings()
         end)
     end)
     map("delete", delete_session)
-    map("set_mark", function()
-        return prompt_action("mark")
-    end)
-    map("clear_mark", clear_mark)
     map("toggle_pin", function()
         return session_action(function(session)
             return api().session.toggle_pin(session.id)
@@ -1878,9 +1841,6 @@ local function install_mappings()
         local parked_tab = row and row.kind == "tab" and not row.handle
         help.show({
             row_reason = reason,
-            clear_reason = reason
-                or (not (state.snapshot.marks_by_id or {})[row.session_id] and "session has no mark")
-                or nil,
             rename_reason = parked_tab and "open the tab before renaming it" or nil,
             focus_reason = reason
                 or (not row.agent_id and "select an agent row")

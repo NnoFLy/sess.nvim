@@ -17,7 +17,12 @@ assert(marked_ok, marked_err)
 fixture.equal(first.id, marked.id)
 assert(#diagnostics == 0)
 local _, _, listed_marks = api.session.list_marks()
-fixture.equal({ "s" }, vim.tbl_map(function(entry) return entry.mark end, listed_marks))
+fixture.equal(
+    { "s" },
+    vim.tbl_map(function(entry)
+        return entry.mark
+    end, listed_marks)
+)
 
 local rejected, conflict = api.session.set_mark(second, "s")
 assert(not rejected and conflict:match("already assigned"))
@@ -45,7 +50,10 @@ assert(vim.uv.fs_symlink(outside_marks, mark_path))
 local linked_marks, linked_err = storage.read_marks()
 assert(not linked_marks and tostring(linked_err):match("regular file"), tostring(linked_err))
 local linked_write, linked_write_err = storage.write_marks({})
-assert(not linked_write and tostring(linked_write_err):match("regular file"), tostring(linked_write_err))
+assert(
+    not linked_write and tostring(linked_write_err):match("regular file"),
+    tostring(linked_write_err)
+)
 fixture.equal(outside_content, vim.fn.readfile(outside_marks))
 assert(vim.uv.fs_unlink(mark_path))
 local dangling_target = fixture.root .. "/missing_marks.json"
@@ -53,7 +61,10 @@ assert(vim.uv.fs_symlink(dangling_target, mark_path))
 local dangling_marks, dangling_err = storage.read_marks()
 assert(not dangling_marks and tostring(dangling_err):match("regular file"), tostring(dangling_err))
 local dangling_write, dangling_write_err = storage.write_marks({})
-assert(not dangling_write and tostring(dangling_write_err):match("regular file"), tostring(dangling_write_err))
+assert(
+    not dangling_write and tostring(dangling_write_err):match("regular file"),
+    tostring(dangling_write_err)
+)
 assert(vim.uv.fs_unlink(mark_path))
 assert(storage.write_marks(marks))
 
@@ -69,44 +80,22 @@ assert(vim.fn.getcompletion("Sess load @", "cmdline")[1] == nil)
 assert(vim.fn.getcompletion("Sess unmark @", "cmdline")[1] == nil)
 assert(not api.session.set_mark(second, "S"))
 
-assert(api.session.set_mark(first, "x", { replace = true }))
-assert(api.session.load(second))
-assert(require("sess").goto_mark("@x"))
-fixture.equal(first.id, api.state.current().id)
-local getcharstr = vim.fn.getcharstr
-vim.fn.getcharstr = function() return "x" end
-assert(require("sess").goto_mark())
-vim.fn.getcharstr = getcharstr
-local notify = vim.notify
-vim.notify = function() end
-assert(not require("sess").goto_mark("xy"))
-vim.notify = notify
-
-local messages = {}
-vim.notify = function(message, level)
-    messages[#messages + 1] = { message = message, level = level }
-end
-assert(require("sess").goto_mark("m"))
-vim.notify = notify
-fixture.equal({
-    { message = "[sess.nvim] Created mark @m on current session", level = vim.log.levels.INFO },
-}, messages)
-local created_ok, created_err, created = api.session.get_by_mark("m")
-assert(created_ok, created_err)
-fixture.equal(first.id, created.id)
-
-vim.fn.getcharstr = function() return "n" end
-assert(require("sess").set_mark())
-vim.fn.getcharstr = getcharstr
-local marked_current_ok, marked_current_err, marked_current = api.session.get_by_mark("n")
-assert(marked_current_ok, marked_current_err)
-fixture.equal(first.id, marked_current.id)
-
+assert(api.session.load(first))
 local events = {}
 vim.api.nvim_create_autocmd("User", {
     pattern = { "SessMarked", "SessUnmarked" },
-    callback = function(event) events[#events + 1] = event.match end,
+    callback = function(event)
+        events[#events + 1] = event.match
+    end,
 })
-assert(api.session.set_mark(second, "x", { replace = true }))
-assert(api.session.clear_mark("x"))
+
+vim.cmd("Sess mark @x")
+local assigned, assign_err, owner = api.session.get_by_mark("x")
+assert(assigned, assign_err)
+fixture.equal(first.id, owner.id)
+assert(api.session.load(second))
+vim.cmd("Sess load @x")
+fixture.equal(first.id, api.state.current().id)
+vim.cmd("Sess unmark @x")
+assert(not api.session.get_by_mark("x"))
 fixture.equal({ "SessMarked", "SessUnmarked" }, events)

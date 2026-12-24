@@ -702,10 +702,13 @@ local function make_picker(opts)
             selected = action_state.get_selected_entry()
         end
         local value = selected and selected.value
+        -- Configured paths are directory rows too, but only browsed rows have
+        -- a prompt for path completion.
+        local browsed_directory = value ~= nil and value.directory == true and value.prompt ~= nil
         if
             not value
             or (value.provider or "ss") ~= context_key()
-            or (value.directory == true) ~= path_mode
+            or browsed_directory ~= path_mode
         then
             return nil
         end
@@ -823,7 +826,9 @@ local function make_picker(opts)
         local key = help.help_key(help_options)
         local function session_action(mode, binding, buf)
             local action = mappings[mode] and mappings[mode][binding]
-            if vim.is_callable(action) then
+            if action == actions.mark_session then
+                return action(buf, selected_value())
+            elseif vim.is_callable(action) then
                 return action(buf)
             elseif type(action) == "string" then
                 vim.api.nvim_feedkeys(vim.keycode(action), "in", false)
@@ -903,6 +908,11 @@ local function make_picker(opts)
                     return session_action(mode, "<C-d>", buf)
                 elseif context_key() == "wt" then
                     return run_worktree_action(buf, selected_value(), true)
+                elseif context_key() == "mark" then
+                    local result = actions.clear_selected_mark(buf, selected_value())
+                    if result ~= nil and picker_is_alive() then
+                        refresh_view(current_line())
+                    end
                 elseif context_key() == "term" then
                     local value = selected_value()
                     local data = value and value.data
@@ -924,12 +934,6 @@ local function make_picker(opts)
                             refresh_view(current_line())
                         end
                     end
-                end
-            end
-            common["<C-e>"] = function(buf)
-                if context_key() == "mark" then
-                    telescope_actions.close(buf)
-                    require("sess.ui.marks").edit_marks()
                 end
             end
             for binding, callback in pairs(common) do
@@ -955,7 +959,8 @@ local function make_picker(opts)
                             mappings,
                             help_options,
                             context_key(),
-                            providers.by_key[context_key()]
+                            providers.by_key[context_key()],
+                            selected_value()
                         )
                     elseif selected_value() and not pending_context_prefix(current_line()) then
                         return session_action(mode, key, buf)

@@ -9,7 +9,7 @@ local snapshot = {
     sessions = sessions,
     current_id = "a",
     agents_by_id = {},
-    marks_by_id = { a = "z" },
+    marks_by_id = { a = "@z" },
 }
 api.state.active = function()
     return sessions
@@ -47,6 +47,7 @@ local function order(expected)
     fixture.equal(lines[2], lines[#lines])
 end
 order({ "Zulu", "Beta", "Alpha" })
+assert(vim.api.nvim_buf_get_lines(buf, 2, 3, false)[1]:find("@z", 1, true))
 for _, mapping in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
     assert(mapping.lhs:lower() ~= "<c-s>", vim.inspect(mapping))
 end
@@ -59,7 +60,7 @@ local pinned_rows = rows.build_active(snapshot, { show_pinned = true, show_metad
 assert(not default_rows[2].display:find("★", 1, true))
 assert(default_rows[2].display:find("/b", 1, true))
 assert(pinned_rows[2].display:find("★", 1, true))
-assert(pinned_rows[1].display:find("z", 1, true))
+assert(pinned_rows[1].display:find("@z", 1, true))
 local ascii =
     rows.build_active(snapshot, { show_pinned = true, show_metadata = false, icons = false })
 assert(ascii[2].display:find("*", 1, true))
@@ -111,8 +112,6 @@ for _, lhs in ipairs({
     "rr",
     "uu",
     "dd",
-    "<C-b>",
-    "um",
     "p",
     "yp",
     "<C-o>",
@@ -125,6 +124,8 @@ for _, lhs in ipairs({
     assert(text:find(lhs, 1, true), lhs)
 end
 assert(not text:find("<C-s>", 1, true))
+assert(not text:find("Assign mark", 1, true))
+assert(not text:find("Clear assigned mark", 1, true))
 assert(text:find("cursor is not on a session/agent row", 1, true))
 local capture = require("sess.editor").capture()
 assert(not capture.buffers[buf] and not capture.buffers[help_buf])

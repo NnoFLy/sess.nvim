@@ -22,7 +22,7 @@ Contents ~
   Reopen your last set of sessions   |sess-resume|
   Look up a command                  |sess-commands|
   Switch without losing edits        |sess-buffers|
-  Use marks and the mark popup       |sess-marks|, |sess-mark-window|
+  Manage session marks               |sess-marks|
   Use the sidebar or tabline         |:Sess-sidebar|, |sess-tabline|
   Set up the Telescope picker        |sess-telescope|
   Keep a terminal running in tmux    |sess-terminals|
@@ -58,35 +58,7 @@ use the defaults below. Unknown options are rejected.
         trash_retention_days = false,
         worktree = { root = false },
         hooks = {},
-        marks = {
-            enabled = true,
-            keymaps = {
-                prefix = "<C-q>",
-                set_mark = "<C-q>",
-                edit_marks = "<C-e>",
-            },
-        },
-        mark_window = {
-            position = "right_bottom",
-            width = 48,
-            height = 10,
-            margin = 1,
-            border = "rounded",
-            title = " Marks ",
-            title_pos = "center",
-            win_options = {
-                cursorline = true,
-                winblend = 0,
-                winhighlight = "",
-            },
-            keymap = {
-                load_prefix = "g",
-                delete = "d",
-                undo = "u",
-                change_mark = "r",
-                rename = "R",
-            },
-        },
+        marks = { enabled = true, keymaps = { prefix = "<C-q>" } },
         terminal_icons = true,
         tabline = { enabled = true, show_agent_status = true },
         notifications = {
@@ -497,58 +469,23 @@ directory share an identity. Live views save the actual global, tab-local
 and window-local working directories. Disk snapshots follow 'sessionoptions'.
 
 ==============================================================================
-Marks                                              *sess-marks* *sess-keymap*
+Marks                                                            *sess-marks*
 
-With the default keys, <C-q><C-q>a assigns a to the current session, <C-q>a
-jumps to it, and <C-q><C-e> opens the mark manager. Set marks.enabled to false
-to skip the global mappings. The commands, API, sidebar and picker actions
-still work.
+Marks are single lowercase ASCII letters or digits. Use |:Sess-mark| to
+assign one, |:Sess-load| with @a to jump to it, and |:Sess-unmark| to clear
+it. These commands do not require Telescope. Use :Sess mark: to browse
+assigned sessions in the picker. <Enter> loads the selected session and
+<C-d> clears the selected mark after confirmation. In the Sessions context,
+<C-b> assigns a mark to the selected session.
 
-marks.keymaps.prefix starts navigation. Add marks.keymaps.set_mark to assign
-a mark, or marks.keymaps.edit_marks to open the manager. All three are
-non-empty Neovim key specifications. set_mark and edit_marks must differ.
-Defaults: >
-        marks = {
-            enabled = true,
-            keymaps = {
-                prefix = "<C-q>",
-                set_mark = "<C-q>",
-                edit_marks = "<C-e>",
-            },
-        }
-<
-For omitted marks.keymaps entries, setup() falls back to the legacy top-level
-keymap table. If neither supplies edit_marks, it uses mark_window.keymap.open.
-api.opts.get() returns the resolved settings under marks.
+In Normal mode, <C-q>a loads @a without opening a popup. The shortcut uses
+|:Sess-load|'s session-switch checks. An unassigned mark reports an error and
+is not created. Existing global mappings for the same chord are kept.
+Customize marks.keymaps.prefix, or set marks.enabled = false to disable the
+shortcuts. Both options leave the mark commands, picker, and Lua API enabled.
 
-Mark popup                                                 *sess-mark-window*
-
-The manager is a read-only scratch float. <Up>/<Down> move the selection;
-<Enter> loads it. The configured load_prefix followed by a mark loads that
-mark directly. The delete, undo, change_mark and rename keys manage marks
-or sessions. <Esc>, <C-c>, leaving the popup, or switching tabs cancels it.
-Stale assignments are visible but cannot be loaded. On selection, Sess
-closes the popup, restores focus to the originating window and loads through
-the usual lifecycle. Opening the popup does not write storage.
-
-mark_window accepts these settings:
-
-  position      left_top, center_top, right_top, left_center, center,
-                right_center, left_bottom, center_bottom, or right_bottom.
-  width/height  Positive finite integers, in content cells and rows.
-  margin        Nonnegative integer.
-  border        none, single, double, rounded, solid, or shadow.
-  title         Single-line text. No title is shown with border = "none".
-  title_pos     left, center, or right.
-  win_options   cursorline (boolean), winblend (integer 0..100), and
-                winhighlight (string). No other keys are accepted.
-  keymap        open, load_prefix, delete, undo, change_mark, and rename.
-                Use non-empty key specifications. Keys must not conflict
-                with each other or the load prefix.
-
-Sess merges the defaults and validates the popup settings before initializing
-storage or registering managed autocommands. Invalid values and unknown
-nested fields fail setup.
+Stale assignments are hidden from the picker but can be cleared by name
+with :Sess unmark.
 
 ==============================================================================
 Sidebar                                                      *:Sess-sidebar*
@@ -675,10 +612,6 @@ the former copy shortcut: >lua
       dd            delete
                       Delete with confirmation (default No). Ordinary
                       buffers and jobs remain open. See |:Sess-delete|.
-      <C-b>         set_mark
-                      Assign a mark (a-z, 0-9); confirm replacement.
-      um            clear_mark
-                      Remove the parent's mark if it has one.
       p             toggle_pin
                       Toggle the parent's pin. It appears on the header.
       yp            copy_path
@@ -1073,7 +1006,7 @@ Actions ~
     <BS>                 Return to Sessions on an empty query.
     <Enter>              Activate the selected row in the current context.
     <C-l>                Complete a directory in Sessions or Workspaces.
-    <C-e>                Edit marks in the Marks context.
+    <C-d>                Clear the selected mark in Marks (confirm).
     ?                    Show prefixes and context-specific filters/actions.
 
 In Sessions only:
@@ -1541,32 +1474,15 @@ api.session.list_marks()                         *sess-api.session.list_marks*
 
 api.session.set_mark(target, mark, opts?)         *sess-api.session.set_mark*
     Assign a mark to a session resolved through the catalog. To replace an
-    owner, pass opts.replace = true. Returns (ok, err, session, diagnostics).
-    The registry update is atomic and never prompts.
+    owner, pass opts.replace = true. Set opts.expected_id to require that the
+    mark still belongs to that session ID. Returns (ok, err, session,
+    diagnostics). The registry update is atomic and never prompts.
 
-api.session.clear_mark(mark)                     *sess-api.session.clear_mark*
-    Atomically remove a mark. Returns (ok, err, session, diagnostics).
-
-api.session.move_mark(from, to, opts?)            *sess-api.session.move_mark*
-    Atomically move an assignment between valid marks, even if its owner
-    is stale. Pass opts.replace = true to replace an occupied destination.
-    Returns (ok, err, session, diagnostics) and never prompts.
+api.session.clear_mark(mark, opts?)              *sess-api.session.clear_mark*
+    Atomically remove a mark. Set opts.expected_id to require that the mark
+    still belongs to that session ID. Returns (ok, err, session, diagnostics).
 
 Interactive helpers ~
-
-require("sess").set_mark(mark?)                  *sess.set_mark*
-    Assign a mark to the current session. With no argument, read one key
-    with getcharstr. <Esc>, interrupted input, invalid keys and multiple
-    characters do nothing. Sess asks before replacing an assignment.
-    Available for custom mappings even with marks.enabled = false.
-
-require("sess").goto_mark(mark?)                 *sess.goto_mark*
-    With an explicit mark, load it directly. If it has no assignment,
-    assign it to the current session and report the assignment. With no
-    argument, show the popup without taking focus and wait for a key. A
-    mark loads it, marks.keymaps.edit_marks focuses the popup, and <Esc>
-    cancels. See |sess-mark-window| for keys once focused. This UI helper
-    logs errors and diagnostics from popup selection.
 
 require("sess").next_session()                    *sess.next_session*
 require("sess").prev_session()                    *sess.prev_session*

@@ -185,7 +185,7 @@ its executable basename to its application name with
 See `:help sess-agents` and `:help sess-notifications`.
 
 <details>
-<summary>Example setup with project paths, marks, and sidebar options</summary>
+<summary>Example setup with project paths and sidebar options</summary>
 
 ```lua
 require("sess").setup({
@@ -209,14 +209,7 @@ require("sess").setup({
     exclude_filetypes = { "gitcommit" },
     trash_retention_days = false, -- keep trash indefinitely, or set a number of days
     worktree = { root = false }, -- false uses the sibling <repo>.worktrees directory
-    marks = {
-        enabled = true,
-        keymaps = {
-            prefix = "<C-q>",
-            set_mark = "<C-q>",
-            edit_marks = "<C-e>",
-        },
-    },
+    marks = { enabled = true, keymaps = { prefix = "<C-q>" } },
     terminal_icons = true,
     tabline = { enabled = true, show_agent_status = true },
     notifications = {
@@ -286,11 +279,16 @@ vim.keymap.set("n", "<leader><C-^>", "<cmd>Sess last<cr>")
 
 ### Marks
 
-Marks are single lowercase letters or digits. With the default keymaps,
-`<C-q><C-q>a` marks the current session as `a`, and `<C-q>a` jumps to it.
-`<C-q><C-e>` opens the mark manager. You can also use `:Sess mark @a [target]`
-and `:Sess unmark @a`. Change the shortcuts in `marks.keymaps` or set
-`marks.enabled = false` to skip them.
+Marks are single lowercase letters or digits. Use `:Sess mark @a [target]`
+to assign one, `:Sess load @a` to jump to it, and `:Sess unmark @a` to clear it.
+In the Sessions picker, `<C-b>` assigns a mark to the selected session.
+Open `:Sess mark:` to browse your marks, then press `<Enter>` to jump or
+`<C-d>` to clear the selected mark after confirmation.
+
+In Normal mode, press `<C-q>a` to jump directly to `@a`. An unassigned mark
+reports an error without creating a mark. Existing mappings for the same chord
+are kept. Change `marks.keymaps.prefix` to use another prefix, or set
+`marks.enabled = false` to disable these shortcuts without disabling marks.
 
 ## Persistent terminals
 
@@ -408,7 +406,9 @@ Type a prefix in the picker or pass it to the command: `:Sess agent:pi` and
 direct subcommands complete on the command line. Exact subcommands still take
 precedence: `:Sess save` saves, whereas `:Sess ss: save` searches.
 With an empty query and the default sort, pinned sessions appear first. The
-current session appears only if pinned.
+current session appears only if pinned. A `+` row is a directory without a
+saved session. Press `<Enter>` to create and load its session, including for
+directories matched by the `paths` setting.
 
 In `term:` and `agent:`, results are grouped under non-selectable workspace
 headings. The current workspace appears first and is marked with `●`. Sessions
@@ -437,7 +437,7 @@ In Workspaces, `<Enter>` switches to that directory's workspace, even if it
 isn't saved yet. By default, `<C-n>` and `<C-p>` select the next and previous
 items in both Insert and Normal mode. Use `<C-u>` to clear the query and `<BS>`
 on an empty query to return to Sessions. In Sessions, `<M-p>` (Alt+p) toggles
-the selected session's pin. In Marks, `<C-e>` opens the mark manager.
+the selected session's pin. In Marks, `<C-d>` clears the selected mark after confirmation.
 Press `?` for actions, search filters, context shortcuts, and picker keys.
 Where Insert and Normal bindings differ, help lists them separately. Scroll
 with `j` and `k`; press `q` or `<Esc>` to return to your previous picker mode.

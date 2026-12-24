@@ -45,18 +45,6 @@ package.loaded["sess.ui.unload"] = function(id)
     calls[#calls + 1] = { "unload", id }
     return true
 end
-api.session.list_marks = function()
-    return true, nil, { { id = "one", mark = "a" } }, {}
-end
-api.session.clear_mark = function(mark, options)
-    fixture.equal("one", options.expected_id)
-    calls[#calls + 1] = { "clear", mark }
-    return true
-end
-api.session.set_mark = function(id, mark)
-    calls[#calls + 1] = { "mark", id, mark }
-    return true, nil, nil, {}
-end
 api.agent.focused = function(id)
     fixture.equal("one", id)
     return true, nil, { id = "remembered" }, {}
@@ -73,10 +61,10 @@ local notifications = {}
 vim.notify = function(message, level)
     notifications[#notifications + 1] = { message, level }
 end
-local input, prompts = "new name", {}
+local prompts = {}
 vim.ui.input = function(options, callback)
     prompts[#prompts + 1] = options.prompt
-    callback(input)
+    callback("new name")
 end
 vim.fn.confirm = function(message, _, default)
     fixture.equal(2, default)
@@ -101,11 +89,8 @@ fixture.equal({ "unload", "one" }, calls[#calls])
 key("dd")
 fixture.equal({ "delete", "one" }, { calls[#calls][1], calls[#calls][2] })
 assert(type(calls[#calls][3].confirm) == "function")
-input = "z"
-key("<C-b>")
-fixture.equal({ "mark", "one", "z" }, calls[#calls])
-key("um")
-fixture.equal({ "clear", "a" }, calls[#calls])
+assert(vim.fn.maparg("<C-b>", "n") == "")
+assert(vim.fn.maparg("um", "n") == "")
 key("p")
 fixture.equal({ "toggle_pin", "one" }, calls[#calls])
 assert(vim.fn.maparg("<C-y>", "n") == "")
@@ -157,7 +142,7 @@ assert(notifications[#notifications][1]:find("pin failed", 1, true))
 assert(sidebar.is_open())
 
 -- Free cursor locations never reuse a remembered target.
-local targeted = { "rr", "uu", "dd", "<C-b>", "um", "p", "yp", "<C-o>", "<CR>", "<Tab>" }
+local targeted = { "rr", "uu", "dd", "p", "yp", "<C-o>", "<CR>", "<Tab>" }
 local lines = vim.api.nvim_buf_line_count(buf)
 count = #calls
 local prompt_count = #prompts

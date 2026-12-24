@@ -162,6 +162,14 @@ local directory = table.concat(
 assert(directory:find("Copy session path", 1, true))
 assert(not directory:find("Rename", 1, true))
 
+local marks_provider = { filters = {}, action = "Jump to marked session" }
+local empty_marks = help.lines("regular", {}, action_help, nil, 68, "mark", marks_provider)
+assert(line_with(empty_marks, "Clear selected mark (unavailable)"))
+assert(not table.concat(empty_marks, "\n"):find("<C-d>", 1, true))
+local selected_mark = { provider = "mark", data = {} }
+local mark_lines = help.lines("regular", {}, action_help, selected_mark, 68, "mark", marks_provider)
+assert(line_with(mark_lines, "Clear selected mark (confirm)"):find("<C-d>", 1, true))
+
 local worktree_lines = help.lines("regular", {}, action_help, nil, 68, "wt", {
     filters = { "branch", "path", "status" },
     action = "Open or create worktree",

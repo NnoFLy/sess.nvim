@@ -423,17 +423,11 @@ depend on cached render geometry, so reattaching the sidebar does not briefly
 restore the in-buffer heading. Neither adapter changes editor visibility
 preferences or lifecycle behavior.
 
-The mark popup has two private UI owners. `ui/window.lua` validates its
-supported floating-window options and action keymap, computes editor-relative
-geometry, and owns only the focusable scratch buffer and float. It clamps the
-full bordered rectangle to the usable editor area and exposes update/close
-operations for resize and failure cleanup. It does not resolve sessions or run
-lifecycle operations. `ui/marks.lua` owns the one active popup, origin focus,
-assigned-mark listing, buffer-local mappings, prompts, popup-local conditional
-undo, cancellation, and close-before-load ordering. It resolves the selected
-mark again through the API rather than trusting the rendered session record.
-Popup resources are marked transient so editor capture excludes them; they are
-never persisted.
+Mark commands and the Telescope picker use the same session API. The
+`ui/marks.lua` adapter parses interactive input and confirms replacements;
+the lifecycle owns registry validation and persistence. The picker verifies a
+mark's owner before loading and passes the selected owner to the API when
+clearing, so a mark moved since rendering is not removed accidentally.
 
 ## Operation semantics
 
