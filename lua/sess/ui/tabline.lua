@@ -538,7 +538,7 @@ vim.api.nvim_create_autocmd("User", {
 })
 vim.api.nvim_create_autocmd("User", {
     group = group,
-    pattern = "SessTerminalViewDirectoryChanged",
+    pattern = { "SessTerminalViewDirectoryChanged", "SessTerminalViewProgramChanged" },
     callback = M.redraw_labels,
 })
 vim.api.nvim_create_autocmd(

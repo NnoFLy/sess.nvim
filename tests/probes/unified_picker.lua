@@ -23,7 +23,11 @@ local ok, _, session = api.session.create(frontend)
 assert(ok)
 assert(api.session.set_mark(session, "a"))
 local builtin = vim.api.nvim_get_current_buf()
-local job = vim.fn.jobstart({ "sh", "-c", "echo picker-probe; sleep 20" }, { term = true })
+local job = vim.fn.jobstart({
+    "sh",
+    "-c",
+    [[echo picker-probe; while read -r dir; do printf '\033]7;file:///%s\007' "$dir"; done]],
+}, { term = true })
 assert(job > 0)
 assert(api.agent.register(session, {
     id = "pi",
@@ -165,6 +169,18 @@ local steps = coroutine.create(function()
         return row and row.value.provider == "term"
     end, "expected a terminal on frontend")
     preview_contains("picker-probe")
+    if vim.fn.exists("##TermRequest") == 1 then
+        vim.fn.chansend(job, "reported%20path\n")
+        preview_contains("Last reported directory: /reported path")
+        press("?")
+        wait_for(function()
+            local lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+            return lines:find("Last reported directory: /reported path", 1, true)
+                and lines:find("Refresh selected terminal directory", 1, true)
+        end, "terminal help did not show the selected terminal details")
+        press("q")
+        expect(2, "frontend")
+    end
     press("<C-u>")
     for character in ("agent: "):gmatch(".") do
         press(character)

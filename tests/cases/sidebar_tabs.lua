@@ -2,7 +2,12 @@ local options = {
     store_path = fixture.root .. "/store",
     auto_resume = false,
     auto_save = false,
-    sidebar = { active_expand = "current", refresh_interval = 60000, cursor_follow = "tab" },
+    sidebar = {
+        active_expand = "current",
+        refresh_interval = 60000,
+        cursor_follow = "tab",
+        width = 60,
+    },
     tabline = { enabled = false },
 }
 assert(require("sess").setup(options))
@@ -97,17 +102,47 @@ vim.cmd.file(second_file)
 vim.cmd.tabnew()
 local terminal_tab = vim.api.nvim_get_current_tabpage()
 local terminal_buf = vim.api.nvim_get_current_buf()
-local terminal_job = vim.fn.jobstart(
-    { "/bin/sh", "-c", [[read -r title; printf '\033]2;%s\007' "$title"; read -r]] },
-    { term = true, cwd = first_dir }
-)
+local terminal_job = vim.fn.jobstart({
+    "/bin/sh",
+    "-c",
+    [[
+        read -r; printf '\033]7;file:///elsewhere/one\007'
+        read -r; printf '\033]7;file://%s\007' "$1"
+        read -r title; printf '\033]2;%s\007' "$title"
+        read -r; printf '\033]7;file:///hint%%20dir\007'
+        read -r
+    ]],
+    "sh",
+    first_dir,
+}, { term = true, cwd = first_dir })
 assert(terminal_job > 0)
 wait_row("3:  ./")
 fixture.equal(" ./", tabline.tab_name(terminal_tab))
+local supports_directory = vim.fn.exists("##TermRequest") == 1
+vim.fn.chansend(terminal_job, "report a different directory with the same basename\n")
+if supports_directory then
+    wait_row("3:  ./  /elsewhere/one")
+end
+vim.fn.chansend(terminal_job, "report launch directory\n")
+if supports_directory then
+    assert(vim.wait(1000, function()
+        local _, launch_row = row("3:  ./")
+        return launch_row and vim.endswith(launch_row, "3:  ./")
+    end))
+end
 vim.fn.chansend(terminal_job, "Build %#Demo#\n")
 wait_row("3: Build %#Demo#")
 fixture.equal("Build %%#Demo#", tabline.label(terminal_tab))
+if supports_directory then
+    local cwd = vim.fn.getcwd()
+    vim.fn.chansend(terminal_job, "report\n")
+    wait_row("3: Build %#Demo#  /hint dir")
+    fixture.equal(cwd, vim.fn.getcwd())
+end
 rename("3: Build %#Demo#", "Build tab")
+if supports_directory then
+    wait_row("3: Build tab  /hint dir")
+end
 fixture.equal("Build tab", tabline.tab_name(terminal_tab))
 rename("3: Build tab", "")
 wait_row("3: Build %#Demo#")
@@ -123,6 +158,9 @@ assert(sidebar.refresh())
 local _, terminal_row = wait_row("3: build-agent")
 local _, duplicate_row = wait_row("4: build-agent")
 assert(terminal_row:find("working", 1, true) and duplicate_row:find("working", 1, true))
+if supports_directory then
+    assert(vim.endswith(terminal_row, "  /hint dir") and vim.endswith(duplicate_row, "  /hint dir"))
+end
 vim.api.nvim_set_current_tabpage(terminal_tab)
 assert(vim.wait(1000, function()
     return act("<C-o>", "4: build-agent")

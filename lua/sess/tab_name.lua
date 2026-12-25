@@ -40,9 +40,9 @@ local function terminal_title(value)
 end
 
 local function terminal_label_parts(buf, name, root)
-    local kind, detail = terminal_views.label_parts(buf)
+    local kind, detail, directory = terminal_views.label_parts(buf)
     if kind then
-        return kind, detail and (detail:gsub("[%c]", " "))
+        return kind, detail and (detail:gsub("[%c]", " ")), directory
     end
 
     local cwd, command = name:match("^term://(.-)//%d+:(.*)$")
@@ -65,10 +65,10 @@ local function terminal_label_parts(buf, name, root)
     if cwd and cwd ~= "" then
         cwd = vim.fs.normalize(cwd, { expand_env = false })
         if cwd == root then
-            return "regular", "./"
+            return "regular", "./", cwd
         end
         local directory = normalize(vim.fs.basename(cwd)) or cwd:gsub("[%c]", " ")
-        return "regular", directory
+        return "regular", directory, cwd
     end
     local basename = not vim.startswith(name, "term://") and normalize(vim.fs.basename(name))
     if basename then
@@ -77,15 +77,16 @@ local function terminal_label_parts(buf, name, root)
     return "regular"
 end
 
+--- Return the label and, when it represents a terminal directory, the underlying path.
 function M.for_buffer(buf, root)
     if not buf or not vim.api.nvim_buf_is_valid(buf) then
         return "[No Name]"
     end
     local name = vim.api.nvim_buf_get_name(buf)
     if vim.bo[buf].buftype == "terminal" then
-        local kind, detail = terminal_label_parts(buf, name, root)
+        local kind, detail, directory = terminal_label_parts(buf, name, root)
         if kind then
-            return icons.terminal_label(kind, detail, opts.terminal_icons_enabled())
+            return icons.terminal_label(kind, detail, opts.terminal_icons_enabled()), directory
         end
         return detail
     end

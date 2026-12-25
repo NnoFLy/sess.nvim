@@ -170,6 +170,19 @@ function M.columns(items, options, prefix)
                 highlights[item.detail_highlight or "metadata"] or highlights.cwd
             )
         end
+        if item.reported_directory then
+            local directory = vim.fn.strtrans(display.format_path(item.reported_directory))
+            if directory ~= value.name and item.reported_directory ~= value.name then
+                local remaining = width + prefix_width - 2
+                for _, part in ipairs(parts) do
+                    remaining = remaining - display.display_width(part.text)
+                end
+                if remaining >= math.min(8, display.display_width(directory)) then
+                    add("  ")
+                    add(display.truncate_middle(directory, remaining, ellipsis), highlights.cwd)
+                end
+            end
+        end
         local text = table.concat(vim.tbl_map(function(part)
             return part.text
         end, parts))

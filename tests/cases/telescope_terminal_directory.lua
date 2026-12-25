@@ -1,0 +1,200 @@
+fixture.setup()
+local api = require("sess.api")
+local _, err, session = api.session.create(fixture.directory("project"), { id = "project" })
+assert(session, err)
+assert(not require("sess.api.opts").terminal_follow_cwd_enabled())
+
+local picker, selected
+package.loaded["telescope.actions"] = {}
+package.loaded["telescope.actions.state"] = {
+    get_current_line = function() end,
+    get_selected_entry = function()
+        return selected
+    end,
+}
+package.loaded["telescope.state"] = { set_global_key = function() end }
+package.loaded["telescope.config"] = {
+    values = {
+        generic_sorter = function()
+            return {}
+        end,
+    },
+}
+package.loaded["telescope.finders"] = {
+    new_table = function(spec)
+        return spec
+    end,
+}
+package.loaded["telescope.pickers"] = {
+    new = function(options)
+        picker = {
+            options = options,
+            finder = options.finder,
+            prompt_bufnr = vim.api.nvim_create_buf(false, true),
+            results_bufnr = vim.api.nvim_create_buf(false, true),
+            prompt_prefix = options.prompt_prefix,
+            find = function(self)
+                vim.api.nvim_buf_set_lines(self.prompt_bufnr, 0, -1, false, {
+                    self.prompt_prefix .. options.default_text,
+                })
+            end,
+            refresh = function(self, finder)
+                self.finder = finder
+            end,
+        }
+        return picker
+    end,
+}
+
+local builtin_buf = vim.api.nvim_create_buf(true, false)
+local builtin_job = vim.api.nvim_buf_call(builtin_buf, function()
+    return vim.fn.jobstart({ "sh", "-c", "exec sleep 60" }, { term = true })
+end)
+assert(builtin_job > 0)
+local builtin = {
+    kind = "builtin",
+    buf = builtin_buf,
+    job = builtin_job,
+    name = vim.api.nvim_buf_get_name(builtin_buf),
+    session = session,
+}
+local persistent = {
+    kind = "persistent",
+    terminal = { id = "terminal", running = true, pane = "%3", command = "manual label" },
+    session = session,
+}
+local providers = require("telescope._extensions.sess.providers")
+local listings = 0
+providers.by_key.term.list = function()
+    listings = listings + 1
+    return true, nil, { builtin, persistent }
+end
+local queries = {}
+require("sess.terminal.tmux").directory_async = function(expected, callback)
+    assert(expected == persistent.terminal)
+    local query = { finish = callback }
+    queries[#queries + 1] = query
+    return function()
+        query.cancelled = true
+    end
+end
+local function wait_for(predicate)
+    assert(vim.wait(1000, predicate), "expected terminal directory did not render")
+end
+local function flush()
+    local flushed = false
+    vim.schedule(function()
+        flushed = true
+    end)
+    wait_for(function()
+        return flushed
+    end)
+end
+local function row(index)
+    return picker.finder.entry_maker(picker.finder.results[index])
+end
+local function row_text(index)
+    local display = row(index).display
+    return type(display) == "function" and display() or display
+end
+local cwd = vim.fn.getcwd()
+require("telescope._extensions.sess.pickers").sess({ default_text = "term: ", previewer = false })
+fixture.equal(1, listings)
+fixture.equal(1, #queries)
+fixture.equal(nil, row(2).value.reported_directory)
+assert(row_text(2):find("manual label", 1, true))
+assert(not row_text(2):find("tmux:", 1, true))
+local first = "/reported path/with spaces"
+queries[1].finish(first)
+wait_for(function()
+    return row(2).value.reported_directory == first
+end)
+assert(row_text(2):find(first, 1, true), row_text(2))
+assert(not row_text(2):find("tmux", 1, true), row_text(2))
+assert(row_text(2):find("manual label", 1, true))
+local function details()
+    local lines = require("telescope._extensions.sess.help").lines(
+        "regular",
+        {},
+        {},
+        row(2).value,
+        40,
+        "term",
+        providers.by_key.term
+    )
+    return table.concat(lines, "\n")
+end
+assert(details():find("Reported directory: " .. first, 1, true))
+assert(details():find("Session root: " .. session.metadata.cwd, 1, true))
+assert(details():find("<C-r>", 1, true))
+fixture.equal(session.metadata.cwd, row(2).search_fields.cwd)
+local result = picker.options.on_input_filter_cb("manual")
+fixture.equal(nil, result.updated_finder)
+fixture.equal(1, listings)
+fixture.equal(1, #queries)
+
+-- A Neovim terminal report updates only this listing, without rediscovery.
+if vim.fn.exists("##TermRequest") == 1 then
+    local second = "/terminal path/with spaces"
+    vim.api.nvim_exec_autocmds("TermRequest", {
+        buffer = builtin_buf,
+        data = { sequence = "\27]7;file:///terminal%20path/with%20spaces" },
+    })
+    wait_for(function()
+        return row(1).value.reported_directory == second
+    end)
+    assert(row_text(1):find(second, 1, true), row_text(1))
+    assert(not row_text(1):find("OSC 7", 1, true), row_text(1))
+    vim.fn.jobstop(builtin_job)
+    wait_for(function()
+        return row(1).value.reported_directory == nil
+    end)
+    fixture.equal(1, listings)
+    fixture.equal(1, #queries)
+end
+
+-- Manual refresh only re-queries the selected terminal, without rediscovery.
+local normal = {}
+picker.options.attach_mappings(picker.prompt_bufnr, function(mode, key, callback)
+    if mode == "n" then
+        normal[key] = callback
+    end
+end)
+local function refresh_selected()
+    selected = row(2)
+    normal["<C-r>"](picker.prompt_bufnr)
+end
+refresh_selected()
+fixture.equal(2, #queries)
+local refreshed = "/changed tmux directory"
+queries[2].finish(refreshed)
+wait_for(function()
+    return row(2).value.reported_directory == refreshed
+end)
+fixture.equal(1, listings)
+
+-- Failure clears a previous report; an older response cannot restore it.
+refresh_selected()
+refresh_selected()
+fixture.equal(4, #queries)
+assert(queries[3].cancelled)
+queries[4].finish(nil)
+queries[3].finish("/old response")
+wait_for(function()
+    return row(2).value.reported_directory == nil
+end)
+assert(details():find("Reported directory unavailable", 1, true))
+
+-- A newly rebuilt listing starts unverified and closing cancels its query.
+vim.api.nvim_exec_autocmds("VimResized", {})
+fixture.equal(5, #queries)
+refresh_selected()
+fixture.equal(6, #queries)
+assert(queries[5].cancelled)
+vim.api.nvim_exec_autocmds("BufHidden", { buffer = picker.prompt_bufnr })
+assert(queries[6].cancelled)
+queries[6].finish("/after close")
+flush()
+fixture.equal(nil, row(2).value.reported_directory)
+fixture.equal(cwd, vim.fn.getcwd())
+fixture.equal(session.metadata.cwd, require("sess.state").get_current_session().metadata.cwd)

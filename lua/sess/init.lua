@@ -13,7 +13,9 @@ return {
     setup = function(opts)
         local ok, err, diagnostics = require("sess.api.opts").setup(opts)
         local log = require("sess.log")
-        if not ok then
+        if ok then
+            require("sess.terminal.direct_directory")
+        else
             log.error("Setup failed: " .. err)
         end
         log.diagnostics(diagnostics)

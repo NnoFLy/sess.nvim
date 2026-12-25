@@ -688,12 +688,17 @@ a session attaches. It spreads terminal checks across refreshes, so background
 labels can take longer to update with many terminals open.
 
 For files, the label is the basename. A regular terminal uses a descriptive
-shell or program title when available. By default, the sidebar and built-in
-tabline use Nerd Fonts icons for terminal labels. Set terminal_icons = false
-for text labels instead:
+shell or program title when available. A live persistent terminal uses the
+foreground program name reported by tmux, when available. When tmux reports
+a common shell or no usable program name, the tab shows the directory
+instead. The sidebar can show a reported directory alongside a foreground
+program label. A program label is not a shell command status.
+
+By default, the sidebar and built-in tabline use Nerd Fonts icons for
+terminal labels. Set terminal_icons = false for text labels instead:
 
         Term · <starting folder>
-        Tmux · <current folder>
+        Tmux · <program or folder>
         Hist · <short ID> · <starting folder>
 
 terminal_icons is a boolean. Labels show ./ for the session root. Live tmux
@@ -1059,6 +1064,33 @@ To start a persistent terminal with |:Sess-term|, you need a current session
 and support for the options used by tmux 3.8. Leave tmux's global
 exit-unattached option off so workloads survive when the last client leaves.
 The smallest attached view determines the shared terminal size.
+
+Reported directories ~
+
+The Terminals picker (|:Sess-term| with a trailing colon) shows a shortened
+reported path when there is room. The preview and picker help (`?` by default)
+show the selected terminal's full path and source separately from the session
+root, or say when the reported directory is unavailable. The sidebar in tabs
+mode shows the path when it fits, even alongside a foreground program label.
+
+- tmux reports pane_current_path for the verified live pane. A failed or
+  missing result clears the path. The picker checks on open, when rebuilding
+  its listing, and for the selected terminal when you press `<C-r>`, not while
+  you type. The sidebar reuses the checks for attached views. tmux may report a
+  foreground program's local directory rather than the shell's.
+- A built-in |:terminal| can report its directory with OSC 7. Sess accepts
+  absolute file URIs with no host, localhost, or the machine's hostname.
+  The last valid report remains until replaced or the terminal observation
+  ends. `<C-r>` reads that report; it does not ask the shell for a new one.
+  Invalid reports and silence do not confirm the current directory.
+  A local-looking URI is only a hint: it can even be sent by a remote
+  program. Sess does not infer a remote working directory from it.
+
+Reported paths do not change editor directories, session ownership, or the
+workspace anchor. Sess does not use reported paths to start commands or
+save them in session snapshots. No shell command activity icons are shown.
+
+Following pane directories ~
 
 terminal_follow_cwd is a boolean (default false). When true, Sess checks
 tmux pane_current_path about every half second and sets the local working

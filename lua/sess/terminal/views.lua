@@ -8,6 +8,36 @@ local tmux = require("sess.terminal.tmux")
 
 local M = {}
 local views = {}
+local shell_names = {
+    ash = true,
+    bash = true,
+    csh = true,
+    dash = true,
+    elvish = true,
+    fish = true,
+    ksh = true,
+    mksh = true,
+    nu = true,
+    pwsh = true,
+    sh = true,
+    tcsh = true,
+    yash = true,
+    zsh = true,
+}
+
+local function foreground_program(record)
+    local command = record and record.command
+    -- tmux may report its own name while the pane is starting. This is a
+    -- display hint, not evidence that a shell command has started or finished.
+    if
+        command
+        and command ~= "tmux"
+        and not shell_names[command]
+        and not command:find("?", 1, true)
+    then
+        return command
+    end
+end
 
 local function can_dismiss(buf)
     return vim.api.nvim_buf_is_valid(buf)
@@ -115,6 +145,13 @@ function M.live_buffer(buf)
     return association and association.live or buf
 end
 
+function M.tab_directory(buf, owner)
+    local association = views[buf]
+    if association and association.kind == "live" and association.record.owner == owner then
+        return association.reported_directory
+    end
+end
+
 function M.label_parts(buf)
     local association = views[buf]
     if not association then
@@ -128,12 +165,15 @@ function M.label_parts(buf)
                 or (folder == "/" and folder or vim.fs.basename(folder))
             label = label .. " · " .. directory
         end
-        return "history", label
+        return "history", label, folder
+    end
+    if association.program then
+        return "live", association.program
     end
     if association.cwd and association.cwd == association.root then
-        return "live", "./"
+        return "live", "./", association.cwd
     end
-    return "live", path.display(association.cwd, association.root)
+    return "live", path.display(association.cwd, association.root), association.cwd
 end
 
 -- nil selects ordinary job discovery. False marks a managed view without a live pane.
@@ -158,10 +198,11 @@ function M.agent_workload_identity(buf, job)
     return string.format("%s:%d:%s:%s", workload.pid or "", #command, command, workload.title or "")
 end
 
-local function notify_view(pattern)
+local function notify_view(pattern, data)
     local notified, err = pcall(vim.api.nvim_exec_autocmds, "User", {
         pattern = pattern,
         modeline = false,
+        data = data,
     })
     if not notified then
         log.warn(pattern .. ": " .. tostring(err))
@@ -345,6 +386,13 @@ local function watch_pane(buf, association, urgent)
                 return
             end
             local previous = association.workload
+            local previous_directory, previous_program =
+                association.reported_directory, association.program
+            -- Display evidence expires on any failed check. Do not use the
+            -- launch/recovery directory (association.cwd) as a reported path.
+            local observed_record = not association.exited and record or nil
+            association.reported_directory = observed_record and observed_record.cwd or nil
+            association.program = foreground_program(observed_record)
             if checked then
                 association.workload = not association.exited
                         and record
@@ -381,6 +429,11 @@ local function watch_pane(buf, association, urgent)
                     log.warn("could not remember persistent terminal directory: " .. tostring(err))
                 end
                 notify_view("SessTerminalViewDirectoryChanged")
+            end
+            if previous_program ~= association.program then
+                notify_view("SessTerminalViewProgramChanged", { buf = buf })
+            elseif previous_directory ~= association.reported_directory then
+                notify_view("SessTmuxTerminalDirectoryChanged", { buf = buf })
             end
             if changed then
                 notify_view("SessTerminalViewChanged")

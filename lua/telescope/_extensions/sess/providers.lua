@@ -36,12 +36,31 @@ local function terminal_id(entry)
     )
 end
 
+local function terminal_details(entry, directory)
+    local metadata = entry.session.metadata
+    local persistent = entry.kind == "persistent"
+    local lines = {
+        vim.fn.strtrans(terminal_name(entry)),
+        "Session: " .. vim.fn.strtrans(metadata.name),
+        "Session root: " .. vim.fn.strtrans(metadata.cwd),
+        "Backend: " .. (persistent and "tmux" or "Neovim"),
+    }
+    if directory then
+        local heading = persistent and "Reported directory: " or "Last reported directory: "
+        lines[#lines + 1] = heading .. vim.fn.strtrans(directory)
+        lines[#lines + 1] = "Directory source: " .. (persistent and "tmux pane" or "OSC 7 report")
+    else
+        lines[#lines + 1] = "Reported directory unavailable"
+    end
+    return lines
+end
+
 local providers = {
     term = {
         filters = { "command", "session", "path" },
         action = "Attach to terminal",
         list = api.terminal.list,
-        entry = function(entry)
+        entry = function(entry, directory)
             local name, owner = terminal_name(entry), entry.session
             return row(
                 terminal_id(entry),
@@ -56,14 +75,14 @@ local providers = {
                 {
                     name = entry.kind == "builtin" and name:match("^term://.*//%d+:(.+)$") or name,
                     owner = owner.metadata.name,
-                    path = owner.metadata.cwd,
-                    detail = entry.kind == "persistent" and "tmux" or "Neovim",
+                    reported_directory = directory,
                 }
             )
         end,
-        preview_async = function(entry, callback)
-            local lines =
-                { terminal_name(entry), "Session: " .. label(entry.session), "", "Terminal output" }
+        details = terminal_details,
+        preview_async = function(entry, callback, directory)
+            local lines = terminal_details(entry, directory)
+            vim.list_extend(lines, { "", "Terminal output" })
             return require("sess.terminal.inventory").preview_async(entry, function(output, err)
                 callback(
                     vim.list_extend(lines, output or { "Output unavailable: " .. tostring(err) })
@@ -327,8 +346,7 @@ function M.worktree_finder(repo, prompt, status, search_options, display_options
     return finder
 end
 
-function M.finder(key, display_options, search_options)
-    local provider = providers[key]
+local function list(provider)
     local called, ok, err, entries, diagnostics = pcall(provider.list)
     if not called then
         err, ok, entries = ok, false, nil
@@ -337,13 +355,91 @@ function M.finder(key, display_options, search_options)
     if not ok then
         log.error(err)
     end
+    return {
+        entries = entries or {},
+        ok = ok,
+        warnings = #(diagnostics or {}) > 0,
+    }
+end
+
+function M.update_builtin_directories(listing, buf)
+    local directories = listing.directories
+    local changed = false
+    for _, entry in ipairs(listing.entries) do
+        if entry.kind == "builtin" and (not buf or buf == entry.buf) then
+            local directory = require("sess.terminal.inventory").builtin_directory(entry)
+            if directories[entry] ~= directory then
+                directories[entry] = directory
+                changed = true
+            end
+        end
+    end
+    return changed
+end
+
+function M.terminal_listing(on_change)
+    local listing = list(providers.term)
+    listing.directories = {}
+    M.update_builtin_directories(listing)
+    local requests = {}
+    local cancelled = false
+    local function query_tmux_directory(entry)
+        local previous, request = requests[entry], {}
+        requests[entry] = request
+        if previous and previous.cancel then
+            previous.cancel()
+        end
+        request.cancel = require("sess.terminal.tmux").directory_async(
+            entry.terminal,
+            function(directory)
+                if cancelled or requests[entry] ~= request then
+                    return
+                end
+                requests[entry] = nil
+                if listing.directories[entry] ~= directory then
+                    listing.directories[entry] = directory
+                    on_change()
+                end
+            end
+        )
+    end
+    for _, entry in ipairs(listing.entries) do
+        if entry.kind == "persistent" then
+            query_tmux_directory(entry)
+        end
+    end
+    function listing.refresh_directory(entry)
+        if cancelled or not vim.list_contains(listing.entries, entry) then
+            return
+        end
+        if entry.kind == "persistent" then
+            query_tmux_directory(entry)
+        elseif M.update_builtin_directories(listing, entry.buf) then
+            on_change()
+        end
+    end
+    local function cancel_listing()
+        cancelled = true
+        for _, request in pairs(requests) do
+            if request.cancel then
+                request.cancel()
+            end
+        end
+    end
+    return listing, cancel_listing
+end
+
+function M.finder(key, display_options, search_options, listing)
+    local provider = providers[key]
+    listing = listing or list(provider)
+    local entries, directories = listing.entries, listing.directories
     local fields = {}
     for _, field in ipairs(provider.filters) do
         fields[field == "path" and "cwd" or field] = true
     end
     local items, columns, ordered = {}, {}, {}
-    for _, entry in ipairs(entries or {}) do
-        local item = provider.entry(entry)
+    for _, entry in ipairs(entries) do
+        local item = provider.entry(entry, directories and directories[entry])
         if item then
             items[entry], columns[entry] = item, item.columns
             ordered[#ordered + 1] = item
@@ -364,14 +460,19 @@ function M.finder(key, display_options, search_options)
     end
     local display = result_display.columns(columns, display_options or {}, indent)
     local finder = finders.new_table({
-        results = entries or {},
+        results = entries,
         entry_maker = function(entry)
             local item = items[entry]
             if not item then
                 return nil
             end
             return {
-                value = { provider = key, id = item.id, data = item.data },
+                value = {
+                    provider = key,
+                    id = item.id,
+                    data = item.data,
+                    reported_directory = item.columns.reported_directory,
+                },
                 display = display(entry),
                 ordinal = item.ordinal,
                 search_fields = item.fields,
@@ -380,8 +481,8 @@ function M.finder(key, display_options, search_options)
             }
         end,
     })
-    finder._sess_listing = not ok and "Listing failed"
-        or (group_warnings or #(diagnostics or {}) > 0) and "Listing warnings"
+    finder._sess_listing = not listing.ok and "Listing failed"
+        or (group_warnings or listing.warnings) and "Listing warnings"
         or nil
     return finder
 end

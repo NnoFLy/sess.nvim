@@ -17,7 +17,6 @@ local cases = {
             session = session,
         },
         name = "zsh",
-        detail = "Neovim",
         field = "command",
         query = "//42:zsh",
     },
@@ -61,7 +60,12 @@ for key, case in pairs(cases) do
     local wide = result(90, { name = "Title", cwd = "Comment", mark = "Identifier" })
     local text, highlights = wide.display()
     assert(vim.startswith(text, prefix .. case.name), text)
-    assert(text:find(cwd, 1, true) and vim.endswith(text, case.detail), text)
+    if key == "term" then
+        assert(vim.endswith(text, session.metadata.name), text)
+        assert(not text:find(cwd, 1, true) and not text:find("Neovim", 1, true), text)
+    else
+        assert(text:find(cwd, 1, true) and vim.endswith(text, case.detail), text)
+    end
     fixture.equal({ { #prefix, #prefix + #case.name }, "Title" }, highlights[grouped and 2 or 1])
     assert(wide.search_fields[case.field]:find(case.query, 1, true))
     local narrow = result(14)
@@ -74,6 +78,26 @@ for key, case in pairs(cases) do
     fixture.equal(wide.value.id, narrow.value.id)
     assert(narrow.value.data == case.data)
 end
+
+local report = "/code/a very long terminal directory name/with spaces/作業"
+local terminal_entry = cases.term.data
+local listing =
+    { entries = { terminal_entry }, ok = true, directories = { [terminal_entry] = report } }
+local function terminal_row(width)
+    local finder = providers.finder("term", { available_width = width }, nil, listing)
+    local entry = finder.entry_maker(terminal_entry)
+    local text = type(entry.display) == "function" and entry.display() or entry.display
+    assert(vim.fn.strdisplaywidth(text) <= width, text)
+    fixture.equal(report, entry.value.reported_directory)
+    fixture.equal(cwd, entry.search_fields.cwd)
+    assert(not entry.ordinal:find(report, 1, true))
+    return text
+end
+local with_directory = terminal_row(65)
+assert(with_directory:find("/code/", 1, true) and vim.endswith(with_directory, "/作業"))
+assert(not with_directory:find("OSC 7:", 1, true), with_directory)
+assert(not with_directory:find(report, 1, true), with_directory)
+assert(not terminal_row(14):find("/", 1, true))
 
 local display = require("telescope._extensions.sess.result_display")
 local workspaces = {

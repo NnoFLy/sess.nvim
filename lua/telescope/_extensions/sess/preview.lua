@@ -483,7 +483,7 @@ function M.new(options)
                                 else
                                     render(output)
                                 end
-                            end)
+                            end, value.reported_directory)
                             if not delivered then
                                 render({ "Loading preview..." })
                             end

@@ -190,6 +190,7 @@ local function make_picker(opts)
     local finder_generation = 0
     local finder_cancel
     local previous_finder_snapshot
+    local terminal_listing, terminal_cancel, terminal_redraw_pending
     local hydration_close_autocmds = {}
     local context_generation = 0
     local worktree_origin = worktree.origin()
@@ -237,7 +238,16 @@ local function make_picker(opts)
     local path_mode = is_directory_query(initial)
     local initial_directory_context = path_mode and finders.directory_context(context_key()) or nil
 
+    local function invalidate_terminal_listing()
+        terminal_listing, terminal_redraw_pending = nil, nil
+        if terminal_cancel then
+            terminal_cancel()
+            terminal_cancel = nil
+        end
+    end
+
     local function invalidate_hydration()
+        invalidate_terminal_listing()
         finder_generation = finder_generation + 1
         if finder_cancel then
             pcall(finder_cancel)
@@ -292,6 +302,32 @@ local function make_picker(opts)
         -- renderer can mutate Telescope before raising, so use the same
         -- transaction as lifecycle refreshes and retain the last good rows.
         return actions.transactional_refresh(picker, next_finder, key)
+    end
+
+    local function provider_finder(display_opts, listing)
+        return providers.finder(
+            context_key(),
+            vim.tbl_extend("force", display_config, display_opts),
+            picker and picker._sess_search_options or search_options,
+            listing
+        )
+    end
+
+    local function schedule_terminal_redraw()
+        local listing = terminal_listing
+        if not listing or terminal_redraw_pending == listing then
+            return
+        end
+        terminal_redraw_pending = listing
+        vim.schedule(function()
+            if terminal_redraw_pending ~= listing then
+                return
+            end
+            terminal_redraw_pending = nil
+            if terminal_listing == listing and context_key() == "term" and picker_is_alive() then
+                refresh_preserving_selection(provider_finder(display_options(), listing))
+            end
+        end)
     end
 
     local function hydrate_finder(generator, preferred_key)
@@ -381,6 +417,20 @@ local function make_picker(opts)
                 { buffer = picker.prompt_bufnr, callback = on_close }
             )
         end
+        hydration_close_autocmds[#hydration_close_autocmds + 1] =
+            vim.api.nvim_create_autocmd("User", {
+                pattern = "SessDirectTerminalDirectoryChanged",
+                callback = function(event)
+                    local buf = event.data and event.data.buf
+                    if
+                        terminal_listing
+                        and buf
+                        and providers.update_builtin_directories(terminal_listing, buf)
+                    then
+                        schedule_terminal_redraw()
+                    end
+                end,
+            })
         for _, win in ipairs({ picker.prompt_win, picker.results_win }) do
             if type(win) == "number" then
                 hydration_close_autocmds[#hydration_close_autocmds + 1] =
@@ -435,11 +485,12 @@ local function make_picker(opts)
         if is_session() then
             return session_finder(display_opts, hydrate)
         end
-        return providers.finder(
-            context_key(),
-            vim.tbl_extend("force", display_config, display_opts),
-            picker and picker._sess_search_options or search_options
-        )
+        if context_key() == "term" then
+            invalidate_terminal_listing()
+            terminal_listing, terminal_cancel = providers.terminal_listing(schedule_terminal_redraw)
+            return provider_finder(display_opts, terminal_listing)
+        end
+        return provider_finder(display_opts)
     end
 
     local function refresh_view(prompt)
@@ -627,6 +678,8 @@ local function make_picker(opts)
             else
                 if context_key() == "ws" then
                     parts[#parts + 1] = "<CR> Switch"
+                elseif context_key() == "term" then
+                    parts[#parts + 1] = "<C-r> Refresh dir"
                 end
                 parts[#parts + 1] = path_mode and "<Tab> complete path" or "<Tab> contexts"
             end
@@ -880,6 +933,11 @@ local function make_picker(opts)
                     clear_view()
                     discover_worktrees()
                     refresh_view(current_line())
+                elseif context_key() == "term" then
+                    local value = not action_blocked() and selected_value()
+                    if terminal_listing and value and value.provider == "term" and value.data then
+                        terminal_listing.refresh_directory(value.data)
+                    end
                 elseif allows_mapping("<C-r>") and mode_mappings["<C-r>"] then
                     return session_action(mode, "<C-r>", buf)
                 else

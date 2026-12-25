@@ -715,22 +715,32 @@ end
 
 local function session_tabs(session, current)
     local terminal_views = require("sess.terminal.views")
+    local direct_directory = require("sess.terminal.direct_directory")
     local tabs = {}
     local root = session.metadata and session.metadata.cwd
+    local function add_tab(tab, buf)
+        local live_buf = terminal_views.live_buffer(buf)
+        tab.filename, tab.filename_directory = tab_name.for_buffer(buf, root)
+        tab.bufnr = live_buf
+        if live_buf and terminal_views.is_managed(live_buf) then
+            tab.terminal_directory = terminal_views.tab_directory(live_buf, session.id)
+        elseif live_buf then
+            tab.terminal_directory = direct_directory.get(live_buf)
+        end
+        tabs[tab.number] = tab
+    end
     if current then
         local selected = vim.api.nvim_get_current_tabpage()
         for number, handle in ipairs(vim.api.nvim_list_tabpages()) do
             local win = editor.editing_window(handle)
             local buf = win and vim.api.nvim_win_get_buf(win)
-            tabs[number] = {
+            add_tab({
                 handle = handle,
                 number = number,
                 name = tab_name.get(handle),
-                filename = tab_name.for_buffer(buf, root),
-                bufnr = terminal_views.live_buffer(buf),
                 winid = win,
                 selected = handle == selected,
-            }
+            }, buf)
         end
     else
         local view = runtime.get_view(session.id)
@@ -738,14 +748,12 @@ local function session_tabs(session, current)
             local win = editor.view_tab_editing_window(tab)
             local window = tab.windows[win]
             local buf = window and window.buf
-            tabs[number] = {
+            add_tab({
                 number = number,
                 view_tab_id = tab.id,
                 name = tab.name,
-                filename = tab_name.for_buffer(buf, root),
-                bufnr = terminal_views.live_buffer(buf),
                 winid = win,
-            }
+            }, buf)
         end
     end
     return tabs
@@ -2506,6 +2514,27 @@ vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
     pattern = "SessTerminalViewDirectoryChanged",
     callback = redraw_tabs,
+})
+
+vim.api.nvim_create_autocmd("User", {
+    group = sidebar_group,
+    pattern = {
+        "SessTerminalViewProgramChanged",
+        "SessTmuxTerminalDirectoryChanged",
+        "SessDirectTerminalDirectoryChanged",
+    },
+    callback = function(event)
+        local buf = event.data and event.data.buf
+        if not buf or not M.is_open() then
+            return
+        end
+        for _, row in ipairs(state.rows or {}) do
+            if row.kind == "tab" and row.bufnr == buf then
+                redraw_tabs()
+                return
+            end
+        end
+    end,
 })
 
 vim.api.nvim_create_autocmd(tab_events, {

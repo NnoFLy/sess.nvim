@@ -132,6 +132,12 @@ function M.available(entry, all)
     return true
 end
 
+function M.builtin_directory(entry)
+    if entry.kind == "builtin" and terminal_job(entry.buf) == entry.job then
+        return require("sess.terminal.direct_directory").get(entry.buf)
+    end
+end
+
 local function preview_lines(output, err)
     if not output then
         return nil, err

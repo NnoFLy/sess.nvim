@@ -382,6 +382,22 @@ function M.resolve(expected)
     return record, err
 end
 
+function M.directory_async(expected, callback)
+    if not expected.running then
+        callback(nil)
+        return
+    end
+    local args, prefix, socket = resolve_query(expected, true)
+    if not args then
+        callback(nil)
+        return
+    end
+    return invoke_async(argv(args, socket), function(output)
+        local value = output and resolve_output(expected, output, prefix, socket)
+        callback(value and value.running and value.cwd or nil)
+    end)
+end
+
 function M.report_pane(socket, pane)
     if type(socket) ~= "string" or type(pane) ~= "string" then
         return nil, "missing tmux socket or pane"

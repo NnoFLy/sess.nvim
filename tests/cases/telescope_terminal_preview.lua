@@ -122,11 +122,15 @@ local ok, failure = xpcall(function()
         assert(first.args[10]:find(field, 1, true), "missing guard for " .. field)
     end
     assert(first.args[11]:find("capture-pane -p -e ", 1, true))
-    local second = start("second")
+    local second_entry = entry("second")
+    second_entry.value.reported_directory = "/path with spaces/long directory name"
+    select(second_entry)
+    local second = calls[#calls]
     assert(first.killed)
     finish(second, captured("\27[31mnew output\27[0m\n"))
     local selected = text()
     assert(selected:match("^second\n") and selected:find("\nnew output\n", 1, true))
+    assert(selected:find("Reported directory: /path with spaces/long directory name", 1, true))
     finish(first, captured("late selection"))
     fixture.equal(selected, text())
 
@@ -209,6 +213,20 @@ local ok, failure = xpcall(function()
     select(entry("spawn"))
     assert(text():find("Output unavailable: cannot run tmux:", 1, true))
     assert(text():find(start_error, 1, true))
+    local inventory = require("sess.terminal.inventory")
+    local preview_async = inventory.preview_async
+    inventory.preview_async = function(_, callback)
+        callback({ "builtin output" })
+    end
+    select({
+        value = {
+            provider = "term",
+            data = { kind = "builtin", name = "terminal", session = session },
+            reported_directory = "/full built-in path",
+        },
+    })
+    inventory.preview_async = preview_async
+    assert(text():find("Last reported directory: /full built-in path", 1, true))
 end, debug.traceback)
 vim.fn.executable, vim.system = executable, system
 assert(ok, failure)

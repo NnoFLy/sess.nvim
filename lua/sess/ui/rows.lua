@@ -440,7 +440,8 @@ end
 
 local function active_tab_row(tab, agent, parent, options, last)
     local branch = last and options.symbols.tree.last_branch or options.symbols.tree.branch
-    local name = tab.name or (agent and agent.name) or tab.filename
+    local preferred_name = tab.name or (agent and agent.name)
+    local name = preferred_name or tab.filename
     local agent_status = agent and status(agent.status)
     local highlight = tab.selected and options.highlights.focused or options.highlights.name
     local parts = {
@@ -465,6 +466,17 @@ local function active_tab_row(tab, agent, parent, options, last)
                 text = "  " .. text(agent.info),
                 highlight = options.highlights.agent,
                 omit_priority = 1,
+            }
+        end
+    end
+    local directory = tab.terminal_directory
+    if directory and (preferred_name or directory ~= tab.filename_directory) then
+        local directory_label = vim.fn.strtrans(path.display(directory))
+        if directory_label ~= name then
+            parts[#parts + 1] = {
+                text = "  " .. display.truncate_middle(directory_label, 28),
+                highlight = options.highlights.agent,
+                omit_priority = 2,
             }
         end
     end

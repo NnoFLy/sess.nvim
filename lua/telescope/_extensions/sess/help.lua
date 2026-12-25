@@ -233,7 +233,8 @@ local function action_rows(kind, mappings, options, value, context, provider)
                     and shared("Clear selected mark (confirm)", "<C-d>")
                 or shared("Clear selected mark (unavailable)")
         elseif context == "term" then
-            rows[2] = shared("Remove current-session persistent terminal (confirm)", "<C-d>")
+            rows[2] = shared("Refresh selected terminal directory", "<C-r>")
+            rows[3] = shared("Remove current-session persistent terminal (confirm)", "<C-d>")
         elseif context == "wt" then
             rows[2] = shared("Remove selected worktree (confirm)", "<C-d>")
             rows[3] = shared("Refresh Git worktrees and branches", "<C-r>")
@@ -357,6 +358,16 @@ function M.lines(kind, mappings, options, value, width, context, provider)
         lines[#lines + 1] = ""
         headings[#headings + 1] = #lines + 1
         vim.list_extend(lines, section)
+    end
+
+    if context == "term" and value and value.provider == "term" and value.data and provider then
+        local details = { "Selected terminal" }
+        for _, line in ipairs(provider.details(value.data, value.reported_directory)) do
+            details[#details + 1] = "  " .. line
+        end
+        details[#details + 1] = ""
+        headings = { 1, #details + 1 }
+        lines = vim.list_extend(details, lines)
     end
 
     append_section({ "Search" })

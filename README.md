@@ -328,6 +328,27 @@ integrations = {
 If `shell` is unset, Sess ignores both scripts. These settings apply only to
 new panes.
 
+The Terminals picker (`:Sess term:`) shows the terminal name, owning session,
+and a shortened reported path when it fits. The preview and picker help
+(`?` by default) show the full reported path separately from the session root.
+Press `<C-r>` to refresh the selected terminal's path. The sidebar's tab view
+shows the path when it fits, even alongside a foreground program label.
+
+For persistent terminals, tmux reports the pane's local working directory,
+which may belong to a foreground program. Built-in `:terminal` buffers show
+the last valid `OSC 7` report if the shell or another program emits one.
+Refreshing a built-in terminal reads that last report; it does not ask the
+shell for a new one. The report is a hint, not proof of the shell's current
+location, even if it looks local.
+
+In the tabline and sidebar, a persistent terminal's automatic tab label uses
+the program tmux reports in the foreground (for example, `btop`). The path
+is the fallback when no program name is available or tmux reports a common
+shell. Manual names and agent labels still take precedence.
+
+These details do not change editor directories, session ownership, or the
+workspace. A program name is not a shell command status.
+
 Set `terminal_follow_cwd = true` in `require("sess").setup()` to use the tmux
 pane's directory in windows showing a live persistent terminal. After
 `cd ~/.config` in the shell, `:e <Tab>` in those windows completes from
