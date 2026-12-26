@@ -28,16 +28,19 @@ Keep API states and filters such as `status=blocked` and `status=done` stable. I
 
 ## Sidebar and picker parity
 
-Example after step 2, at comparable widths:
+Keep the sidebar's two-line session header in both collapsed and expanded sessions. The picker keeps its single-line results. Both use the same summary, as in this example after step 2:
 
 ```text
 Sidebar                              Picker
-▾ project          ! 1  ◇ 1  ● 1     project          ! 1  ◇ 1  ● 1
+▾ project          ~/src/project     project          ! 1  ◇ 1  ● 1
+  main ↑2 +1 ~3    ! 1  ◇ 1  ● 1
   ├─ 1: codex      ! approval   3m   codex   project  ! approval   3m
   ├─ 2: pi         ◇ finished   8m   pi      project  ◇ finished   8m
   └─ 3: claude     ● working   12m   claude  project  ● working   12m
 ```
 
+- Keep the first sidebar line for session identity and existing metadata. Right-align the agent summary on the second line, beside Git branch and counts. When no Git summary is available, keep the directory on the left of line two as today. Never add a third line or move the counts to line one. With no agent summary, preserve the existing layout.
+- On narrow second lines, reserve space for the highest-priority count, shorten the branch or directory, then drop lower-priority agent counts before Git counts. Keep both lines one navigation target. A late Git refresh must not erase the agent summary, or vice versa.
 - Use the same status parts in sidebar tab and agent rows, Telescope agent results, and terminal results with a verified agent association. Never join by command, name or path. Preserve custom tab names, tree branches, picker owner context and existing selection behavior.
 - Use the same summary on collapsed and expanded session headers and corresponding picker session results. Count each verified agent once, including hidden agents, regardless of tab, split or shared pane views. Show blocked, finished, then working counts; omit zeros. Once step 2 ships, count only unseen finishes. Keep idle and unknown counts in details. Distinguish loading, stale and empty snapshots. Don't start a scan per result or treat unavailable data as zero.
 - Align status within each list. Drop elapsed time first, then optional info and directory, shorten long names and owner paths, then use compact symbols. Keep enough identity to distinguish rows and preserve the highest-priority indicator. Use cell widths, not byte counts. Keep full text in details. Don't reorder normal results on refresh.
@@ -51,5 +54,6 @@ Propose `tabline.status_style`: `full` (current default), `compact` (symbols), `
 ## Acceptance checks
 
 - Drive both adapters from one fixture covering every state, duplicate views, hidden splits, missing associations, stale data and each summary count. Assert matching labels, priority, highlight roles and details, not merely two independent snapshots. Verify search by canonical status after relabeling.
+- Check collapsed and expanded headers with Git present, pending, disabled and outside a repository. Refresh Git and agents in both orders. Verify that each sidebar header still has two lines, with agent counts only on line two and no change to navigation. Check that the single-line picker result shows the same summary when space permits.
 - Compare wide and narrow layouts with Unicode, ASCII, icons off, long paths, percent signs and custom names. Check selection and highlight offsets after resizing and async refresh. Exercise both sidebar modes and the real Telescope picker.
 - Extend sidebar, picker provider, unified picker and tabline tests. Check redraws perform no probes. For each implementation plan, update README, Neovim help and contextual key help together; update architecture docs if ownership changes. Run `sh tests/run.sh` through the project queue and `stylua --check` on changed Lua files.

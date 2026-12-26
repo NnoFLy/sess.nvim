@@ -103,7 +103,7 @@ function M.report(ok, err, diagnostics)
     return ok
 end
 
-function M.map_jumps(prefix)
+function M.map_keys(keymaps)
     local mapped = {}
     for _, mapping in ipairs(vim.api.nvim_get_keymap("n")) do
         mapped[mapping.lhsraw] = true
@@ -112,16 +112,28 @@ function M.map_jumps(prefix)
         end
     end
     -- Map whole chords so we don't open a popup or consume an arbitrary next key.
-    for mark in ("abcdefghijklmnopqrstuvwxyz0123456789"):gmatch(".") do
-        local lhs = prefix .. mark
-        if not mapped[vim.keycode(lhs)] then
-            local target = "@" .. mark
-            vim.keymap.set("n", lhs, function()
-                local ok, err, _, diagnostics = session_api().load(target)
-                M.report(ok, err, diagnostics)
-            end, { desc = "Sess: jump to mark " .. target })
+    local function map_chords(prefix, description, action)
+        for mark in ("abcdefghijklmnopqrstuvwxyz0123456789"):gmatch(".") do
+            local lhs = prefix .. mark
+            local key = vim.keycode(lhs)
+            if not mapped[key] then
+                vim.keymap.set("n", lhs, function()
+                    action(mark)
+                end, { desc = "Sess: " .. description .. " @" .. mark })
+                mapped[key] = true
+            end
         end
     end
+    map_chords(keymaps.prefix, "jump to mark", function(mark)
+        local ok, err, _, diagnostics = session_api()._jump_mark(mark)
+        M.report(ok, err, diagnostics)
+    end)
+    map_chords(keymaps.set_prefix, "set mark", function(mark)
+        local ok, err, _, diagnostics = M.assign(nil, mark)
+        if M.report(ok, err, diagnostics) then
+            log.info("Set mark @" .. mark)
+        end
+    end)
 end
 
 return M

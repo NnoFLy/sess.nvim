@@ -71,11 +71,12 @@ fails.
 
 ## Sidebar and tabline
 
-Open the sidebar with `:Sess sidebar`. Press `<CR>` to open a row, `<Tab>` to
-expand or collapse a session, and `?` for the shortcuts. `●` marks the current
-session and `◆` marks the previous one. Session headers show Git status when
-available. Set `integrations.git.enabled = false` to skip Git checks, which may
-run repository-configured filters.
+`:Sess sidebar` toggles the sidebar without moving focus. To focus it, use
+`:Sess sidebar focus`, which opens it if needed. Press `<CR>` to open a row,
+`<Tab>` to expand or collapse a session, and `?` for shortcuts. `●` marks the
+current session and `◆` marks the previous one. Session headers show Git
+status when available. Set `integrations.git.enabled = false` to skip Git
+checks, which may run repository-configured filters.
 
 By default (`sidebar.mode = "tabs"`), expanded sessions show tabs and any
 agents not already on a tab row. Set `sidebar.mode = "agents"` to hide tab rows.
@@ -209,7 +210,7 @@ require("sess").setup({
     exclude_filetypes = { "gitcommit" },
     trash_retention_days = false, -- keep trash indefinitely, or set a number of days
     worktree = { root = false }, -- false uses the sibling <repo>.worktrees directory
-    marks = { enabled = true, keymaps = { prefix = "<C-q>" } },
+    marks = { enabled = true, keymaps = { prefix = "<C-q>", set_prefix = "<C-q><C-b>" } },
     terminal_icons = true,
     terminal_follow_cwd = false,
     tabline = { enabled = true, show_agent_status = true },
@@ -250,7 +251,10 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess delete-all` | Confirm and move all saved sessions, including pinned ones, to trash. |
 | `:Sess restore {target}` | Recover a saved snapshot from trash without loading it. |
 | `:Sess cleanup` | Permanently remove expired sessions from trash. |
-| `:Sess sidebar` | Toggle the native sidebar. |
+| `:Sess sidebar [toggle]` | Toggle the sidebar without focusing it. |
+| `:Sess sidebar open` | Open the sidebar without moving focus. |
+| `:Sess sidebar close` | Close the sidebar if it is open. |
+| `:Sess sidebar focus` | Move focus to the sidebar, opening it if needed. |
 | `:Sess [context:] [query]` | Open the Telescope picker, starting in Sessions unless a prefix selects another context. |
 | `:Sess workspace [directory]` | Open the Workspaces picker (`ws:`), or switch directly to a directory's workspace or session. |
 | `:Sess worktree [target]` | Open the Worktrees picker (`wt:`), or open an exact Git target. Offers to create a worktree for an available or new branch. |
@@ -286,10 +290,15 @@ In the Sessions picker, `<C-b>` assigns a mark to the selected session.
 Open `:Sess mark:` to browse your marks, then press `<Enter>` to jump or
 `<C-d>` to clear the selected mark after confirmation.
 
-In Normal mode, press `<C-q>a` to jump directly to `@a`. An unassigned mark
-reports an error without creating a mark. Existing mappings for the same chord
-are kept. Change `marks.keymaps.prefix` to use another prefix, or set
-`marks.enabled = false` to disable these shortcuts without disabling marks.
+In Normal mode, `<C-q>a` jumps to the session linked to `@a`, or assigns `@a`
+to the current session if the mark is unset. To set `@a` without jumping,
+press `<C-q><C-b>a`. It asks before replacing an assignment. A mark whose
+session is missing still counts as assigned, so the jump shortcut won't
+replace it. `:Sess load @a` only jumps; it never sets a mark.
+
+`marks.keymaps.prefix` controls the jump shortcut; `marks.keymaps.set_prefix`
+controls the set shortcut. Existing mappings for the same chord are kept.
+Set `marks.enabled = false` to disable the shortcuts without disabling marks.
 
 ## Persistent terminals
 
@@ -445,10 +454,11 @@ shared by multiple other workspaces appear once under **Shared workspaces**;
 sessions without workspace membership appear under **No workspace**.
 
 `:Sess workspace` opens a list-only switcher. Rows show the directory name,
-parent path, and saved session count. Detailed rows also show last use and age
-when space permits. The current workspace uses the same `●` marker as the
-current session (`*` with ASCII symbols). Workspaces sort pinned-first, then by
-last use and name by default; they also support the Sessions sort modes.
+parent path, and saved session count in separate columns. Detailed rows show
+last use and age at the right edge when space permits. The current workspace
+uses the same `●` marker as the current session (`*` with ASCII symbols).
+Workspaces sort pinned-first, then by last use and name by default; they also
+support the Sessions sort modes.
 
 On a saved workspace row, `<M-p>` toggles its pin, and `<C-d>` (Insert mode) or
 `dd` (Normal mode) deletes the saved workspace after confirmation. Deleting a

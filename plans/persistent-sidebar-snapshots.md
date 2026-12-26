@@ -1,0 +1,23 @@
+# Store editing layouts as data, not executable sessions
+
+Part 2 of [Persistent sidebar](persistent-sidebar.md). Depends on the [live layout contract](persistent-sidebar-layout.md). A warm switch still saves to disk. Both writing and reading must leave the sidebar attached.
+
+## 1. Specify the restart contract before replacing native sessions
+
+- [ ] Inventory `editor.write_snapshot()`, `source_snapshot()`, terminal focus metadata and filtered snapshot handling. Compare `native_restart.lua`, `persistent_terminal_tmux.lua`, `terminal_transition.lua`, `cwd_scopes.lua` and resume tests with help. Write a behavior table for live switch vs restart: files, hidden listed buffers, unnamed/modified text, special buffers, folds/views, tab names, cwd scopes, terminal types and focus.
+- [ ] Specify which behaviors currently delegated to `'sessionoptions'`, `v:this_session` and native session events remain supported. Document deliberate changes before cutover. Do not imply JSON can be sourced, that unsaved text is durable, or that a native job can be recreated safely by replaying a command. Preserve existing live-buffer protections and tmux ownership.
+- [ ] Define a versioned `session.json` fixture: ordered tabs, selected tab, per-tab split tree and selected leaf, sibling weights, per-window view/cwd, buffer references and a deduplicated buffer table. Provide explicit variants for supported file, empty and terminal views. Keep runtime handles, callbacks, global UI, shell commands and arbitrary Ex strings out. Live views may retain handles; only the disk projection must be portable.
+
+## 2. Build and test a data-only reader and writer
+
+- [ ] Project one consistent capture into a live view and a disk record. Preserve separate views of the same file. Resolve terminal references through existing terminal ownership and reconciliation rules, including missing targets. Never use titles or display text as commands.
+- [ ] Bound input size, nesting, counts and numeric ranges. Validate versions, leaf references, selection, path and ID rules, cwd scopes and terminal descriptors before mutating the editor. Distinguish missing, corrupt, unsupported and unreadable records. Test truncation, invalid trees, unsafe paths, unknown variants, command-like filenames and an executable legacy fixture that must never run.
+- [ ] Keep storage responsible for trusted directory traversal, no-follow checks, descriptor-relative reads, unique sibling temporary files, complete writes, fsync and atomic replacement. Replace the `:mksession` generator, not the safety checks. Inject write, sync and rename failures; verify prior bytes survive, the caller gets an error, and no new view is published as saved.
+- [ ] No migration or compatibility reader. Detect existing `session.vim` records without sourcing them. Report legacy-only sessions as unsupported; prevent automatic save/create/resume from silently shadowing or overwriting them. Specify and test mixed-file handling, including invalid JSON beside legacy data. Preserve both on ambiguity. Provide instructions for starting with a fresh store without deleting existing data.
+
+## 3. Cut over all consumers together
+
+- [ ] Update `storage.lua` path, validation, inspection and read/write operations. Check `health.lua`, `api/session.lua`, Telescope preview, `lifecycle/resume.lua`, startup, workspace persistence, session create/delete and recovery. Keep listing and preview non-mutating. Preserve diagnostics for skipped records and existing save-before-publication requirements.
+- [ ] Route cold loads through validated data and the same editing-area restore as warm loads. Validate the selected input before teardown, use the same validated bytes, and preserve live-view precedence and no-op loads. Keep outgoing save errors fatal. Reconcile terminal views and focus in the documented order; rollback on hard failure. Never fall back to sourcing a script.
+- [ ] Replace tests tied to generated Vimscript with behavioral equivalents, retaining independent legacy rejection fixtures. Restart in another Neovim instance with different dimensions and sidebar visibility. Verify selected tabs, split proportions, file identity, cursor positions, cwd, terminal focus, previews, resume history and failure diagnostics. Confirm saving while focused in the sidebar never writes a sidebar leaf or closes the split.
+- [ ] Remove obsolete native snapshot generation, parsing and sourcing only once no production consumer relies on them. Review related UI2, snapshot filtering and terminal code for remaining live uses before removal. Complete the [parent release checks](persistent-sidebar.md#3-release-checks) before shipping.

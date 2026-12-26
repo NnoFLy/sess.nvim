@@ -1156,14 +1156,14 @@ local function preferred_split_width()
     return math.min(state.width or state.options.width, available)
 end
 
-local function create_window()
-    local command = state.options.position == "right" and "botright vertical "
-        or "topleft vertical "
+local function create_window(enter)
     local win
     local ok, create_err = pcall(function()
-        vim.cmd(command .. tostring(preferred_split_width()) .. "split")
-        win = vim.api.nvim_get_current_win()
-        vim.api.nvim_win_set_buf(win, get_buffer())
+        win = vim.api.nvim_open_win(get_buffer(), enter, {
+            win = -1,
+            split = state.options.position,
+            width = preferred_split_width(),
+        })
         vim.wo[win].number = false
         vim.wo[win].relativenumber = false
         vim.wo[win].signcolumn = "no"
@@ -1171,7 +1171,9 @@ local function create_window()
         vim.wo[win].wrap = false
         vim.api.nvim_set_option_value("scrolloff", 0, { win = win, scope = "local" })
         vim.wo[win].cursorline = true
-        vim.opt_local.winhighlight:append({ CursorLine = "SessSidebarCursorLine" })
+        vim.api.nvim_win_call(win, function()
+            vim.opt_local.winhighlight:append({ CursorLine = "SessSidebarCursorLine" })
+        end)
         vim.wo[win].winfixwidth = true
         vim.wo[win].statusline = ""
     end)
@@ -1202,7 +1204,6 @@ local function attach_current(force, operation)
         return true
     end
     local tab = vim.api.nvim_get_current_tabpage()
-    local previous_win = vim.api.nvim_get_current_win()
     if valid_window(state.win) and state.tab == tab then
         local sidebar_buf = get_buffer()
         local replaced = vim.api.nvim_win_get_buf(state.win) ~= sidebar_buf
@@ -1232,14 +1233,11 @@ local function attach_current(force, operation)
         end
     end
     state.win, state.tab = nil, nil
-    local win, err = create_window()
+    local win, err = create_window(false)
     if not win then
         state.win, state.tab = old_win, old_tab
         stop_polling()
         return false, err
-    end
-    if valid_window(previous_win) and previous_win ~= win then
-        pcall(vim.api.nvim_set_current_win, previous_win)
     end
     if state.snapshot then
         local committed, render_err = commit(state.snapshot, true)
@@ -2006,7 +2004,7 @@ local function close_sidebar()
     return true
 end
 
-function M.open()
+function M.open(enter)
     if state.cleanup_in_progress then
         return false, "sidebar cleanup in progress"
     end
@@ -2028,7 +2026,7 @@ function M.open()
         state.instance, state.pending_action = {}, nil
         state.refresh_diagnostics = {}
         git.clear_cache()
-        local win, err = create_window()
+        local win, err = create_window(enter ~= false)
         if not win then
             state.open, state.win, state.tab = false, nil, nil
             return false, err
@@ -2052,6 +2050,19 @@ function M.open()
     end)
 end
 
+function M.focus()
+    local opened, err = M.open()
+    if not opened then
+        return false, err
+    end
+    return run_operation("focus", function()
+        if not M.is_open() or state.tab ~= vim.api.nvim_get_current_tabpage() then
+            return false, "sidebar window is unavailable in the current tab"
+        end
+        return pcall(vim.api.nvim_set_current_win, state.win)
+    end)
+end
+
 function M.close()
     if state.cleanup_in_progress then
         return false, "sidebar cleanup in progress"
@@ -2066,7 +2077,7 @@ function M.toggle()
     if state.open then
         return M.close()
     end
-    return M.open()
+    return M.open(false)
 end
 
 function M.is_open()

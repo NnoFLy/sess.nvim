@@ -3,6 +3,7 @@ local storage = require("sess.storage")
 local catalog = require("sess.session")
 local target = require("sess.lifecycle.target")
 local observer = require("sess.lifecycle.observer")
+local session_load = require("sess.lifecycle.load")
 
 local M = {}
 
@@ -46,6 +47,22 @@ function M.set(destination, mark_value, options, context)
         session_id = item.id,
         previous_id = previous_id,
     })
+end
+
+function M.jump(mark_value, context)
+    local valid, err = mark.validate(mark_value)
+    if not valid then
+        return false, err
+    end
+    local marks, read_err = storage.read_marks()
+    if not marks then
+        return false, read_err
+    end
+    -- Stale entries are still occupied; never replace one on a jump.
+    if marks[mark_value] then
+        return session_load.run("@" .. mark_value, nil, context)
+    end
+    return M.set(nil, mark_value, nil, context)
 end
 
 function M.clear(mark_value, options, context)

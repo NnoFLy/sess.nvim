@@ -115,15 +115,12 @@ vim.fn.delete(suspend_path)
 -- A failed transient resume must keep the logical sidebar open so a later
 -- refresh can recreate its window instead of forcing a fresh sidebar state.
 local failed_snapshot_path = vim.fn.tempname()
-local original_cmd = vim.cmd
-vim.cmd = function(command)
-    if type(command) == "string" and command:match("^topleft vertical %d+split$") then
-        error("injected sidebar split failure")
-    end
-    return original_cmd(command)
+local original_open_win = vim.api.nvim_open_win
+vim.api.nvim_open_win = function()
+    error("injected sidebar split failure")
 end
 local resumed, resume_err = editor.write_snapshot(failed_snapshot_path)
-vim.cmd = original_cmd
+vim.api.nvim_open_win = original_open_win
 assert(not resumed)
 assert(resume_err and resume_err:find("transient UI resume failed", 1, true))
 local retried, retry_err = sidebar.refresh()
@@ -242,6 +239,12 @@ assert(not sidebar.is_open())
 
 require("sess.ui.command").setup()
 assert(vim.list_contains(vim.fn.getcompletion("Sess ", "cmdline"), "sidebar"))
+fixture.equal(
+    { "close", "focus", "open", "toggle" },
+    vim.fn.getcompletion("Sess sidebar ", "cmdline")
+)
+fixture.equal({ "focus" }, vim.fn.getcompletion("Sess sidebar f", "cmdline"))
+fixture.equal({}, vim.fn.getcompletion("Sess sidebar focus ", "cmdline"))
 local notifications = {}
 local original_notify = vim.notify
 vim.notify = function(message, level)
@@ -262,8 +265,44 @@ for _, notification in ipairs(notifications) do
     end
 end
 assert(failure_count == 1, "command failure should be reported exactly once")
+
+local editing_win = vim.api.nvim_get_current_win()
+vim.cmd("Sess sidebar focus")
+assert(sidebar.is_open())
+local sidebar_win = vim.fn.bufwinid("Sess Sidebar")
+assert(vim.api.nvim_get_current_win() == sidebar_win)
+vim.api.nvim_set_current_win(editing_win)
+vim.cmd("Sess sidebar open")
+assert(vim.api.nvim_get_current_win() == editing_win)
+vim.cmd("Sess sidebar focus")
+assert(vim.api.nvim_get_current_win() == sidebar_win)
+vim.cmd("Sess sidebar close")
+assert(not sidebar.is_open())
+vim.cmd("Sess sidebar close")
+assert(not sidebar.is_open())
+local win_entered = false
+local win_enter_autocmd = vim.api.nvim_create_autocmd("WinEnter", {
+    callback = function()
+        win_entered = true
+    end,
+})
+vim.cmd("Sess sidebar open")
+vim.api.nvim_del_autocmd(win_enter_autocmd)
+assert(sidebar.is_open())
+assert(vim.api.nvim_get_current_win() == editing_win)
+assert(not win_entered, "opening the sidebar should not enter its window")
+vim.cmd("Sess sidebar toggle")
+assert(not sidebar.is_open())
+assert(vim.api.nvim_get_current_win() == editing_win)
+vim.cmd("Sess sidebar toggle")
+assert(sidebar.is_open())
+assert(vim.api.nvim_get_current_win() == editing_win)
+vim.cmd("Sess sidebar close")
+assert(not sidebar.is_open())
+
 vim.cmd("Sess sidebar")
 assert(sidebar.is_open())
+assert(vim.api.nvim_get_current_win() == editing_win)
 vim.cmd("Sess sidebar")
 assert(not sidebar.is_open())
 

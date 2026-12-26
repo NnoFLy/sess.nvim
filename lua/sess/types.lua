@@ -159,6 +159,6 @@
 ---@field integrations { git: { enabled: boolean }, tmux: { server_name: string?, history_limit: integer, restore_on_reboot: boolean, auto_close_commands: string[] } }
 ---@field store_path Sess.DBPath
 ---@field tabline { enabled: boolean, show_agent_status: boolean }
----@field marks { enabled: boolean, keymaps: { prefix: string } } Controls normal-mode mark jumps only.
+---@field marks { enabled: boolean, keymaps: { prefix: string, set_prefix: string } } Controls normal-mode mark shortcuts.
 ---@field sidebar Sess.SidebarOptions
 ---@field notifications Sess.NotificationOptions

@@ -55,7 +55,7 @@ local specs = {
         reports_failure = true,
     },
     save = { max_args = 0, reports_failure = true },
-    sidebar = { max_args = 0 },
+    sidebar = { max_args = 1, completion = "sidebar-action" },
     term = {
         reports_failure = true,
         handler = function(ctx)
@@ -285,6 +285,12 @@ local function complete(arg_lead, cmdline, cursorpos)
         end
         table.sort(targets)
         return escaped_matches(targets, require("sess.ui.path").unescape(arg_lead))
+    end
+    if completion_kind == "sidebar-action" then
+        if count_completed_arguments(rest) == 0 then
+            return filter_by_pattern({ "close", "focus", "open", "toggle" }, arg_lead)
+        end
+        return {}
     end
     if completion_kind == "move-direction" then
         if count_completed_arguments(rest) == 0 then

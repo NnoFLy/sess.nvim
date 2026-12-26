@@ -58,7 +58,10 @@ use the defaults below. Unknown options are rejected.
         trash_retention_days = false,
         worktree = { root = false },
         hooks = {},
-        marks = { enabled = true, keymaps = { prefix = "<C-q>" } },
+        marks = {
+            enabled = true,
+            keymaps = { prefix = "<C-q>", set_prefix = "<C-q><C-b>" },
+        },
         terminal_icons = true,
         terminal_follow_cwd = false,
         tabline = { enabled = true, show_agent_status = true },
@@ -479,22 +482,33 @@ assigned sessions in the picker. <Enter> loads the selected session and
 <C-d> clears the selected mark after confirmation. In the Sessions context,
 <C-b> assigns a mark to the selected session.
 
-In Normal mode, <C-q>a loads @a without opening a popup. The shortcut uses
-|:Sess-load|'s session-switch checks. An unassigned mark reports an error and
-is not created. Existing global mappings for the same chord are kept.
-Customize marks.keymaps.prefix, or set marks.enabled = false to disable the
-shortcuts. Both options leave the mark commands, picker, and Lua API enabled.
+In Normal mode, <C-q>a jumps to the session linked to @a, with the same
+session-switch checks as |:Sess-load|. If @a is unset, it assigns @a to the
+current session instead. Setting a mark without a current session is an
+error. <C-q><C-b>a sets @a without jumping and asks before replacing an
+assignment. |:Sess-load| never sets a mark.
+
+marks.keymaps.prefix controls the jump shortcut; marks.keymaps.set_prefix
+controls the set shortcut. Existing global mappings for the same chord are
+kept. Set marks.enabled = false to disable shortcuts without disabling the
+mark commands, picker, or Lua API.
 
 Stale assignments are hidden from the picker but can be cleared by name
-with :Sess unmark.
+with :Sess unmark. Jumping to a stale mark reports an error without replacing
+it.
 
 ==============================================================================
 Sidebar                                                      *:Sess-sidebar*
 
-:Sess sidebar toggles the native sidebar. Choose a session to switch to it,
-or expand it to see its tabs and agents. The sidebar needs no Telescope
-installation. It does not provide search, filtering, creation, trash restore
-or density controls; see |sess-telescope| for the picker.
+:Sess sidebar [toggle]  Toggle the sidebar without focusing it.
+:Sess sidebar open     Open the sidebar without moving focus.
+:Sess sidebar close     Close the sidebar if it is open.
+:Sess sidebar focus     Move focus to the sidebar, opening it if needed.
+
+Choose a session to switch to it, or expand it to see its tabs and agents.
+The sidebar needs no Telescope installation. It does not provide search,
+filtering, creation, trash restore or density controls; see |sess-telescope|
+for the picker.
 
 Appearance and behavior ~
 
@@ -971,8 +985,9 @@ integer, default 100). Rows measure screen cells and recompute on resize.
 Marks and names stay aligned for Unicode text. Long paths shorten from the
 middle; secondary labels turn into symbols or disappear when space is tight.
 
-Saved workspaces show their directory name, parent path, session count and
-pin marker. Detailed rows also show last use and age when space permits.
+Saved workspaces show their pin marker and separate columns for directory
+name, parent path and session count. Detailed rows show last use and age at
+the right edge when space permits.
 The current workspace uses the same marker as the current session, even
 when it has no current session. The other contexts use compact, aligned
 columns for names, paths and per-context details. Display shortening does

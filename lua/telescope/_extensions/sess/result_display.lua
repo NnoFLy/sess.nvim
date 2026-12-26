@@ -51,7 +51,7 @@ function M.columns(items, options, prefix)
     local highlights = options.highlights or {}
     local ellipsis = vim.o.ambiwidth == "double" and "." or symbols.ellipsis
     local max_name, max_context, max_detail, marker_width = 0, 0, 0, 0
-    local max_detailed, pin_width = 0, 0
+    local max_metadata, pin_width = 0, 0
     local formatted = {}
     local width = math.max(0, options.available_width or vim.o.columns)
     local prefix_width = display.display_width(prefix or "")
@@ -72,21 +72,13 @@ function M.columns(items, options, prefix)
         context = vim.fn.strtrans(context)
         local detail = vim.fn.strtrans(item.detail or "")
         local marker = symbols.state[item.state] or ""
-        local detailed
+        local metadata
         if item.workspace then
             pin_width = display.display_width(symbols.metadata.pinned)
             if show_metadata then
-                detailed = detail
-                    .. " "
-                    .. symbols.separator
-                    .. " "
-                    .. rows.format_session_metadata(
-                        item.workspace,
-                        now,
-                        symbols.separator,
-                        "unknown"
-                    )
-                max_detailed = math.max(max_detailed, display.display_width(detailed))
+                metadata =
+                    rows.format_session_metadata(item.workspace, now, symbols.separator, "unknown")
+                max_metadata = math.max(max_metadata, display.display_width(metadata))
             end
         end
         max_name = math.max(max_name, display.display_width(name))
@@ -97,7 +89,7 @@ function M.columns(items, options, prefix)
             name = name,
             context = context,
             detail = detail,
-            detailed = detailed,
+            metadata = metadata,
             marker = marker,
         }
     end
@@ -113,26 +105,26 @@ function M.columns(items, options, prefix)
     end
     local name_width =
         math.min(max_name, math.max(16, math.floor(content_width / 2)), content_width)
-    local fit_metadata = max_detailed > 0
+    local width_after_name = content_width - name_width
+    local detail_width = max_detail + 2 > width_after_name and 0 or max_detail
+    local trailing_width = detail_width > 0 and detail_width + 2 or 0
+    local metadata_fits = max_metadata > 0
+        and detail_width > 0
         and name_width
+                + trailing_width
+                + max_metadata
                 + 2
-                + max_detailed
                 + (max_context > 0 and math.min(8, max_context) + 2 or 0)
             <= content_width
-    local detail_width = fit_metadata and max_detailed or max_detail
-    if name_width + 2 + detail_width > content_width then
-        detail_width = 0
+    if metadata_fits then
+        trailing_width = trailing_width + max_metadata + 2
     end
-    local context_width = math.min(
-        max_context,
-        content_width - name_width - (detail_width > 0 and detail_width + 2 or 0) - 2
-    )
+    local context_width = math.min(max_context, width_after_name - trailing_width - 2)
     if context_width < math.min(8, max_context) then
         context_width = 0
     end
     if context_width <= 0 then
-        name_width =
-            math.min(max_name, content_width - (detail_width > 0 and detail_width + 2 or 0))
+        name_width = math.min(max_name, content_width - trailing_width)
     end
 
     return function(key)
@@ -165,10 +157,15 @@ function M.columns(items, options, prefix)
         end
         if show_detail then
             add("  ")
-            add(
-                fit_metadata and value.detailed or value.detail,
-                highlights[item.detail_highlight or "metadata"] or highlights.cwd
-            )
+            add(value.detail, highlights[item.detail_highlight or "metadata"] or highlights.cwd)
+        end
+        if metadata_fits and value.metadata then
+            local gap = width + prefix_width - display.display_width(value.metadata)
+            for _, part in ipairs(parts) do
+                gap = gap - display.display_width(part.text)
+            end
+            add(string.rep(" ", gap))
+            add(value.metadata, highlights.metadata)
         end
         if item.reported_directory then
             local directory = vim.fn.strtrans(display.format_path(item.reported_directory))

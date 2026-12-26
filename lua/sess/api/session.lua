@@ -127,6 +127,7 @@ end, true, option_builder(2), 3)
 M.rename = invoke(mutations.rename, true, default_context, 3)
 M.toggle_pin = invoke(mutations.toggle_pin, true, default_context, 2)
 M._move_active = invoke(mutations.move_active, true, default_context, 3)
+M._jump_mark = invoke(marks.jump, true, default_context, 2)
 M.set_mark = invoke(marks.set, true, option_builder(3, { replace = true, expected_id = true }), 4)
 M.clear_mark = invoke(marks.clear, true, option_builder(2, { expected_id = true }), 3)
 

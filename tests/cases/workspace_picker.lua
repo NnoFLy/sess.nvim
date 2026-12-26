@@ -52,14 +52,46 @@ local function result_for(finder, anchor)
     error("missing workspace row: " .. anchor)
 end
 
-local finder = providers.finder("ws", { available_width = 100 })
+local finder = providers.finder("ws", { available_width = 100, mode = "detailed" })
 fixture.equal("Listing warnings", finder._sess_listing)
 local result = result_for(finder, two)
 assert(result.display:match("^  · two%s+"))
 assert(result.display:find(vim.fs.dirname(two), 1, true))
-assert(result.display:find("2 sessions", 1, true))
-assert(result.display:find("last used", 1, true))
-assert(result.display:find("age", 1, true))
+local empty_result = result_for(finder, empty)
+local function session_count_column(result, count)
+    local start = assert(result.display:find(count .. " sessions", 1, true))
+    return vim.fn.strdisplaywidth(result.display:sub(1, start - 1))
+end
+fixture.equal(session_count_column(result, 2), session_count_column(empty_result, 0))
+assert(result.display:match("2 sessions%s+last used .+ age .+$"))
+assert(empty_result.display:match("0 sessions%s+last used .+ age .+$"))
+fixture.equal(100, vim.fn.strdisplaywidth(result.display))
+fixture.equal(100, vim.fn.strdisplaywidth(empty_result.display))
+
+local function timing_highlight(metadata_group)
+    local styled = result_for(
+        providers.finder("ws", {
+            available_width = 100,
+            mode = "detailed",
+            highlights = { cwd = "TelescopeResultsComment", metadata = metadata_group },
+        }),
+        two
+    )
+    local text, highlights = styled.display()
+    local start = assert(text:find("last used", 1, true)) - 1
+    for _, highlight in ipairs(highlights) do
+        local range, group = unpack(highlight)
+        if range[1] <= start and start < range[2] then
+            return group
+        end
+    end
+end
+fixture.equal(nil, timing_highlight())
+fixture.equal("TelescopeResultsNumber", timing_highlight("TelescopeResultsNumber"))
+
+local narrow = result_for(providers.finder("ws", { available_width = 40, mode = "detailed" }), two)
+assert(narrow.display:match("2 sessions$"))
+assert(vim.fn.strdisplaywidth(narrow.display) <= 40)
 assert(not result.display:find(b.metadata.name .. ", ", 1, true))
 fixture.equal(b.metadata.name .. " " .. a.metadata.name, result.search_fields.session)
 local selected = result.value.data

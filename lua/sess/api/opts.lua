@@ -25,7 +25,7 @@ local defaults = {
             restore_on_reboot = true,
         },
     },
-    marks = { enabled = true, keymaps = { prefix = "<C-q>" } },
+    marks = { enabled = true, keymaps = { prefix = "<C-q>", set_prefix = "<C-q><C-b>" } },
     terminal_icons = true,
     terminal_follow_cwd = false,
     agent_programs = {},
@@ -76,14 +76,13 @@ local function validate_marks(marks)
     if type(marks.keymaps) ~= "table" then
         return false, "marks.keymaps must be a table"
     end
-    for name in pairs(marks.keymaps) do
-        if name ~= "prefix" then
+    for name, prefix in pairs(marks.keymaps) do
+        if defaults.marks.keymaps[name] == nil then
             return false, "unknown marks.keymaps option: " .. tostring(name)
         end
-    end
-    local prefix = marks.keymaps.prefix
-    if type(prefix) ~= "string" or vim.keycode(prefix) == "" or prefix:find("\0", 1, true) then
-        return false, "marks.keymaps.prefix must be a non-empty key specification"
+        if type(prefix) ~= "string" or vim.keycode(prefix) == "" or prefix:find("\0", 1, true) then
+            return false, "marks.keymaps." .. name .. " must be a non-empty key specification"
+        end
     end
     return true
 end
@@ -466,7 +465,7 @@ function M.setup(user_opts)
     local diagnostics = {}
     if candidate.marks.enabled then
         local mapped, mapping_err =
-            pcall(require("sess.ui.marks").map_jumps, candidate.marks.keymaps.prefix)
+            pcall(require("sess.ui.marks").map_keys, candidate.marks.keymaps)
         if not mapped then
             diagnostics[#diagnostics + 1] = "Could not install mark shortcuts: "
                 .. tostring(mapping_err)
