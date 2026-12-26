@@ -160,7 +160,7 @@ function M.columns(items, options, prefix)
 
     return function(key)
         local item, value = items[key], formatted[key]
-        local parts = {}
+        local parts, age = {}, nil
         local function add(text, highlight)
             parts[#parts + 1] = { text = text, highlight = highlight }
         end
@@ -234,6 +234,7 @@ function M.columns(items, options, prefix)
                 end
                 if display.display_width(elapsed.text) <= remaining then
                     add(elapsed.text, elapsed.highlight)
+                    age = elapsed.text
                 end
             end
         end
@@ -253,7 +254,7 @@ function M.columns(items, options, prefix)
         local text = table.concat(vim.tbl_map(function(part)
             return part.text
         end, parts))
-        return M.highlighted(parts, text)
+        return M.highlighted(parts, text), age
     end
 end
 

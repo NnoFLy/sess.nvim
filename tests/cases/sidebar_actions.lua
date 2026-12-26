@@ -2,10 +2,15 @@ fixture.setup()
 local api = require("sess.api")
 local one = { id = "one", metadata = { name = "one", cwd = fixture.root .. "/one" } }
 local two = { id = "two", metadata = { name = "two", cwd = fixture.root .. "/two" } }
+local registered_buf = vim.api.nvim_create_buf(true, false)
 local snapshot = {
     sessions = { one, two },
     current_id = "two",
-    agents_by_id = { one = { { id = "agent", name = "agent", status = "idle" } } },
+    agents_by_id = {
+        one = {
+            { id = "agent", name = "agent", status = "idle", target = { bufnr = registered_buf } },
+        },
+    },
     marks_by_id = { one = "a" },
 }
 api.state.active = function()

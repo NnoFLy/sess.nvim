@@ -60,7 +60,8 @@ local agents = {
     { id = "blocked", status = "blocked", name = "agent" },
     { id = "blocked", status = "blocked", workload_id = "run" },
     { id = "alias", status = "blocked", workload_id = "run" },
-    { id = "unseen", status = "done" },
+    { id = "unseen", status = "done", seen = false },
+    { id = "unspecified", status = "done" },
     { id = "seen", status = "done", seen = true },
     { id = "hidden", status = "working", hidden = true, name = "agent" },
     { id = "idle", status = "idle" },
@@ -70,7 +71,7 @@ local agents = {
 local original = vim.deepcopy(agents)
 assert(vim.deep_equal(status.counts(agents), {
     blocked = 1,
-    done = 2,
+    done = 3,
     unseen_done = 1,
     working = 1,
     idle = 1,
@@ -88,7 +89,7 @@ assert(text(status.summary(agents, { loaded = false })) == "agents: loading")
 assert(text(status.summary(nil)) == "agents: loading")
 assert(text(status.summary(agents, { stale = true })) == "agents: stale")
 assert(text(status.summary({}, { loaded = true })) == "")
-assert(text(status.summary({ agents[5], agents[7], agents[8] }, {})) == "")
+assert(text(status.summary({ agents[5], agents[6], agents[8], agents[9] }, {})) == "")
 assert(vim.deep_equal(agents, original))
 assert(status.summary(agents)[1].highlight == "SessAgentBlocked")
 
@@ -123,7 +124,7 @@ end
 assert(text(status.summary({ duplicates[1], duplicates[2] })) == "◇ 1")
 
 local left = { id = "alias", workload_id = "left", status = "blocked" }
-local right = { id = "alias", workload_id = "right", status = "done" }
+local right = { id = "alias", workload_id = "right", status = "done", seen = false }
 local left_owner = { id = "left-owner", workload_id = "left", status = "working" }
 local right_owner = { id = "right-owner", workload_id = "right", status = "working" }
 assert(text(status.summary({ left, right, left_owner, right_owner })) == "! 1  ● 2")
@@ -195,3 +196,20 @@ assert(vim.deep_equal(status.details(report), {
 report.authority, report.integration.released = "lifecycle", true
 assert(vim.tbl_contains(status.details(report), "Evidence: unavailable"))
 assert(vim.deep_equal(status.details(nil), { "Agent evidence unavailable" }))
+
+for _, case in ipairs({
+    { "blocked", "Time waiting" },
+    { "working", "Time working" },
+    { "done", "Time since completion" },
+}) do
+    local explanation = { status = case[1] }
+    local agent = { status = case[1], state_since = 1001, elapsed_minutes = 5, seen = true }
+    local function parts_at(now)
+        return status.parts(agent, { attention_now = now })
+    end
+    assert(#parts_at(nil) == 1 and #parts_at(1000) == 1)
+    assert(parts_at(61000)[2].text == " 0m")
+    assert(parts_at(61001)[2].text == " 1m")
+    local details = status.details(explanation, { agent = agent, attention_now = 181001 })
+    assert(vim.tbl_contains(details, case[2] .. ": 3m"))
+end

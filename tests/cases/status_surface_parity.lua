@@ -37,7 +37,7 @@ local agents = {
         verified = true,
         target = { bufnr = 11 },
     },
-    { id = "finished", name = "Pi", status = "done" },
+    { id = "finished", name = "Pi", status = "done", seen = false },
     { id = "worker", name = "Pi", status = "working" },
     { id = "idle", name = "Pi", status = "idle" },
     { id = "unknown", name = "Pi", status = "unknown" },

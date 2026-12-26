@@ -191,9 +191,9 @@ tmux exposes native program status, Sess uses Pi's verified report instead.
 The sidebar, picker and built-in tabline label `blocked` as **needs input**
 and `done` as **finished**. Finished means work ended, not that it succeeded.
 The other labels are **working**, **unknown** and **idle**. Session summaries
-show nonzero counts for needs input, finished, and working, in that order. Idle
-does not imply readiness for input. Filters still use API state names such as
-`status=blocked` and `status=done`.
+show nonzero counts for needs input, unseen finishes, and working, in that
+order. Idle does not imply readiness for input. Filters still use API state
+names such as `status=blocked` and `status=done` and can match seen finishes.
 
 Run `:Sess agent-info` to inspect the agent you last focused in the current
 session. To inspect an agent in the sidebar or Telescope, look for **Inspect**
@@ -201,11 +201,30 @@ in that view's key help. Inspection shows the status and the kind of evidence
 available, without showing raw terminal output, moving focus to the agent, or
 acknowledging a completion.
 
-Sess sends at most one notice for a reported completion, even if several
-terminal views show the same tmux pane. Set `notifications.enabled = false`
-to turn off agent notifications. To recognize another OSC 7501 reporter, map
-its executable basename to its application name with
-`agent_programs = { ["my-agent"] = "my-app" }`.
+A verified completion observed away from its live terminal is unseen until
+that terminal is focused or the result is acknowledged. Focusing a blocked
+agent does not clear its input request. A native report can still show a muted
+**finished** label after focus. Selecting, previewing, or inspecting a row
+does not mark it seen. Attention is kept in memory; a completion already
+present when first observed is not treated as unread.
+
+Use `:Sess attention` to find blockers and unseen finishes in Telescope.
+`:Sess next-blocked` and `:Sess next-done` cycle through those targets without
+Telescope. `:Sess acknowledge` acts on the terminal actually focused, not the
+last agent Sess remembers. Agent rows offer **Inspect**, **Focus**, and
+**Acknowledge** in their key help. These commands add no global mappings.
+
+Where there is room, rows show elapsed whole minutes since an observed status
+change. Details say what the elapsed time measures; an unknown start time has
+no duration. A long wait alone does not mean an agent is stuck. Time labels
+refresh only while a relevant view is visible.
+
+Sess groups new notices and reports a verified event at most once across
+terminal views. It does not notify for the focused live workload. Set
+`notifications.blocked = true` to opt in to input notices, or
+`notifications.enabled = false` to turn agent notifications off. To recognize
+another OSC 7501 reporter, map its executable basename to its application name
+with `agent_programs = { ["my-agent"] = "my-app" }`.
 See `:help sess-agents` and `:help sess-notifications`.
 
 <details>
@@ -240,7 +259,7 @@ require("sess").setup({
     notifications = {
         enabled = true,
         done = true,
-        blocked = true,
+        blocked = false, -- set true for input requests
         refresh_interval = 1000, -- milliseconds
     },
     sidebar = {
@@ -278,6 +297,9 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess sidebar open` | Open the sidebar without moving focus. |
 | `:Sess sidebar close` | Close the sidebar if it is open. |
 | `:Sess sidebar focus` | Move focus to the sidebar, opening it if needed. |
+| `:Sess attention` | Open the Telescope picker for blockers and unseen finishes. |
+| `:Sess next-blocked` / `:Sess next-done` | Focus the next blocker or unseen finish, wrapping at the end. |
+| `:Sess acknowledge` | Acknowledge the completion in the currently focused live agent terminal. |
 | `:Sess [context:] [query]` | Open the Telescope picker, starting in Sessions unless a prefix selects another context. |
 | `:Sess workspace [directory]` | Open the Workspaces picker (`ws:`), or switch directly to a directory's workspace or session. |
 | `:Sess worktree [target]` | Open the Worktrees picker (`wt:`), or open an exact Git target. Offers to create a worktree for an available or new branch. |

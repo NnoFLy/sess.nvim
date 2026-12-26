@@ -1,9 +1,12 @@
 local api = require("sess.api")
+local notify = require("sess.ui.notifications")
+local attention = require("sess.agent.attention")
 
 fixture.equal(
-    { enabled = true, done = true, blocked = true, refresh_interval = 1000 },
+    { enabled = true, done = true, blocked = false, refresh_interval = 1000 },
     api.opts.get().notifications
 )
+fixture.equal("a", api.opts.get().sidebar.keymaps.acknowledge)
 local interval_error = "notifications.refresh_interval must be a positive integer below 2^53"
 for _, example in ipairs({
     { false, "notifications must be a table" },
@@ -20,7 +23,52 @@ for _, example in ipairs({
     fixture.equal(example[2], err)
 end
 
-local interval = 10
+local time, timers, interval = 0, {}, 100
+local function schedule(delay, repeat_ms, callback)
+    local timer = { at = time + delay, repeat_ms = repeat_ms, callback = callback }
+    timers[timer] = true
+    return function()
+        timers[timer] = nil
+    end
+end
+
+local function advance(ms)
+    local target = time + ms
+    while true do
+        local next_timer
+        for timer in pairs(timers) do
+            if timer.at <= target and (not next_timer or timer.at < next_timer.at) then
+                next_timer = timer
+            end
+        end
+        if not next_timer then
+            break
+        end
+        time = next_timer.at
+        if next_timer.repeat_ms > 0 then
+            next_timer.at = time + next_timer.repeat_ms
+        else
+            timers[next_timer] = nil
+        end
+        next_timer.callback()
+    end
+    time = target
+end
+
+local original_query = attention.default.query
+local original_active = api.state.active
+local original_snapshot_async = api.active.snapshot_async
+local reducer = attention.new({
+    clock = function()
+        return time
+    end,
+})
+attention.default.query = reducer.query
+local setup = notify.setup
+notify.setup = function(group, opts)
+    return setup(group, opts, schedule)
+end
+
 assert(api.opts.setup({
     store_path = fixture.root .. "/store",
     auto_resume = false,
@@ -29,399 +77,303 @@ assert(api.opts.setup({
     tabline = { enabled = false },
     notifications = { refresh_interval = interval },
 }))
-fixture.equal(
-    { enabled = true, done = true, blocked = true, refresh_interval = interval },
-    api.opts.get().notifications
-)
-
-local messages = {}
-vim.notify = function(message, level, opts)
-    if opts and opts.title == "sess.nvim" then
-        messages[#messages + 1] = { message, level }
-    end
+local opts = api.opts.get()
+local function configure()
+    require("sess.autocmd").setup(opts)
+    vim.api.nvim_exec_autocmds("VimEnter", { group = "SessNvimInternal" })
+    local ready = false
+    vim.schedule(function()
+        ready = true
+    end)
+    assert(vim.wait(100, function()
+        return ready
+    end))
+    advance(0)
 end
 
+local messages, fail_delivery = {}, false
+vim.notify = function(message, level, config)
+    if config and config.title == "sess.nvim" then
+        messages[#messages + 1] = { message, level }
+        if fail_delivery then
+            error("delivery unavailable")
+        end
+    end
+end
 local attached = false
 vim.api.nvim_list_uis = function()
     return attached and { {} } or {}
 end
+local function set_ui(value)
+    attached = value
+    vim.api.nvim_exec_autocmds(value and "UIEnter" or "UILeave", {})
+    advance(0)
+end
 
-local active = api.active
-local snapshot_async = active.snapshot_async
-local started, completed, cancelled = 0, 0, 0
-local held_callback
-local hold = false
-active.snapshot_async = function(callback, opts)
-    assert(opts.marks == false and opts.cache == false and opts.include_status_epoch == true)
-    started = started + 1
+local backend = { id = "backend", metadata = { name = "backend" } }
+local frontend = { id = "frontend", metadata = { name = "frontend" } }
+local runs = { a = { name = "codex" }, b = { name = "Pi" }, c = { name = "Claude" } }
+local function observe(key, status, focus, revision)
+    local run = runs[key]
+    local projection = reducer.observe(key, {
+        state = status,
+        source = "stable-source",
+        focused = focus,
+        revision = revision,
+    })
+    run.projection = projection
+    return projection and projection.attention_token
+end
+local hide_a = false
+local function row(key)
+    if key == "a" and hide_a then
+        return {}
+    end
+    local run = runs[key]
+    return vim.tbl_extend("force", { name = run.name, target = run.target }, run.projection or {})
+end
+
+local raw_status = "working"
+local function snapshot()
+    return {
+        sessions = { backend, frontend },
+        agents_by_id = {
+            backend = {
+                row("a"),
+                row("b"),
+                row("c"),
+                {
+                    name = "manual",
+                    source = "integration",
+                    authority = "manual",
+                    status = raw_status,
+                },
+                { name = "report", source = "integration", status = raw_status },
+                { name = "unverified", source = "fallback", status = raw_status },
+            },
+            frontend = { row("a"), row("b") },
+        },
+    }
+end
+
+local calls, cancelled, held, hold = 0, 0, nil, false
+api.state.active = function()
+    return { backend, frontend }
+end
+api.active.snapshot_async = function(callback, options)
+    assert(options.marks == false and options.cache == false)
+    calls = calls + 1
     if hold then
-        held_callback = callback
+        held = callback
         return function()
             cancelled = cancelled + 1
         end
     end
-    return snapshot_async(function(snapshot)
-        callback(snapshot)
-        completed = completed + 1
-    end, opts)
-end
-
-local function scan()
-    local expected = completed + 1
-    assert(vim.wait(1000, function()
-        return completed >= expected
-    end, 2))
-end
-
-local function set_ui(value)
-    attached = value
-    vim.api.nvim_exec_autocmds(value and "UIEnter" or "UILeave", {})
-end
-
-local function startup()
-    vim.api.nvim_exec_autocmds("VimEnter", { group = "SessNvimInternal" })
-end
-
-local _, _, background = api.session.create(fixture.directory("background"))
-local _, _, current = api.session.create(fixture.directory("current"))
-assert(api.session.load(background))
-local buf = vim.api.nvim_create_buf(false, true)
-assert(
-    api.agent.register(
-        background.id,
-        { id = "build", name = "Build", status = "blocked", bufnr = buf }
-    )
-)
-assert(api.session.load(current))
-assert(api.state.current().id == current.id and vim.api.nvim_buf_is_valid(buf))
-startup()
-
-local picker_snapshot
-snapshot_async(function(snapshot)
-    picker_snapshot = snapshot
-end, { marks = false })
-assert(vim.wait(1000, function()
-    return picker_snapshot ~= nil
-end, 2))
-assert(started == 0)
-set_ui(true)
-scan()
-fixture.equal({}, messages)
-assert(not require("sess.ui.sidebar").is_open())
-
-local function update(status)
-    assert(api.agent.update(background.id, "build", { status = status }))
-    scan()
+    callback(snapshot())
 end
 
 local info, warn = vim.log.levels.INFO, vim.log.levels.WARN
-local finished, blocked =
-    { "Build finished in background", info }, { "Build needs input in background", warn }
-update("working")
-update("done")
-scan()
-update("unknown")
-update("done")
-fixture.equal({ finished }, messages)
-assert(active.initial_snapshot().agents_by_id[background.id][1].status == "blocked")
+local finished = { "Pi · backend · finished", info }
+local blocked = { "codex · backend · needs input", warn }
+observe("a", "working")
+observe("a", "blocked") -- an event from before the monitor started
+observe("b", "working")
+observe("b", "done", false, 1)
+observe("c", "working")
+configure()
+fixture.equal(0, calls)
+set_ui(true)
+assert(not require("sess.ui.sidebar").is_open())
+advance(500)
+fixture.equal({}, messages, "no replay on startup or repeated polls")
 
-local snapshot_active = api.agent.snapshot_active
-local uncertain, probe_failed = false, false
-api.agent.snapshot_active = function(id)
-    local ok, err, agents, focused, diagnostics = snapshot_active(id)
-    if id == background.id then
-        if uncertain then
-            return true, nil, {}, nil, {}, true
-        end
-        if probe_failed then
-            agents[1].probe_failed, agents[1].stale = true, true
-        end
-    end
-    return ok, err, agents, focused, diagnostics
-end
-
-uncertain = true
-scan()
-uncertain = false
-probe_failed = true
-update("blocked")
-fixture.equal({ finished }, messages)
-probe_failed = false
-scan()
-fixture.equal({ finished, blocked }, messages)
-api.agent.snapshot_active = snapshot_active
-
-assert(api.agent.unregister(background.id, "build"))
-scan()
-assert(
-    api.agent.register(
-        background.id,
-        { id = "build", name = "Build", status = "done", bufnr = buf }
-    )
+observe("a", "working")
+observe("b", "working")
+advance(interval)
+observe("a", "blocked")
+observe("b", "done", false, 2)
+raw_status = "done"
+advance(interval + 249)
+fixture.equal({}, messages)
+local before = calls
+advance(1)
+fixture.equal(before, calls, "delivery must not discover terminals")
+fixture.equal(
+    { finished },
+    messages,
+    "defaults allow only completion notices, with no raw fallback"
 )
-scan()
-fixture.equal({ finished, blocked }, messages)
+advance(500)
+fixture.equal({ finished }, messages, "the aliases and repeat polls must not duplicate a notice")
 
-local opts = api.opts.get()
-local function configure()
-    require("sess.autocmd").setup(opts)
-    startup()
-end
+opts.notifications.blocked = true
+configure()
+observe("a", "working")
+observe("b", "working")
+advance(interval)
+observe("b", "done", false, 3) -- finish observed before blockers
+advance(interval)
+observe("a", "blocked")
+raw_status = "blocked"
+advance(interval)
+local win = vim.api.nvim_get_current_win()
+local tab = vim.api.nvim_get_current_tabpage()
+local original = vim.api.nvim_get_current_buf()
+vim.api.nvim_tabpage_set_var(tab, "sess_tab_name", "Build\n\27]0;SECRET\7Tab")
+runs.c.target = { winid = win, bufnr = original }
+observe("c", "blocked")
+advance(interval + 49)
+fixture.equal({ finished }, messages)
+advance(1)
+fixture.equal({
+    finished,
+    {
+        "Agents need input\n- Claude · backend · Build Tab · needs input\n- codex · backend · needs input",
+        warn,
+    },
+    finished,
+}, messages, "burst closes on its first deadline, with blockers before completion")
+
+messages = {}
+observe("a", "working")
+observe("b", "working")
+observe("c", "working")
+advance(interval)
+observe("a", "blocked")
+local token = observe("b", "done", false, 4)
+observe("c", "blocked")
+advance(3 * interval - 1) -- after the last poll before the burst deadline
+before = calls
+observe("a", "blocked", true)
+assert(reducer.mark_seen("b", token))
+reducer.retire("c")
+advance(1)
+fixture.equal(before, calls)
+fixture.equal({}, messages, "focus, acknowledgement and retirement invalidate queued events")
+observe("a", "blocked", false)
+advance(400)
+fixture.equal({}, messages, "leaving a visited blocker does not make it a new event")
+
+observe("b", "working")
+observe("b", "done", true, 5)
+advance(400)
+fixture.equal({}, messages, "completion on a focused live workload is silent")
+observe("b", "working")
+token = observe("b", "done", false, 6)
+fail_delivery = true
+advance(400)
+fixture.equal({ finished }, messages)
+assert(reducer.query("b", token).seen == false and reducer.query("b", token).notify)
+advance(400)
+fixture.equal({ finished }, messages, "a failed delivery must not cause another attempt")
+fail_delivery = false
+
+observe("a", "working")
+observe("a", "blocked")
+advance(interval)
+hold = true
+advance(interval)
+assert(held)
+local late = held
+before = calls
+advance(20)
+fixture.equal(before, calls)
+set_ui(false)
+fixture.equal(1, cancelled)
+assert(next(timers) == nil)
+advance(400)
+fixture.equal({ finished }, messages, "detaching cancels a queued blocker")
+held = nil
+set_ui(true)
+assert(held and late ~= held)
+late(snapshot())
+advance(400)
+fixture.equal(before + 1, calls, "old callbacks cannot complete a new request")
+local reply = held
+hold, hide_a = false, true
+reply(snapshot())
+advance(interval)
+hide_a = false
+advance(400)
+fixture.equal(
+    { finished },
+    messages,
+    "reconnecting must not replay runs absent from the first snapshot"
+)
 
 opts.notifications.done = false
 configure()
-scan()
-update("working")
-update("done")
-update("blocked")
-fixture.equal({ finished, blocked, blocked }, messages)
+observe("a", "working")
+observe("a", "blocked")
+observe("b", "working")
+observe("b", "done", false, 7)
+advance(400)
+fixture.equal(
+    { finished, blocked },
+    messages,
+    "turning off finish notices does not disable blockers"
+)
 
-opts.notifications.done = true
-opts.notifications.blocked = false
-configure()
-scan()
-update("working")
-update("blocked")
-update("done")
-fixture.equal({ finished, blocked, blocked, finished }, messages)
-
+observe("a", "working")
+observe("a", "blocked")
+advance(interval)
 hold = true
-assert(vim.wait(1000, function()
-    return held_callback ~= nil
-end, 2))
-local before = started
-vim.wait(interval * 4, function()
-    return started ~= before
-end, 2)
-fixture.equal(before, started)
-set_ui(false)
-assert(vim.wait(1000, function()
-    return cancelled == 1
-end, 2))
-local late = held_callback
-held_callback = nil
-set_ui(true)
-assert(vim.wait(1000, function()
-    return held_callback ~= nil
-end, 2))
-late(picker_snapshot)
-
+advance(interval)
 vim.api.nvim_exec_autocmds("VimLeavePre", { group = "SessNvimInternal" })
 fixture.equal(2, cancelled)
-held_callback(picker_snapshot)
-fixture.equal({ finished, blocked, blocked, finished }, messages)
+assert(next(timers) == nil)
+held(snapshot())
+advance(400)
+fixture.equal(
+    { finished, blocked },
+    messages,
+    "stopping cancels the queued blocker and in-flight request"
+)
 
 opts.notifications.enabled = false
 configure()
-before = started
-vim.wait(interval * 4, function()
-    return started ~= before
-end, 2)
-fixture.equal(before, started)
-
-opts.notifications = { enabled = true, done = false, blocked = false, refresh_interval = interval }
+before = calls
+advance(400)
+fixture.equal(before, calls)
+assert(next(timers) == nil)
+opts.notifications.enabled, opts.notifications.blocked = true, false
 configure()
-vim.wait(interval * 4, function()
-    return started ~= before
-end, 2)
-fixture.equal(before, started)
+advance(400)
+fixture.equal(before, calls)
+assert(next(timers) == nil)
 
-hold = false
-messages = {}
-opts.notifications.done = true
-opts.notifications.blocked = true
-local agents = {
-    { background.id, "build", "Build", "blocked" },
-    { background.id, "lint", "Lint", "done" },
-    { current.id, "review", "Review", "blocked" },
-    { current.id, "tests", "Tests", "done" },
-}
-assert(api.agent.update(background.id, "build", { status = "working" }))
-for index = 2, #agents do
-    local agent = agents[index]
-    assert(api.agent.register(agent[1], {
-        id = agent[2],
-        name = agent[3],
-        status = "working",
-        bufnr = vim.api.nvim_create_buf(false, true),
-    }))
+-- Keep an end-to-end check of the registration compatibility change: raw
+-- status and target are still projected by the real active-session snapshot.
+attention.default.query = original_query
+api.state.active = original_active
+local _, _, session = api.session.create(fixture.directory("registered"))
+assert(api.session.load(session))
+assert(api.agent.register(session.id, {
+    id = "manual",
+    name = "Manual status",
+    bufnr = vim.api.nvim_create_buf(false, true),
+    status = "working",
+}))
+local completed = 0
+api.active.snapshot_async = function(callback, options)
+    return original_snapshot_async(function(result)
+        callback(result)
+        completed = completed + 1
+    end, options)
 end
+local function wait_for_scan(expected)
+    assert(vim.wait(100, function()
+        return completed == expected
+    end))
+end
+messages = {}
+opts.notifications.done, opts.notifications.blocked = true, true
 configure()
-scan()
-fixture.equal({}, messages)
-for _, agent in ipairs(agents) do
-    assert(api.agent.update(agent[1], agent[2], { status = agent[4] }))
+wait_for_scan(1)
+for i, status in ipairs({ "done", "blocked" }) do
+    assert(api.agent.update(session.id, "manual", { status = status }))
+    advance(interval)
+    wait_for_scan(i + 1)
 end
-scan()
-scan()
-fixture.equal(2, #messages)
-for index, expected in ipairs({
-    { warn, "Agents need input", { "- Build (background)", "- Review (current)" } },
-    { info, "Agents finished", { "- Lint (background)", "- Tests (current)" } },
-}) do
-    local lines = vim.split(messages[index][1], "\n", { plain = true })
-    fixture.equal(expected[1], messages[index][2])
-    fixture.equal(expected[2], table.remove(lines, 1))
-    table.sort(lines)
-    fixture.equal(expected[3], lines)
-end
-
--- Exercise discovery and the notification poller together. A skipped redraw
--- and a visible approval must not turn a Pi editor redraw into completion.
-do
-    messages = {}
-    opts.notifications.blocked = false
-    configure()
-    local previous_win = vim.api.nvim_get_current_win()
-    vim.cmd.new()
-    local pi_win = vim.api.nvim_get_current_win()
-    local pi_buf = vim.api.nvim_get_current_buf()
-    local channel = vim.api.nvim_open_term(pi_buf, {})
-    local job = 991
-    vim.b[pi_buf].terminal_job_id = job
-    vim.api.nvim_set_current_win(previous_win)
-    local job_info = vim.fn.job_info
-    vim.fn.job_info = function(id)
-        if id == job then
-            return { status = "run", cmd = { "pi" } }
-        end
-        return job_info(id)
-    end
-    assert(api.agent.register(current.id, { id = "pi", name = "pi", bufnr = pi_buf }))
-    local function expect_frame(text, expected_status)
-        local tick = vim.api.nvim_buf_get_changedtick(pi_buf)
-        vim.api.nvim_chan_send(channel, "\27[2J\27[H" .. text)
-        assert(
-            vim.wait(1000, function()
-                if vim.api.nvim_buf_get_changedtick(pi_buf) == tick then
-                    return false
-                end
-                local ok, err, observed = api.agent.explain(current.id, "pi")
-                assert(ok, err)
-                return observed.status == expected_status
-            end, 10),
-            "expected Pi " .. expected_status
-        )
-        scan()
-        fixture.equal({}, messages)
-    end
-    local work =
-        "── ⠋ Working ───────────\r\n\r\n────────────────────────\r\nmodel"
-    local draft = "❯ Existing draft"
-    expect_frame(draft, "idle")
-    expect_frame(work, "working")
-    expect_frame(draft, "idle")
-    expect_frame(work, "working")
-    expect_frame("❯ Allow command? [y/n]", "blocked")
-    expect_frame(draft, "idle")
-    scan() -- Poll the same frame again.
-    fixture.equal({}, messages)
-    assert(api.agent.unregister(current.id, "pi"))
-    vim.fn.job_info = job_info
-    vim.api.nvim_win_close(pi_win, true)
-    opts.notifications.blocked = true
-    configure()
-end
-
-messages = {}
-local sample = { source = "fallback", authority = "none", status = "blocked", status_epoch = 1 }
-api.agent.snapshot_active = function(id, include_status_epoch)
-    local ok, err, rows, focused, diagnostics = snapshot_active(id, include_status_epoch)
-    if id == background.id then
-        rows[1] = vim.tbl_extend("force", rows[1], sample)
-    end
-    return ok, err, rows, focused, diagnostics
-end
-scan()
-sample.source, sample.authority, sample.status = "terminal-osc", "lifecycle", "done"
-scan()
-fixture.equal({}, messages)
-sample.status = "working"
-scan()
-sample.status = "idle"
-scan()
-sample.status, sample.probe_failed = "done", true
-scan()
-sample.status_epoch, sample.probe_failed = 2, nil
-scan()
-fixture.equal({}, messages)
-sample.status = "working"
-sample.completion = { epoch = 1, run = "test-run" }
-scan()
-sample.status, sample.completion.revision = "done", 4
-scan()
-scan()
-fixture.equal({ finished }, messages)
-
--- Clearing a dialog can reveal the same completion again, not a second turn.
-sample.status = "blocked"
-scan()
-sample.status = "done"
-scan()
-fixture.equal({ finished, blocked }, messages)
-
--- Work and completion can both arrive between UI polls.
-sample.completion.revision = 6
-scan()
-fixture.equal({ finished, blocked, finished }, messages)
-
--- A lost native source or replacement run starts a new baseline.
-sample.source, sample.completion = "screen", { epoch = 2 }
-scan()
-sample.source, sample.completion = "terminal-osc", { epoch = 3, run = "test-run", revision = 6 }
-scan()
-fixture.equal({ finished, blocked, finished }, messages)
-
--- Losing native authority must not suppress a new screen approval.
-sample.source, sample.status, sample.completion = "screen", "blocked", { epoch = 4 }
-scan()
-fixture.equal({ finished, blocked, finished, blocked }, messages)
-
--- Multiple views may have different local epochs but see the same pane run.
-messages = {}
-local view_buf = vim.api.nvim_create_buf(false, true)
-local view_status = "blocked"
-sample.status_epoch = 3
-sample.source, sample.status = "tmux-program-status", "blocked"
-sample.completion = { epoch = 5, run = "shared-pane", revision = 10 }
-local single_view_snapshot = api.agent.snapshot_active
-api.agent.snapshot_active = function(id, include_status_epoch)
-    local ok, err, rows, focused, diagnostics = single_view_snapshot(id, include_status_epoch)
-    if id == background.id then
-        rows[#rows + 1] = vim.tbl_extend("force", sample, {
-            id = "second-view",
-            name = "Build",
-            target = { bufnr = view_buf },
-            status = view_status,
-            status_epoch = 20,
-            completion = vim.tbl_extend("force", sample.completion, { epoch = 2 }),
-        })
-    end
-    return ok, err, rows, focused, diagnostics
-end
-configure()
-scan()
-sample.status, view_status = "done", "done"
-scan()
-fixture.equal({}, messages, "clearing a dialog must not announce an initial completion")
-
-sample.status, view_status, sample.completion.revision = "working", "working", nil
-scan()
-sample.status, view_status, sample.completion.revision = "done", "done", 11
-scan()
-fixture.equal({ finished }, messages, "both views of the same pane must share one notice")
-
--- A second view revealing a newer completion on a later poll is still not
--- a second completion. A genuinely new completion hidden by both views is.
-sample.status, view_status, sample.completion.revision = "done", "blocked", 12
-scan()
-view_status = "done"
-scan()
-fixture.equal({ finished, blocked, finished }, messages)
-sample.status, view_status, sample.completion.revision = "blocked", "blocked", 13
-scan()
-fixture.equal(4, #messages)
-sample.status, view_status = "done", "done"
-scan()
-fixture.equal(5, #messages)
-fixture.equal(finished, messages[5])
+advance(250)
+fixture.equal({}, messages, "registered statuses without verified attention never notify")

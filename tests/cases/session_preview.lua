@@ -14,21 +14,27 @@ local session = {
     mark = "@a",
 }
 
-local lines = preview.format(session, {
+local preview_context = {
     agents = {
         { id = "pi", name = "pi", status = "blocked", info = "reviewing UI" },
-        { id = "claude", name = "claude", status = "done" },
+        { id = "claude", name = "claude", status = "done", seen = false },
     },
     snapshot_available = true,
-})
+}
+local lines = preview.format(session, preview_context)
 local rendered = table.concat(lines, "\n")
 assert(rendered:find("Session:%s+frontend"))
 assert(rendered:find("State:%s+current · pinned"))
 assert(rendered:find("Mark:%s+@a"))
 assert(rendered:find("pi%s+needs input"))
 assert(rendered:find("claude%s+finished"))
-assert(rendered:find("1 needs input · 1 finished", 1, true))
+assert(rendered:find("1 needs input · 1 finished (unseen)", 1, true))
 assert(not rendered:find("reviewing UI", 1, true))
+
+preview_context.agents[2].seen = true
+local seen_preview = table.concat(preview.format(session, preview_context), "\n")
+assert(seen_preview:find("1 needs input · 0 finished (unseen)", 1, true))
+assert(seen_preview:find("claude%s+finished"), "seen agent disappeared from preview details")
 
 -- Integration acceptance is on a monotonic clock, not a calendar timestamp.
 local original_explain = api.agent.explain

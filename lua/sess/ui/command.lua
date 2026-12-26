@@ -1,7 +1,25 @@
 local M = {}
 
+local function attention_action(kind)
+    return {
+        max_args = 0,
+        reports_failure = true,
+        handler = function()
+            return require("sess.ui.commands.attention").run(kind)
+        end,
+    }
+end
+
 local specs = {
+    acknowledge = attention_action(),
     ["agent-info"] = { max_args = 0 },
+    attention = {
+        max_args = 0,
+        reports_failure = true,
+        handler = function()
+            return require("sess.ui.commands.attention").open()
+        end,
+    },
     cleanup = { max_args = 0, reports_failure = true },
     create = {
         max_args = 1,
@@ -38,6 +56,8 @@ local specs = {
             return require("sess.ui.sidebar").next_session()
         end,
     },
+    ["next-blocked"] = attention_action("blocked"),
+    ["next-done"] = attention_action("done"),
     pin = { max_args = 1, completion = "session", reports_failure = true },
     prev = {
         max_args = 0,

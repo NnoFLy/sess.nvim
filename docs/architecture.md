@@ -209,11 +209,21 @@ to the shared details formatter. That formatter selects safe fields rather than
 printing raw evidence or diagnostics. The command uses the remembered focus
 for the current session without focusing or acknowledging the agent.
 
-The poller requests an internal completion record in its uncached
-snapshot, so it can set the baseline even when a dialog hides a prior
-completion. It uses the verified run identity and native revision to avoid
-duplicate notices across views. Passive focus dismisses only screen-derived
-completion; the API can explicitly dismiss a displayed native completion.
+`agent/attention.lua` tracks seen state and transition time for verified
+runs in memory. Discovery projects the run key and transition token into
+agent snapshots; a new view does not create another occurrence. Passive
+focus marks completion seen and dismisses only screen-derived completion.
+The guarded live acknowledgement API checks the selected transition before
+explicitly dismissing a completion. Refresh and observers run after commit;
+a failure there is reported separately rather than rolling back the dismissal.
+
+`ui/attention.lua` orders and deduplicates eligible snapshot entries without
+probing terminals. Commands, the sidebar and Telescope use its action names
+and availability; the agent API, not the snapshot check, is the authority for
+live identity and transition validity. Cycling requires the selected event to
+remain eligible, while ordinary Focus only guards the workload. The shared
+`ui/attention_clock.lua` repaints visible elapsed labels without polling,
+resorting, or notifying.
 
 Discovery only reads runtime state. Focus is limited to the current session.
 Unload and delete remove registered agent records after editor, storage, and
@@ -349,9 +359,10 @@ The notification monitor starts after session startup and polls active agent
 snapshots on its own interval while a UI is attached. `api.active` can share a
 pending agent query across asynchronous snapshot consumers in the same active
 generation. Each consumer owns its marks, fallbacks, and returned snapshot.
-Notifications keep their own transition history and do not read or populate the
-completed picker cache. Cancelling one consumer leaves the others' query active.
-Status arbitration and discovery remain in the agent API.
+Notifications batch new verified events and recheck attention before delivery.
+They do not read or populate the completed picker cache. Cancelling one consumer
+leaves the others' query active. Status arbitration and discovery remain in the
+agent API; delivering a notice does not mutate attention.
 
 The native sidebar owns its window and polling for each open instance and
 retains its expansion and cursor view across close/reopen in memory.

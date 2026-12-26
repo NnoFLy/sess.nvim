@@ -6,6 +6,8 @@ local icons = require("sess.ui.icons")
 local log = require("sess.log")
 local path = require("sess.path")
 local display = require("sess.ui.display")
+local attention = require("sess.ui.attention")
+local attention_clock = require("sess.ui.attention_clock")
 local help = require("sess.ui.sidebar_help")
 local tabline = require("sess.ui.tabline")
 local runtime = require("sess.state")
@@ -40,6 +42,7 @@ local state = {
     line_rows = {},
     timer = nil,
     git_timer = nil,
+    stop_attention = nil,
     cancel_task = nil,
     refreshing = false,
     pending_action = nil,
@@ -314,7 +317,16 @@ local function cancel_git_refresh()
     end
 end
 
+local function stop_attention()
+    local unsubscribe = state.stop_attention
+    state.stop_attention = nil
+    if unsubscribe then
+        unsubscribe()
+    end
+end
+
 local function stop_polling()
+    stop_attention()
     remove_timer()
     cancel_git_refresh()
     cancel_refresh()
@@ -721,6 +733,68 @@ local function render(candidate, selected, force_selection, scroll_row, new_wind
     return true
 end
 
+local function visible_ages()
+    if
+        not state.open
+        or state.tab ~= vim.api.nvim_get_current_tabpage()
+        or not valid_window(state.win)
+        or vim.api.nvim_win_get_buf(state.win) ~= state.buf
+        or not presentation_intact()
+    then
+        return
+    end
+    local first, last
+    for line = vim.fn.line("w0", state.win), vim.fn.line("w$", state.win) do
+        local index = state.line_rows[line]
+        if index and state.rows[index].attention_age_index then
+            first, last = first or index, index
+        end
+    end
+    return first, last
+end
+
+local function retime_visible(now, first, last)
+    -- Only touch cached, visible row labels without rebuilding the active view.
+    local rows, has_labels =
+        require("sess.ui.rows").retime_active(state.rows, now, state.rendered_width, first, last)
+    if rows then
+        save_view()
+        local ok = render(rows, state.selected_key)
+        if not ok then
+            return nil
+        end
+        state.rows = rows
+        save_view()
+    end
+    return has_labels
+end
+
+local function tick_attention(now)
+    if state.rendering or editor.is_transient_ui_suspended() then
+        return
+    end
+    local first, last = visible_ages()
+    if not first or retime_visible(now, first, last) == false then
+        stop_attention()
+    end
+end
+
+local function sync_attention(reveal)
+    if state.rendering then
+        return
+    end
+    local first, last = visible_ages()
+    if not first or (reveal and retime_visible(attention_clock.now(), first, last) == false) then
+        stop_attention()
+    elseif not state.stop_attention then
+        -- An unavailable timer shouldn't break an otherwise valid render.
+        local ok, unsubscribe = pcall(attention_clock.subscribe, tick_attention)
+        if ok then
+            state.stop_attention = unsubscribe
+        end
+    end
+end
+
 local function terminal_directory(buf, owner)
     if require("sess.terminal.views").is_managed(buf) then
         return require("sess.terminal.views").tab_directory(buf, owner)
@@ -799,7 +873,7 @@ local function git_parts(status)
     return parts
 end
 
-local function build(snapshot)
+local function build(snapshot, new_window)
     local rows = require("sess.ui.rows")
     if type(snapshot) ~= "table" then
         return nil, "active snapshot is malformed"
@@ -841,10 +915,12 @@ local function build(snapshot)
     }
     -- The active snapshot signature does not cover live tab or Git changes.
     if vim.deep_equal(state.snapshot, snapshot) and vim.deep_equal(state.row_inputs, inputs) then
-        return state.rows, nil, state.row_inputs
+        local retimed = new_window and rows.retime_active(state.rows, attention_clock.now(), width)
+        return retimed or state.rows, nil, state.row_inputs
     end
     local view = vim.tbl_extend("force", snapshot, { previous_id = inputs.previous_id })
-    local ok, candidate, metadata = pcall(rows.build_active, view, options)
+    local display_opts = vim.tbl_extend("force", options, { attention_now = attention_clock.now() })
+    local ok, candidate, metadata = pcall(rows.build_active, view, display_opts)
     if not ok then
         return nil, tostring(candidate)
     end
@@ -896,7 +972,7 @@ local function tabline_agent_targets(snapshot, captured_targets)
 end
 
 local function commit(snapshot, new_window, session_loaded, alive, captured_targets)
-    local candidate, build_err, inputs = build(snapshot)
+    local candidate, build_err, inputs = build(snapshot, new_window)
     if not candidate then
         return false, build_err
     end
@@ -961,6 +1037,7 @@ local function commit(snapshot, new_window, session_loaded, alive, captured_targ
                     terminal = target.terminal,
                     name = row.agent_name,
                     status = row.agent_status,
+                    seen = row.agent.seen,
                 }
             end
         end
@@ -976,6 +1053,7 @@ local function commit(snapshot, new_window, session_loaded, alive, captured_targ
     state.rendered_tab = state.tab
     state.selected_key = selected
     save_view()
+    sync_attention()
     return true
 end
 
@@ -1406,8 +1484,8 @@ local function run_action(start, switch)
     return true
 end
 
-local function session_action(callback, switch)
-    local row = selected_row()
+local function session_action(callback, switch, row)
+    row = row or selected_row()
     if not row then
         return false
     end
@@ -1442,10 +1520,23 @@ local function open_tab(tab)
     return pcall(vim.api.nvim_set_current_win, win)
 end
 
-local function unverified_agent_row(row)
-    if row.agent_terminal_target and not row.agent_live_identity then
-        return "selected agent terminal has no verified live identity"
+local function attention_entry(row, session)
+    if row and row.agent and session then
+        return { session = session, agent = row.agent, identity = row.agent_live_identity }
     end
+end
+
+local function registered_nonterminal(row)
+    local agent = row and row.agent
+    local buf = agent and type(agent.target) == "table" and agent.target.bufnr
+    -- Agent snapshots only include non-terminal targets when explicitly registered.
+    return agent
+        and agent.verified ~= false
+        and not row.agent_live_identity
+        and not row.agent_terminal_target
+        and valid_buffer(buf)
+        and buf > 0
+        and vim.bo[buf].buftype ~= "terminal"
 end
 
 local function accept()
@@ -1456,22 +1547,10 @@ local function accept()
             end
             return api().session._load_tab(session.id, row.view_tab_id)
         end
-        local unverified = unverified_agent_row(row)
-        if unverified then
-            return false, unverified
+        if row.kind == "agent" and not registered_nonterminal(row) then
+            return attention.focus(attention_entry(row, session))
         end
         local identity = row.agent_live_identity
-        local current = api().state.current()
-        if identity and (not current or current.id ~= session.id) then
-            local available, err = api().agent.live_available({
-                session = session,
-                agent = { id = row.agent_id },
-                identity = identity,
-            })
-            if not available then
-                return false, err
-            end
-        end
         local diagnostics = {}
         local agent_id = row.agent_id
         if not agent_id then
@@ -1503,17 +1582,27 @@ end
 
 local function focus_agent()
     local row = selected_row()
+    if not row or not row.agent_id then
+        return false
+    end
     local current = api().state.current()
-    if not row or not row.agent_id or not current or current.id ~= row.session_id then
+    local current_session = current and current.id == row.session_id
+    local nonterminal = registered_nonterminal(row)
+    if row.kind == "agent" and not nonterminal then
+        return session_action(function(session)
+            return attention.focus(attention_entry(row, session))
+        end, not current_session, row)
+    end
+    if not current_session then
         return false
     end
     return session_action(function(session)
-        local unverified = unverified_agent_row(row)
-        if unverified then
-            return false, unverified
-        end
         local identity = row.agent_live_identity
         if row.kind == "tab" then
+            local action = attention.actions(attention_entry(row, session)).focus
+            if not nonterminal and not action.available then
+                return false, action.reason
+            end
             local tab = live_tab(row)
             local win = tab and editor.editing_window(tab)
             if not win then
@@ -1522,7 +1611,7 @@ local function focus_agent()
             return api().agent._focus_in_window(session.id, row.agent_id, win, identity)
         end
         return api().agent._reveal(session.id, row.agent_id, identity)
-    end)
+    end, false, row)
 end
 
 local function inspect_agent()
@@ -1534,9 +1623,9 @@ local function inspect_agent()
     if not session then
         return false
     end
-    local unverified = unverified_agent_row(row)
-    if unverified then
-        report_error(unverified)
+    local action = attention.actions(attention_entry(row, session)).inspect
+    if not action.available and not registered_nonterminal(row) then
+        report_error(action.reason)
         return false
     end
     local identity = row.agent_live_identity
@@ -1555,8 +1644,16 @@ local function inspect_agent()
         session = session.metadata.name,
         terminal = live_terminal and ("buffer " .. buf) or nil,
         directory = live_terminal and terminal_directory(buf, session.id) or row.terminal_directory,
+        agent = row.agent,
+        attention_now = attention_clock.now(),
     })
     return help.inspect(lines)
+end
+
+local function acknowledge_agent()
+    return session_action(function(session, row)
+        return attention.acknowledge(attention_entry(row, session))
+    end)
 end
 
 local function prompt_session_rename(row)
@@ -1846,7 +1943,7 @@ local function install_mappings()
         pcall(vim.keymap.del, "n", lhs, { buffer = state.buf })
     end
     state.installed_keys = {}
-    local keymaps = state.options.keymaps
+    local keymaps = vim.tbl_extend("keep", state.options.keymaps, { acknowledge = "a" })
     local keys = {}
     for name, lhs in pairs(keymaps) do
         if lhs then
@@ -1907,24 +2004,39 @@ local function install_mappings()
     end)
     map("focus_agent", focus_agent)
     map("inspect", inspect_agent)
+    map("acknowledge", acknowledge_agent)
     map("help", function()
         local row = selected_row()
         local current = api().state.current()
         local row_types = state.options.mode == "tabs" and "session, tab, or agent"
             or "session/agent"
         local reason = not row and ("cursor is not on a " .. row_types .. " row") or nil
-        if row and not live_session(row.session_id) then
+        local session = row and live_session(row.session_id)
+        if row and not session then
             reason = "session is no longer active"
         end
+        local agent_actions = attention.actions(attention_entry(row, session))
         local parked_tab = row and row.kind == "tab" and not row.handle
+        local agent_reason = reason or (not row.agent_id and "select an agent row") or nil
+        local focus_reason, inspect_reason = agent_reason, agent_reason
+        local nonterminal = registered_nonterminal(row)
+        local shared_agent_row = row and row.kind == "agent" and not nonterminal
+        if not agent_reason then
+            if not nonterminal then
+                focus_reason, inspect_reason =
+                    agent_actions.focus.reason, agent_actions.inspect.reason
+            end
+            if not shared_agent_row and (not current or current.id ~= row.session_id) then
+                focus_reason = "agent session is not current"
+            end
+        end
         help.show({
             row_reason = reason,
             rename_reason = parked_tab and "open the tab before renaming it" or nil,
-            focus_reason = reason
-                or (not row.agent_id and "select an agent row")
-                or (not current or current.id ~= row.session_id) and "agent session is not current"
-                or nil,
-            inspect_reason = reason or (not row.agent_id and "select an agent row") or nil,
+            focus_reason = focus_reason,
+            inspect_reason = inspect_reason,
+            agent_actions = shared_agent_row and agent_actions or nil,
+            acknowledge = agent_actions.acknowledge,
             busy = state.pending_action ~= nil or state.refreshing,
             keymaps = keymaps,
             mode = state.options.mode,
@@ -2067,6 +2179,7 @@ local function close_sidebar()
     if valid_window(state.win) then
         local closed, err = close_owned_window(state.win)
         if not closed then
+            sync_attention()
             return false, "failed to close sidebar window: " .. tostring(err)
         end
     end
@@ -2190,7 +2303,7 @@ function M.tabline_agent(session, tab, win, buf)
     elseif terminal then
         return
     end
-    return agent.name, agent.status
+    return agent.name, agent.status, agent.seen
 end
 
 -- Internal UI seam: report only an attached edge split in the current tab.
@@ -2267,6 +2380,7 @@ local function suspend_transient()
             -- remain active because the owner is still visible.
             if valid_window(old_win) then
                 start_polling()
+                sync_attention()
             end
             return false, "failed to suspend sidebar window: " .. tostring(err)
         end
@@ -2442,9 +2556,31 @@ local function follow_current_tab()
     end
 end
 
+vim.api.nvim_create_autocmd("TabLeave", {
+    group = sidebar_group,
+    callback = stop_attention,
+})
 vim.api.nvim_create_autocmd("TabEnter", {
     group = sidebar_group,
-    callback = follow_current_tab,
+    callback = function()
+        follow_current_tab()
+        if not editor.is_transient_ui_suspended() then
+            sync_attention(true)
+        end
+    end,
+})
+vim.api.nvim_create_autocmd("WinScrolled", {
+    group = sidebar_group,
+    callback = function(event)
+        local win = state.win and tostring(state.win)
+        if
+            win
+            and (event.match == win or vim.v.event[win])
+            and not editor.is_transient_ui_suspended()
+        then
+            sync_attention(true)
+        end
+    end,
 })
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
@@ -2546,6 +2682,8 @@ vim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, {
             capture_width()
             if state.snapshot and state.window_width ~= state.rendered_width then
                 redraw_view()
+            else
+                sync_attention(true)
             end
         end
     end,

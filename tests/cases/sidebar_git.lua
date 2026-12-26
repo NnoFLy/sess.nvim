@@ -154,7 +154,7 @@ fixture.equal({
     "SessSidebarGitUntracked",
     "SessSidebarBlocked",
 }, text_highlights)
-repo_agents = { { id = "agent", name = "worker", status = "done" } }
+repo_agents = { { id = "agent", name = "worker", status = "done", seen = false } }
 assert(sidebar.refresh())
 assert(vim.wait(1000, function()
     return find("◇ 1") ~= nil

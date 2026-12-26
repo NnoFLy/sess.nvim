@@ -10,6 +10,8 @@ local config = require("telescope._extensions.sess.config")
 local finders = require("telescope._extensions.sess.finders")
 local search = require("telescope._extensions.sess.search")
 local actions = require("telescope._extensions.sess.actions")
+local attention = require("sess.ui.attention")
+local attention_display = require("telescope._extensions.sess.attention_display")
 local help = require("telescope._extensions.sess.help")
 local preview = require("telescope._extensions.sess.preview")
 local layout = require("telescope._extensions.sess.layout")
@@ -143,6 +145,9 @@ local function with_group_sorting(base)
     -- Keep Git groups in discovery order, regardless of fuzzy relevance or a
     -- caller-supplied sorter. The virtual row always has the largest rank.
     sorter.scoring_function = function(self, prompt, ordinal, entry, ...)
+        if entry and entry.attention_rank then
+            return filter(prompt, entry) >= 0 and entry.attention_rank or -1
+        end
         if entry and entry.wt_rank then
             return (entry.value.data.row.kind == "new" or filter(prompt, entry) >= 0)
                     and entry.wt_rank
@@ -161,7 +166,11 @@ end
 local function make_picker(opts)
     opts = opts or {}
     local picker_opts = picker_options(opts)
+    local attention_only = opts.attention == true
     local context, initial = query.split(opts.default_text or "")
+    if attention_only then
+        context = query.split("agent:")
+    end
     context = context or 1
     local mappings = vim.deepcopy(opts.mappings or config.values.mappings)
     local display_config =
@@ -184,7 +193,7 @@ local function make_picker(opts)
     if action_help == nil then
         action_help = config.values.action_help
     end
-    local help_options = { action_help = action_help }
+    local help_options = { action_help = action_help, attention = attention_only }
 
     local picker
     local finder_generation, finder_layout_revision = 0, 0
@@ -203,6 +212,7 @@ local function make_picker(opts)
     local regular_prompt_title
     local current_line, selected_value
     local configured_previewer
+    local update_attention_display, stop_attention_display
 
     local function context_key()
         return query.contexts[context].key
@@ -226,7 +236,7 @@ local function make_picker(opts)
     end
 
     local function label()
-        return query.contexts[context].label .. " ❯ "
+        return (attention_only and "Attention" or query.contexts[context].label) .. " ❯ "
     end
 
     local function is_session()
@@ -317,7 +327,8 @@ local function make_picker(opts)
             context_key(),
             vim.tbl_extend("force", display_config, display_opts),
             picker and picker._sess_search_options or search_options,
-            listing
+            listing,
+            attention_only
         )
     end
 
@@ -520,6 +531,7 @@ local function make_picker(opts)
             preview.invalidate(picker)
             invalidate_worktrees()
             stop_hydration()
+            stop_attention_display()
             actions.on_picker_close(picker)
         end
         if type(picker.prompt_bufnr) == "number" then
@@ -553,6 +565,24 @@ local function make_picker(opts)
                     schedule_agent_refresh(event.match == "SessTerminalViewChanged")
                 end,
             })
+        if type(picker.results_win) == "number" then
+            hydration_close_autocmds[#hydration_close_autocmds + 1] = vim.api.nvim_create_autocmd(
+                "WinScrolled",
+                { pattern = tostring(picker.results_win), callback = update_attention_display }
+            )
+            hydration_close_autocmds[#hydration_close_autocmds + 1] = vim.api.nvim_create_autocmd(
+                { "TabLeave", "TabEnter" },
+                {
+                    callback = function(event)
+                        if event.event == "TabLeave" then
+                            stop_attention_display()
+                        else
+                            update_attention_display()
+                        end
+                    end,
+                }
+            )
+        end
         -- Manual/integration reports, screen changes and expiration do not all
         -- emit events. Poll only while a status-bearing picker view is open.
         agent_refresh_timer = vim.uv.new_timer()
@@ -718,7 +748,7 @@ local function make_picker(opts)
     end
 
     local function apply_sorting()
-        if context_key() == "wt" then
+        if context_key() == "wt" or attention_only then
             picker.sorting_strategy = "ascending"
             picker.selection_strategy = "reset"
             picker.scroller = worktree_scroller
@@ -744,6 +774,9 @@ local function make_picker(opts)
     end
 
     local function pending_context_prefix(prompt)
+        if attention_only then
+            return nil
+        end
         -- Refreshes re-filter the same line. A prefix-shaped remainder only
         -- becomes a shortcut again after a new edit, not after a refresh.
         local literal = picker._sess_literal_prompt
@@ -833,7 +866,9 @@ local function make_picker(opts)
                 elseif context_key() == "term" then
                     parts[#parts + 1] = "<C-r> Refresh dir"
                 end
-                parts[#parts + 1] = path_mode and "<Tab> complete path" or "<Tab> contexts"
+                if not attention_only then
+                    parts[#parts + 1] = path_mode and "<Tab> complete path" or "<Tab> contexts"
+                end
             end
             parts[#parts + 1] = hint or ""
             return table.concat(
@@ -919,6 +954,7 @@ local function make_picker(opts)
             not value
             or (value.provider or "ss") ~= context_key()
             or browsed_directory ~= path_mode
+            or (attention_only and not attention.eligible(value.data))
         then
             return nil
         end
@@ -1010,6 +1046,27 @@ local function make_picker(opts)
             log.error(failure or "selected session changed")
             return refresh_view(current_line())
         end
+        if context_key() == "agent" then
+            local action = attention.actions(value.data).focus
+            if not action.available then
+                log.error(action.reason)
+                return refresh_view(current_line())
+            end
+            if not attention_only then
+                local ok, err = providers.by_key.agent.available(value.data)
+                if not ok then
+                    log.error(err)
+                    return refresh_view(current_line())
+                end
+            end
+            telescope_actions.close(buf)
+            local ok, err, _, diagnostics = attention.focus(value.data, attention_only)
+            log.diagnostics(diagnostics)
+            if not ok then
+                log.error(err)
+            end
+            return
+        end
         local provider = providers.by_key[context_key()]
         local ok, err = provider.available(value.data)
         if not ok then
@@ -1054,10 +1111,14 @@ local function make_picker(opts)
                     if is_directory_query(current_line()) then
                         return complete_selected_directory(buf)
                     end
-                    switch(query.cycle(context, 1))
+                    if not attention_only then
+                        switch(query.cycle(context, 1))
+                    end
                 end,
                 ["<S-Tab>"] = function()
-                    switch(query.cycle(context, -1))
+                    if not attention_only then
+                        switch(query.cycle(context, -1))
+                    end
                 end,
                 ["<C-u>"] = function()
                     picker:reset_prompt("")
@@ -1065,7 +1126,7 @@ local function make_picker(opts)
                 ["<C-l>"] = complete_selected_directory,
                 ["<BS>"] = function()
                     if current_line() == "" then
-                        if not is_session() then
+                        if not (is_session() or attention_only) then
                             switch(1)
                         end
                     elseif mode == "i" then
@@ -1091,11 +1152,32 @@ local function make_picker(opts)
                     local provider = providers.by_key[context_key()]
                     if provider and provider.can_inspect then
                         local value = not action_blocked() and selected_value()
-                        if provider.can_inspect(value) then
+                        local action = attention.actions(value and value.agent_entry).inspect
+                        if provider.can_inspect(value) and action.available then
                             help.show_inspect(buf, preview.inspect(value))
                         end
                     else
                         vim.api.nvim_feedkeys(vim.keycode(inspect_key), "in", false)
+                    end
+                end
+            end
+            local acknowledge_key = help.acknowledge_key
+            if key ~= acknowledge_key and mode_mappings[acknowledge_key] == nil then
+                common[acknowledge_key] = function()
+                    local provider = providers.by_key[context_key()]
+                    if not (provider and provider.can_inspect) then
+                        vim.api.nvim_feedkeys(vim.keycode(acknowledge_key), "in", false)
+                    elseif not action_blocked() then
+                        local value = selected_value()
+                        local entry = value and value.agent_entry
+                        local ok, err, _, diagnostics = attention.acknowledge(entry)
+                        log.diagnostics(diagnostics)
+                        if not ok then
+                            log.error(err)
+                        end
+                        if picker_is_alive() then
+                            refresh_view(current_line())
+                        end
                     end
                 end
             end
@@ -1237,6 +1319,9 @@ local function make_picker(opts)
         picker_opts.previewer = false
     end
     picker = pickers.new(picker_opts)
+    update_attention_display, stop_attention_display =
+        attention_display.attach(picker, picker_is_alive)
+    picker._sess_update_attention_display = update_attention_display
     if
         generated_previewer
         and opts.previewer == nil
@@ -1273,6 +1358,7 @@ local function make_picker(opts)
             if workspace_groups.enabled(context_key()) then
                 workspace_groups.render(picker)
             end
+            update_attention_display()
         end)
     end
     picker._sess_context = context_key()

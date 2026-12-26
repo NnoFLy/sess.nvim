@@ -8,6 +8,8 @@ local worktree = require("sess.worktree")
 local search = require("sess.ui.search")
 local rows = require("sess.ui.rows")
 local agent_status = require("sess.ui.agent_status")
+local attention = require("sess.ui.attention")
+local attention_clock = require("sess.ui.attention_clock")
 
 local function label(session)
     return session.metadata.name .. " · " .. session.metadata.cwd
@@ -244,7 +246,7 @@ local providers = {
     },
     agent = {
         filters = { "tool", "status", "session", "path" },
-        action = "Focus live agent terminal",
+        action = attention.actions(nil).focus.label,
         list = api.agent.list_live,
         entry = function(entry)
             local agent, owner = entry.agent, entry.session
@@ -269,7 +271,7 @@ local providers = {
             )
         end,
         available = api.agent.live_available,
-        enter = api.agent.focus_live,
+        enter = attention.focus,
     },
     wt = {
         filters = { "branch", "path", "status" },
@@ -504,11 +506,14 @@ function M.terminal_listing(on_change)
     return listing, cancel_listing
 end
 
-function M.finder(key, display_options, search_options, listing)
+function M.finder(key, display_options, search_options, listing, attention_only)
     local provider = providers[key]
     listing = listing or list(provider)
     local entries, directories, associations =
         listing.entries, listing.directories, listing.associations
+    if attention_only then
+        entries = attention.query(entries)
+    end
     local fields = {}
     for _, field in ipairs(provider.filters) do
         fields[field == "path" and "cwd" or field] = true
@@ -538,13 +543,27 @@ function M.finder(key, display_options, search_options, listing)
     if workspace_groups.enabled(key) and next(items) then
         group_for, indent, group_warnings = workspace_groups.for_sessions(display_options)
     end
-    local display = result_display.columns(columns, display_options or {}, indent)
+    local options = vim.tbl_extend("force", {}, display_options or {})
+    if key == "agent" or key == "term" then
+        options.attention_now = options.attention_now or attention_clock.now()
+    end
+    local display = result_display.columns(columns, options, indent)
+    local ages, rank = {}, 0
     local finder = finders.new_table({
         results = entries,
         entry_maker = function(entry)
             local item = items[entry]
             if not item then
                 return nil
+            end
+            rank = rank + 1
+            local function render()
+                local content, age = display(entry)
+                ages[entry] = age
+                if type(content) == "function" then
+                    return content()
+                end
+                return content
             end
             return {
                 value = {
@@ -554,7 +573,8 @@ function M.finder(key, display_options, search_options, listing)
                     reported_directory = item.columns.reported_directory,
                     agent_entry = key == "agent" and entry or associations and associations[entry],
                 },
-                display = display(entry),
+                display = options.attention_now and render or display(entry),
+                attention_rank = attention_only and rank or nil,
                 ordinal = item.ordinal,
                 search_fields = item.fields,
                 provider_fields = fields,
@@ -562,6 +582,24 @@ function M.finder(key, display_options, search_options, listing)
             }
         end,
     })
+    if options.attention_now then
+        -- Swap only the presentation closure; Telescope keeps the same finder,
+        -- entries, scores, selection, and preview while the clock advances.
+        finder._sess_attention_render = function(now)
+            if now ~= options.attention_now then
+                options.attention_now = now
+                display = result_display.columns(columns, options, indent)
+            end
+        end
+        finder._sess_attention_age = function(result)
+            local entry = key == "agent" and result.value.agent_entry or result.value.data
+            if columns[entry] then
+                local _, age = display(entry)
+                return age, ages[entry]
+            end
+        end
+    end
+    finder._sess_attention_empty = attention_only and #entries == 0 and listing.ok
     finder._sess_listing = not listing.ok and "Listing failed"
         or (group_warnings or listing.warnings) and "Listing warnings"
         or nil

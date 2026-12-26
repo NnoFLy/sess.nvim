@@ -30,7 +30,7 @@ local defaults = {
     terminal_follow_cwd = false,
     agent_programs = {},
     tabline = { enabled = true, show_agent_status = true, status_style = "full" },
-    notifications = { enabled = true, done = true, blocked = true, refresh_interval = 1000 },
+    notifications = { enabled = true, done = true, blocked = false, refresh_interval = 1000 },
     sidebar = {
         enabled = true,
         position = "left",
@@ -54,6 +54,7 @@ local defaults = {
             copy_path = "yp",
             focus_agent = "<C-o>",
             inspect = "i",
+            acknowledge = "a",
             help = "?",
             close = "q",
             close_alt = "<Esc>",

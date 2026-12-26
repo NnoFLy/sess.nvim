@@ -54,7 +54,7 @@ end
 
 local function park_terminal(target, reason)
     target.inactive = reason
-    target.name, target.status = nil, nil
+    target.name, target.status, target.seen = nil, nil, nil
     for index, candidate in ipairs(terminal_tabs) do
         if candidate == target then
             table.remove(terminal_tabs, index)
@@ -133,13 +133,13 @@ local function refresh_agent_labels(delay)
             if terminal_probe.job_exited(buf, target.job) then
                 park_terminal(target, "exited")
             else
-                target.name, target.status = nil, nil
+                target.name, target.status, target.seen = nil, nil, nil
             end
         elseif terminal_probe.workload(buf, target.job) == false then
             park_terminal(target, "workload")
             changed = true
         else
-            local name, status, ok = nil, nil, true
+            local name, status, seen, ok = nil, nil, nil, true
             local registered = session and state.get_registered_agent(session, buf)
             if registered then
                 name = registered.name
@@ -148,9 +148,12 @@ local function refresh_agent_labels(delay)
             end
             if ok and type(name) == "string" and opts.tabline_agent_status_enabled() then
                 local agents = require("sess.api.agent")
-                local status_ok, observed =
+                local status_ok, observed, metadata =
                     pcall(agents.status_for_terminal, session, buf, name, registered)
                 status = status_ok and icons.status[observed] and observed or "unknown"
+                if status_ok and type(metadata) == "table" then
+                    seen = metadata.seen
+                end
             end
             if
                 ok
@@ -159,8 +162,8 @@ local function refresh_agent_labels(delay)
                 and not target.inactive
             then
                 name = type(name) == "string" and name:gsub("[%c]", " ") or nil
-                changed = name ~= target.name or status ~= target.status
-                target.name, target.status = name, status
+                changed = name ~= target.name or status ~= target.status or seen ~= target.seen
+                target.name, target.status, target.seen = name, status, seen
             end
         end
         agent_refresh_pending = false
@@ -217,17 +220,19 @@ end
 
 local function display_name(tab, win, buf, session, terminal)
     local sidebar = package.loaded["sess.ui.sidebar"]
-    local agent, status
+    local agent, status, seen
     if sidebar and session and not (terminal and terminal.inactive) then
-        agent, status = sidebar.tabline_agent(session.id, tab, win, buf)
+        agent, status, seen = sidebar.tabline_agent(session.id, tab, win, buf)
     end
     if agent then
         agent = agent:gsub("[%c]", " ")
     elseif terminal then
-        agent, status = terminal.name, terminal.status
+        agent, status, seen = terminal.name, terminal.status, terminal.seen
     end
     local custom = tab_name.get(tab)
-    return custom or agent or tab_name.for_buffer(buf, session and session.metadata.cwd), status
+    return custom or agent or tab_name.for_buffer(buf, session and session.metadata.cwd),
+        status,
+        seen
 end
 
 --- Return plain text for use in either a buffer or the native tabline.
@@ -296,10 +301,6 @@ local status_highlights = {
 
 local function tab_status_parts(tab, style)
     if not tab.agent then
-        return {}
-    end
-    -- An initial done observation is not evidence of an unseen completion.
-    if style == "attention" and tab.agent.status == "done" and tab.agent.seen ~= false then
         return {}
     end
     return agent_status.parts(tab.agent, { style = style, highlights = status_highlights })
@@ -431,12 +432,12 @@ function M.provider()
                 focused = terminal
             end
         end
-        local name, status = display_name(tab, win, buf, session, terminal)
+        local name, status, seen = display_name(tab, win, buf, session, terminal)
         tabs[number] = {
             name = name,
             prefix = " " .. number .. ": ",
             highlight = highlight,
-            agent = show_agent_status and status and { status = status } or nil,
+            agent = show_agent_status and status and { status = status, seen = seen } or nil,
         }
     end
     terminal_tabs, terminals_by_buffer, agent_session = terminals, by_buffer, session_id

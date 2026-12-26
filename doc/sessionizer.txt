@@ -68,7 +68,7 @@ use the defaults below. Unknown options are rejected.
         notifications = {
             enabled = true,
             done = true,
-            blocked = true,
+            blocked = false,
             refresh_interval = 1000,
         },
         sidebar = {
@@ -397,6 +397,27 @@ Commands                                                     *sess-commands*
     session. Takes no arguments and does not require Telescope. Reports an
     error if there is no current session or remembered agent. Inspection
     does not focus the agent or acknowledge its completion. See |sess-agents|.
+
+:Sess attention                                             *:Sess-attention*
+    Open the attention-only Agents picker. Blockers come first, then unseen
+    finishes. Within each group, oldest known transitions come first,
+    followed by unknown ages, with stable session and agent tie-breakers.
+    Views of the same verified run count as one target. The picker displays
+    an empty state when no target matches. Requires Telescope and
+    plenary.nvim. See |sess-agents|.
+
+:Sess next-blocked                                       *:Sess-next-blocked*
+:Sess next-done                                             *:Sess-next-done*
+    Focus the next blocker or unseen finish in the same order, wrapping to
+    the first at the end. Start at the first if the actual focused terminal
+    is not in the list. An empty list, changed target or cancelled switch
+    is reported without trying another target. No Telescope is required.
+
+:Sess acknowledge                                         *:Sess-acknowledge*
+    Acknowledge a verified completion in the currently focused live agent
+    terminal, even if it is already seen. A remembered selection, terminal
+    history view or picker preview does not qualify. Does not require
+    Telescope. See |sess-api.agent|.
 
 :Sess [context:] [query]                                     *:Sess-picker*
     Open the Telescope picker with an optional context and initial query.
@@ -1322,8 +1343,9 @@ Labels and inspection ~
 The API and status= filters still use the state names. Finished means work
 ended, not that it succeeded, and idle does not imply readiness for input.
 Session summaries in the sidebar and Telescope show nonzero counts for
-blocked, done and working, in that order. The sidebar puts the summary on
-its second header line, beside Git information or the directory. A summary
+blocked, unseen done and working, in that order. A seen native finish can
+still show a muted label and match status=done. The sidebar puts the summary
+on its second header line, beside Git information or the directory. A summary
 can show loading or stale data separately from a session with no counts.
 Narrow lists can use symbols without labels.
 
@@ -1331,6 +1353,26 @@ Use |:Sess-agent-info| to inspect the remembered agent or look for Inspect
 in the sidebar or Telescope key help. The details show the status and the
 kind of evidence available. They omit raw terminal output and report text.
 Inspection neither focuses the agent nor acknowledges a completion.
+
+Attention and time in state ~
+
+A verified blocker stays eligible until it clears; visiting it does not
+resolve it. A verified completion observed away from its live terminal is
+unseen until successful focus or acknowledgement. Selecting, previewing or
+inspecting a row, or cancelling a switch, does not mark it seen. Attention
+is only kept in memory and is scoped to the verified run. A completion
+already present when first observed is not treated as unread.
+
+Use |:Sess-attention|, |:Sess-next-blocked|, |:Sess-next-done| and
+|:Sess-acknowledge|, or look for Inspect, Focus and Acknowledge in the
+sidebar and picker key help. There are no new global mappings.
+
+Wide rows show elapsed whole minutes when a transition time is known.
+Details identify the duration as time waiting, time working, or time since
+completion. Acknowledgement does not restart the clock, and a long duration
+alone does not mean an agent is stuck. The shared display timer stops when
+no relevant surface is visible. A time tick does not probe terminals, change
+result order, or send notices.
 
 How Sess finds an agent ~
 
@@ -1405,22 +1447,19 @@ Agent notifications                                      *sess-notifications*
 
 notifications.enabled turns on polling. notifications.done controls INFO
 notices on completion; notifications.blocked controls WARN notices when an
-agent needs input. All three default to true. notifications.refresh_interval
-is a positive integer below 2^53 in milliseconds (default 1000). Sess uses
-vim.notify with the title "sess.nvim".
+agent needs input. enabled and done default to true; blocked defaults to
+false. notifications.refresh_interval is a positive integer below 2^53 in
+milliseconds (default 1000). Sess uses vim.notify with the title "sess.nvim".
 
-The monitor checks detected and registered agents across all active sessions
-while a Neovim UI is attached, even with the sidebar closed. It records an
-agent's first reliable status without notifying you. After that it groups
-changes into one notice per enabled status each poll, with the agents and
-their sessions. Input requests appear before completions. A screen-derived
-completion can notify you until you focus the live terminal. Sess does not
-announce native completions that already exist when it attaches, even if a
-dialog hides them. It announces each native completion in a verified run at
-most once across terminal views of the same pane.
-A change of run or loss of the native source resets the completion baseline.
-Unknown or stale statuses and probe failures do not replace the last reliable
-status in the same baseline. Changes between polls may not be reported.
+The monitor checks active sessions while a Neovim UI is attached, even with
+the sidebar closed. It does not notify on the first observation or replay
+notices when a view opens. It groups new verified events in a short window,
+puts input requests before finishes, and reports each event at most once
+across views. Before delivering, it drops events that are no longer eligible,
+including a result that has been acknowledged and events for the focused
+live workload. Notices use agent and session labels, not prompts, output or
+report data. Delivery failure does not change attention state. Changes
+between polls may not be reported.
 
 ==============================================================================
 Agents in persistent terminals                             *sess-agent-resume*
@@ -1737,7 +1776,9 @@ api.terminal.open(entry) -> ok, err, nil, diagnostics
 api.agent.focus_live(entry) -> ok, err, agent, diagnostics
     Revalidate the live target and load its owning session if necessary.
     If the job exits during loading, navigation reports an error; an
-    already-committed session load is not undone.
+    already-committed session load is not undone. For attention cycling,
+    pass expected_attention = true on a copy of the agent entry to also
+    require its selected attention transition to remain eligible.
 
 api.session.snapshot_available(entry) -> ok, err
 api.session.restore_snapshot(entry [, options]) -> ok, err, session, diagnostics
@@ -1781,6 +1822,21 @@ api.agent.acknowledge(target, agent_id)
     is true if dismissed, false if there was no terminal completion to
     dismiss. This does not focus the terminal, send input, or change manual
     statuses or integration reports.
+
+api.agent.acknowledge_live(entry)
+    Revalidate the selected live identity and exact completion before
+    dismissing it. Use the entry from api.agent.list_live(); keep its
+    identity, attention key and transition token intact. A stale selection
+    fails rather than dismissing a newer result. Does not focus or switch
+    sessions or send input. On success the result is true; a failed guard
+    or dismissal returns false with an error. Diagnostics can accompany a
+    committed dismissal. A later refresh or observer error is reported
+    separately and does not roll back the dismissal.
+
+For a verified observation, agent snapshots can include attention_key (run
+identity), attention_token (current transition), state_since (monotonic
+milliseconds, omitted when the start is unknown), and seen (for completions).
+These fields describe in-memory observations, not persisted history.
 
 api.agent.explain(target, agent_id)
     Return a read-only explanation of the effective status, including its

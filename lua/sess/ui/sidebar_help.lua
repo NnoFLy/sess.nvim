@@ -18,6 +18,7 @@ local actions = {
     { "copy_path", "Copy full session cwd to + register", "row" },
     { "focus_agent", "Focus agent without switching sessions", "focus" },
     { "inspect", "Inspect agent status and evidence", "inspect" },
+    { "acknowledge", "Acknowledge", "acknowledge" },
     { "help", "Open this help" },
     { "close", "Close sidebar", nil, "close_alt" },
 }
@@ -91,6 +92,7 @@ function M.show(context)
         rename = context.row_reason or context.rename_reason,
         focus = context.focus_reason,
         inspect = context.inspect_reason,
+        acknowledge = context.acknowledge and context.acknowledge.reason,
     }
     for _, action in ipairs(actions) do
         local name, description, condition, alias = unpack(action, 1, 4)
@@ -101,6 +103,10 @@ function M.show(context)
                 description = "Open tab or load session and focus agent"
             elseif context.mode == "tabs" and name == "rename" then
                 description = "Rename selected tab or session"
+            elseif name == "acknowledge" and context.acknowledge then
+                description = context.acknowledge.label
+            elseif context.agent_actions and context.agent_actions[condition] then
+                description = context.agent_actions[condition].label
             end
             local reason = reasons[condition]
             if context.busy and name ~= "help" and name ~= "close" then

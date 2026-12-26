@@ -11,14 +11,22 @@ local exited_jobs = {}
 local normalized
 
 local function utf8_width(byte)
-    if byte and byte >= 194 and byte <= 223 then return 2 end
-    if byte and byte >= 224 and byte <= 239 then return 3 end
-    if byte and byte >= 240 and byte <= 244 then return 4 end
+    if byte and byte >= 194 and byte <= 223 then
+        return 2
+    end
+    if byte and byte >= 224 and byte <= 239 then
+        return 3
+    end
+    if byte and byte >= 240 and byte <= 244 then
+        return 4
+    end
     return nil
 end
 
 local function truncate(value, limit)
-    if #value <= limit then return value end
+    if #value <= limit then
+        return value
+    end
     local result = value:sub(1, limit)
     -- Do not leave a partial UTF-8 sequence in the diagnostic or evidence.
     local last = #result
@@ -38,12 +46,16 @@ end
 
 local function utf8_continuation(value, index)
     local byte = value:byte(index)
-    if not byte or byte < 128 or byte > 191 then return false end
+    if not byte or byte < 128 or byte > 191 then
+        return false
+    end
 
     local lead = index - 1
     while lead > 0 do
         local previous = value:byte(lead)
-        if previous < 128 or previous > 191 then break end
+        if previous < 128 or previous > 191 then
+            break
+        end
         lead = lead - 1
     end
     local first = value:byte(lead)
@@ -77,7 +89,9 @@ end
 
 local function capture_title(payload, on_title)
     local title = payload:match("^[02];(.*)$")
-    if title and on_title then on_title(clean_title(title)) end
+    if title and on_title then
+        on_title(clean_title(title))
+    end
 end
 
 normalized = function(value, on_title)
@@ -123,12 +137,16 @@ normalized = function(value, on_title)
             else
                 index = #value + 1
             end
-        elseif byte < 32 or (byte >= 127 and byte <= 159 and not utf8_continuation(value, index)) then
+        elseif
+            byte < 32 or (byte >= 127 and byte <= 159 and not utf8_continuation(value, index))
+        then
             -- Keep ordinary text and tabs, but remove terminal controls such as
             -- BEL and backspace even when they are not part of an ANSI sequence.
             -- UTF-8 continuation bytes overlap the C1 control range, so retain
             -- them when they follow a non-ASCII lead byte.
-            if byte == 9 then result[#result + 1] = "\t" end
+            if byte == 9 then
+                result[#result + 1] = "\t"
+            end
             index = index + 1
         else
             result[#result + 1] = string.char(byte)
@@ -144,7 +162,9 @@ end
 
 local function trim_trailing_blank(lines)
     local last = #lines
-    while last > 0 and is_blank(lines[last]) do last = last - 1 end
+    while last > 0 and is_blank(lines[last]) do
+        last = last - 1
+    end
     return last
 end
 
@@ -153,7 +173,9 @@ local function non_empty_slice(lines, first, last, limit)
     for index = first, last do
         if not is_blank(lines[index]) then
             result[#result + 1] = lines[index]
-            if #result == limit then break end
+            if #result == limit then
+                break
+            end
         end
     end
     return result
@@ -174,7 +196,9 @@ local function failed_snapshot(bufnr, changedtick, message)
 end
 
 function M.job_id(bufnr)
-    local ok, value = pcall(function() return vim.b[bufnr].terminal_job_id end)
+    local ok, value = pcall(function()
+        return vim.b[bufnr].terminal_job_id
+    end)
     return ok and value or nil
 end
 
@@ -191,7 +215,9 @@ end
 
 function M.job_alive(bufnr)
     local job_id = M.job_id(bufnr)
-    if type(job_id) ~= "number" or job_id % 1 ~= 0 or job_id < 1 then return false end
+    if type(job_id) ~= "number" or job_id % 1 ~= 0 or job_id < 1 then
+        return false
+    end
 
     -- Older Neovim versions may forget the job before the next probe.
     if M.job_exited(bufnr, job_id) then
@@ -210,7 +236,9 @@ end
 
 function M.name(bufnr)
     local ok, value = pcall(vim.api.nvim_buf_get_name, bufnr)
-    if not ok or type(value) ~= "string" then return nil end
+    if not ok or type(value) ~= "string" then
+        return nil
+    end
     return value:match("^term://.-//%d+:(.+)$")
 end
 
@@ -246,19 +274,25 @@ local function normalize_snapshot(bufnr, tick, live_title, raw_top, raw_recent)
             if type(line) ~= "string" then
                 return nil, "terminal snapshot " .. field .. "[" .. index .. "] must be a string"
             end
-            result[index] = normalized(line, function(value) title = value end)
+            result[index] = normalized(line, function(value)
+                title = value
+            end)
         end
         return result
     end
 
     local top, normalize_error = normalize_lines(raw_top, "top_lines")
-    if not top then return failed_snapshot(bufnr, tick, normalize_error) end
+    if not top then
+        return failed_snapshot(bufnr, tick, normalize_error)
+    end
     local recent
     if raw_top == raw_recent then
         recent = top
     else
         recent, normalize_error = normalize_lines(raw_recent, "recent_lines")
-        if not recent then return failed_snapshot(bufnr, tick, normalize_error) end
+        if not recent then
+            return failed_snapshot(bufnr, tick, normalize_error)
+        end
     end
     local last = trim_trailing_blank(recent)
     local first_bottom = math.max(1, last - MAX_BOTTOM_LINES + 1)
@@ -281,7 +315,9 @@ local function normalize_snapshot(bufnr, tick, live_title, raw_top, raw_recent)
 
     local current_prompt = {}
     if prompt_index then
-        if prompt_text ~= "" then current_prompt[#current_prompt + 1] = prompt_text end
+        if prompt_text ~= "" then
+            current_prompt[#current_prompt + 1] = prompt_text
+        end
         for index = prompt_index + 1, last do
             current_prompt[#current_prompt + 1] = recent[index]
         end
@@ -360,7 +396,7 @@ local pane_samples = {}
 local pane_revision = 0
 local pane_completion_revision = 0
 
-function M.pane_sample(pane, run, agent)
+function M.pane_sample(pane, run, agent, fresh)
     local process = require("sess.agent.process_probe")
     local server_generation = process.generation(pane.server)
     local pane_generation = process.generation(pane.pid)
@@ -373,7 +409,8 @@ function M.pane_sample(pane, run, agent)
     local now = vim.uv.hrtime() / 1000000
     local sample = pane_samples[key]
     if
-        sample
+        not fresh
+        and sample
         and not sample.capture_failed
         and sample.run == run
         and sample.agent == agent
@@ -440,13 +477,15 @@ function M.pane_sample(pane, run, agent)
             native_diagnostic = "ignored inherited tmux program status"
         end
     end
-    local completion_revision
+    local completion
     if trusted and status_value == "done" then
         if changed then
             pane_completion_revision = pane_completion_revision + 1
-            completion_revision = pane_completion_revision
+            completion = { revision = pane_completion_revision, dismissed = false }
         else
-            completion_revision = sample.completion_revision
+            -- Reuse the occurrence across grid refreshes and socket aliases.
+            -- An old reference can never dismiss the next completion.
+            completion = sample.completion
         end
     end
     sample = {
@@ -455,12 +494,15 @@ function M.pane_sample(pane, run, agent)
         run = run,
         agent = agent,
         run_key = trusted and table.concat({ "tmux", key, run, agent }, "|") or nil,
+        -- Screen evidence is independent of native program-status support.
+        verified_generation = server_generation and pane_generation and generation or nil,
         grid = grid,
         title = title,
         request_title = pane.title,
         native = status_value,
         trusted = trusted,
-        completion_revision = completion_revision,
+        completion = completion,
+        completion_revision = completion and completion.revision,
         native_diagnostic = native_diagnostic,
         clears = clears,
         revision = revision,
@@ -478,7 +520,9 @@ end
 
 function M.lines(bufnr)
     local snapshot = M.snapshot(bufnr)
-    if not snapshot.complete then return nil end
+    if not snapshot.complete then
+        return nil
+    end
     return snapshot.bottom_lines
 end
 

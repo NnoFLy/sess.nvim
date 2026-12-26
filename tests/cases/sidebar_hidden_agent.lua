@@ -102,7 +102,7 @@ local fallback_row = wait_row("claude")
 local notify = vim.notify
 local rejected = false
 vim.notify = function(message, ...)
-    if message:find("selected agent terminal has no verified live identity", 1, true) then
+    if message:find("Agent terminal has no verified live identity", 1, true) then
         rejected = true
     else
         notify(message, ...)

@@ -2,6 +2,7 @@ local icons = require("telescope._extensions.sess.icons")
 local path = require("sess.path")
 local state = require("sess.state")
 local agent_status = require("sess.ui.agent_status")
+local attention_clock = require("sess.ui.attention_clock")
 local selection = require("telescope._extensions.sess.selection")
 
 local M = {}
@@ -93,9 +94,9 @@ local function add_agents(lines, value, context)
     end
 
     local counts = agent_status.counts(agents)
-    lines[#lines + 1] = ("  %d needs input · %d finished · %d working · %d unknown · %d idle"):format(
+    lines[#lines + 1] = ("  %d needs input · %d finished (unseen) · %d working · %d unknown · %d idle"):format(
         counts.blocked,
-        counts.done,
+        counts.unseen_done,
         counts.working,
         counts.unknown,
         counts.idle
@@ -307,6 +308,7 @@ end
 local function cancel_request(owner)
     local request = owner._sess_preview_request
     owner._sess_preview_request = nil
+    owner._sess_attention_preview = nil
     if request and request.cancel then
         request.cancel()
     end
@@ -406,7 +408,7 @@ function M.can_inspect(value)
     return type(agent_entry(value)) == "table"
 end
 
-local function agent_details(value, explanation)
+local function agent_details_context(value)
     local entry = agent_entry(value)
     local identity = entry.identity or {}
     local terminal = identity.persistent and identity.persistent.id or identity.terminal_name
@@ -420,11 +422,13 @@ local function agent_details(value, explanation)
                 job = identity.job_id,
             })
     end
-    return agent_status.details(explanation, {
+    return {
         session = entry.session.metadata.name,
         terminal = terminal,
         directory = directory,
-    })
+        agent = entry.agent,
+        attention_now = attention_clock.now(),
+    }
 end
 
 function M.inspect(value)
@@ -437,7 +441,7 @@ function M.inspect(value)
                 pcall(api.agent.explain, entry.session.id, entry.agent.id, entry.identity)
         end
         if called and ok and type(explanation) == "table" then
-            return agent_details(value, explanation)
+            return agent_status.details(explanation, agent_details_context(value))
         end
     end
     return agent_status.details(nil)
@@ -500,18 +504,23 @@ function M.new(options)
                         or (identity and not vim.deep_equal(selection.key(current), identity))
                         or (not identity and current ~= value)
                 end
+                local function valid()
+                    return owner._sess_preview_request == request
+                        and not selection_changed()
+                        and self.state
+                        and self.state.bufnr == bufnr
+                        and not (
+                            picker
+                            and (
+                                picker._sess_picker_closed
+                                or generation ~= picker._sess_context_generation
+                            )
+                        )
+                end
                 local function render(lines)
-                    if
-                        owner._sess_preview_request ~= request
-                        or selection_changed()
-                        or not self.state
-                        or self.state.bufnr ~= bufnr
-                        or picker
-                            and (picker._sess_picker_closed or generation ~= picker._sess_context_generation)
-                    then
-                        return
+                    if valid() then
+                        write_preview(bufnr, lines)
                     end
-                    write_preview(bufnr, lines)
                 end
                 local generated, lines = pcall(function()
                     if context == "ws" and value.directory then
@@ -522,7 +531,31 @@ function M.new(options)
                         }
                     end
                     if context == "agent" then
-                        return agent_details(value, value.data.agent)
+                        local details = agent_details_context(value)
+                        local agent = value.data.agent
+                        local minutes = agent_status.elapsed_minutes(agent, details.attention_now)
+                        if picker and agent.state_since ~= nil then
+                            picker._sess_attention_preview = function(now)
+                                if
+                                    not valid()
+                                    or picker.previewer ~= self
+                                    or not vim.api.nvim_buf_is_valid(bufnr)
+                                then
+                                    return false
+                                end
+                                local next_minutes = agent_status.elapsed_minutes(agent, now)
+                                if next_minutes ~= minutes then
+                                    minutes = next_minutes
+                                    details.attention_now = now
+                                    render(agent_status.details(agent, details))
+                                end
+                                return minutes ~= nil
+                            end
+                        end
+                        if picker and picker._sess_update_attention_display then
+                            vim.schedule(picker._sess_update_attention_display)
+                        end
+                        return agent_status.details(agent, details)
                     end
                     if context ~= "ss" then
                         local provider =

@@ -18,9 +18,10 @@ state.get_current_session = function()
 end
 
 local agents = {}
+local seen
 sidebar.tabline_agent = function(session_id, tab)
     fixture.equal(session.id, session_id)
-    return "agent", agents[tab]
+    return "agent", agents[tab], seen
 end
 local states = { "blocked", "idle", "working", "unknown", "done" }
 local names =
@@ -113,6 +114,14 @@ fixture.equal(compact, render())
 style = "attention"
 -- A done status with no attention metadata is not an unseen finish.
 fixture.equal(expected({ "! needs input" }), render())
+seen = false
+fixture.equal(expected({ "! needs input", false, false, false, "◇ finished" }), render())
+seen = true
+fixture.equal(expected({ "! needs input" }), render())
+style = "full"
+text, format, highlights = render()
+fixture.equal(full, text)
+has_highlight(text, highlights, "◇ finished", "SessSidebarIdle")
 opts.tabline_agent_status_enabled = function()
     return false
 end

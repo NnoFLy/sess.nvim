@@ -1,164 +1,178 @@
-local scope = require("sess.lifecycle.operation_scope")
 local state = require("sess.api.state")
+local attention = require("sess.agent.attention").default
+local scope = require("sess.lifecycle.operation_scope")
+local agent_status = require("sess.ui.agent_status")
+local display = require("sess.ui.display")
+local tab_name = require("sess.tab_name")
 
 local M = {}
-
-local known_statuses = { idle = true, working = true, done = true, blocked = true }
+local burst_ms = 250
 local notices = {
-    {
-        status = "blocked",
-        action = "needs input",
-        heading = "Agents need input",
-        level = vim.log.levels.WARN,
-    },
-    {
-        status = "done",
-        action = "finished",
-        heading = "Agents finished",
-        level = vim.log.levels.INFO,
-    },
+    { status = "blocked", heading = "Agents need input", level = vim.log.levels.WARN },
+    { status = "done", heading = "Agents finished", level = vim.log.levels.INFO },
 }
 
-local function display_name(value)
-    return (value:gsub("%c", " "))
+local function safe_label(value)
+    if type(value) ~= "string" then
+        return nil
+    end
+    value = value:gsub("\27%][^\7\27]*\7", ""):gsub("\27%][^\27]*\27\\", "")
+    value = value:gsub("\27%[[0-?]*[ -/]*[@-~]", ""):gsub("%c", " ")
+    value = vim.trim(value)
+    return value ~= "" and display.truncate_end(value, 120) or nil
 end
 
-local function notice_text(notice, entries)
-    if #entries == 1 then
-        local entry = entries[1]
-        return string.format("%s %s in %s", entry.agent, notice.action, entry.session)
+local function notice_label(agent, session, status)
+    local parts =
+        { safe_label(agent.name) or "Agent", safe_label(session.metadata.name) or "Session" }
+    -- Only explicit tab names, never terminal titles, command lines or evidence.
+    local target = agent.target or {}
+    local win = target.winid
+    if win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == target.bufnr then
+        local ok, name = pcall(
+            vim.api.nvim_tabpage_get_var,
+            vim.api.nvim_win_get_tabpage(win),
+            tab_name.variable
+        )
+        parts[3] = ok and safe_label(name) or nil
     end
-
-    local lines = { notice.heading }
-    for _, entry in ipairs(entries) do
-        lines[#lines + 1] = string.format("- %s (%s)", entry.agent, entry.session)
-    end
-    return table.concat(lines, "\n")
+    parts[#parts + 1] = agent_status.label(status)
+    return table.concat(parts, " · ")
 end
 
-local function notice_entry(agent, session)
-    return { agent = display_name(agent.name), session = display_name(session.metadata.name) }
-end
-
-local function track_completion(pending, completion, continuing, entry)
-    local run = completion.run
-    local tracked = pending[run] or { revision = 0 }
-    pending[run] = tracked
-    tracked.continuing = tracked.continuing or continuing
-    local revision = completion.revision or 0
-    tracked.revision = math.max(tracked.revision, revision)
-    if entry and revision > (tracked.visible_revision or 0) then
-        tracked.visible_revision, tracked.entry = revision, entry
+-- A scheduler returns a cancellation function, or nil if it couldn't start.
+local function schedule(delay, interval, callback)
+    local handle = vim.uv.new_timer()
+    if not handle then
+        return nil
+    end
+    if not handle:start(delay, interval, vim.schedule_wrap(callback)) then
+        handle:close()
+        return nil
+    end
+    return function()
+        handle:stop()
+        handle:close()
     end
 end
 
-local function collect(snapshot, previous, opts)
-    local current = { rows = {}, completions = {} }
-    local pending, entries_by_status = {}, { blocked = {}, done = {} }
-    for _, session in ipairs(snapshot.sessions) do
-        local known = previous.rows[session.id] or {}
-        local observed = snapshot.agent_membership_uncertain_by_id[session.id]
-                and vim.tbl_extend("force", {}, known)
-            or {}
-        current.rows[session.id] = observed
-        for _, agent in ipairs(snapshot.agents_by_id[session.id] or {}) do
-            local target = type(agent) == "table" and agent.target
-            if
-                type(target) == "table"
-                and type(target.bufnr) == "number"
-                and type(agent.id) == "string"
-                and type(agent.name) == "string"
-            then
-                local last = known[agent.id]
-                if
-                    last
-                    and (
-                        last.bufnr ~= target.bufnr
-                        or last.name ~= agent.name
-                        or last.epoch ~= agent.status_epoch
-                    )
-                then
-                    last = nil
-                end
-                local status = agent.status
-                if
-                    known_statuses[status]
-                    and not agent.stale
-                    and not agent.probe_failed
-                    and not (agent.source == "fallback" and agent.authority == "none")
-                then
-                    local completion, prior = agent.completion or {}, last and last.completion or {}
-                    local same_baseline = last
-                        and prior.epoch == completion.epoch
-                        and prior.run == completion.run
-                    observed[agent.id] = {
-                        bufnr = target.bufnr,
-                        name = agent.name,
-                        status = status,
-                        epoch = agent.status_epoch,
-                        completion = completion,
-                    }
-                    if completion.run then
-                        local entry = same_baseline
-                            and status == "done"
-                            and notice_entry(agent, session)
-                        track_completion(pending, completion, same_baseline, entry)
-                    end
-                    local entries = entries_by_status[status]
-                    local changed = last and last.status ~= status
-                    if status == "done" then
-                        changed = changed and same_baseline and not completion.run
-                    end
-                    if changed and entries and opts[status] then
-                        entries[#entries + 1] = notice_entry(agent, session)
-                    end
-                else
-                    observed[agent.id] = last
-                end
-            end
-        end
-        for _, observed_row in pairs(observed) do
-            local run = observed_row.completion and observed_row.completion.run
-            if run then
-                current.completions[run] = previous.completions[run] or 0
-            end
-        end
-    end
-    for run, completion in pairs(pending) do
-        local baseline = current.completions[run]
-        if not completion.continuing then
-            -- Initial attachment (or a reset) must seed even a hidden done.
-            current.completions[run] = math.max(baseline, completion.revision)
-        elseif completion.entry and completion.visible_revision > baseline then
-            current.completions[run] = completion.visible_revision
-            if opts.done then
-                local entries = entries_by_status.done
-                entries[#entries + 1] = completion.entry
-            end
-        end
-    end
-    return current, entries_by_status
-end
-
-function M.setup(group, opts)
+function M.setup(group, opts, start_timer)
+    start_timer = start_timer or schedule
     local started, stopped = false, false
-    local timer, pending
-    local previous = { rows = {}, completions = {} }
+    local poll_timer, batch_timer, pending
+    local latest, queued = {}, {}
 
     local function has_ui()
         return #vim.api.nvim_list_uis() > 0
     end
 
+    local function clear_batch()
+        if batch_timer then
+            batch_timer.cancel()
+            batch_timer = nil
+        end
+        queued = {}
+    end
+
+    local function reset()
+        clear_batch()
+        latest = {}
+    end
+
     local function stop_polling()
-        if timer then
-            timer:stop()
-            timer:close()
-            timer = nil
+        if poll_timer then
+            poll_timer.cancel()
+            poll_timer = nil
         end
         local request = pending
         pending = nil
         if request and request.cancel then
-            request.cancel()
+            pcall(request.cancel)
+        end
+        reset()
+    end
+
+    local function eligible(key, entry)
+        local current = attention.query(key, entry.token)
+        return current and current.notify and current.state == entry.status
+    end
+
+    local function deliver()
+        local batch, attachment = queued, poll_timer
+        clear_batch()
+        for _, notice in ipairs(notices) do
+            if poll_timer ~= attachment or stopped or not has_ui() or scope.is_busy() then
+                return
+            end
+            local lines = {}
+            for key, entry in pairs(batch) do
+                if entry.status == notice.status and eligible(key, entry) then
+                    lines[#lines + 1] = entry.label
+                end
+            end
+            if #lines > 0 then
+                table.sort(lines)
+                local message = #lines == 1 and lines[1]
+                    or notice.heading .. "\n- " .. table.concat(lines, "\n- ")
+                pcall(vim.notify, message, notice.level, { title = "sess.nvim" })
+            end
+        end
+    end
+
+    local function collect(snapshot)
+        -- Forget only runs the reducer itself has retired; partial snapshots
+        -- and changes in which aliases are visible must not restart deduplication.
+        for key in pairs(latest) do
+            if not attention.query(key) then
+                latest[key] = nil
+            end
+        end
+        for key, entry in pairs(queued) do
+            if not eligible(key, entry) then
+                queued[key] = nil
+            end
+        end
+        for _, session in ipairs(snapshot.sessions) do
+            for _, agent in ipairs(snapshot.agents_by_id[session.id] or {}) do
+                local key, token = agent.attention_key, agent.attention_token
+                if type(key) == "string" and not agent.stale and not agent.probe_failed then
+                    local previous = latest[key]
+                    if not previous then
+                        -- Seed each run the first time we can see it, even if a
+                        -- partial startup/reconnect snapshot omitted all its views.
+                        local current = attention.query(key)
+                        if current then
+                            latest[key] = current.attention_token or 0
+                        end
+                    elseif type(token) == "number" and token > previous then
+                        local current = attention.query(key, token)
+                        if current then
+                            latest[key] = token
+                            local status = current.state
+                            if current.notify and opts[status] then
+                                queued[key] = {
+                                    token = token,
+                                    status = status,
+                                    label = notice_label(agent, session, status),
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if next(queued) and not batch_timer then
+            local batch = {}
+            batch.cancel = start_timer(burst_ms, 0, function()
+                if batch_timer == batch then
+                    deliver()
+                end
+            end)
+            if batch.cancel then
+                batch_timer = batch
+            else
+                clear_batch()
+            end
         end
     end
 
@@ -167,7 +181,7 @@ function M.setup(group, opts)
             return
         end
         if #state.active() == 0 then
-            previous = { rows = {}, completions = {} }
+            reset()
             return
         end
 
@@ -177,34 +191,21 @@ function M.setup(group, opts)
         local function finish()
             if pending == request then
                 pending = nil
+                request.finished = true
+                return true
             end
         end
         local ok, cancel = pcall(active.snapshot_async, function(snapshot)
-            if pending ~= request then
-                return
+            if finish() and not stopped and has_ui() and not scope.is_busy() then
+                collect(snapshot)
             end
-            if not stopped and has_ui() and not scope.is_busy() then
-                local entries_by_status
-                previous, entries_by_status = collect(snapshot, previous, opts)
-                for _, notice in ipairs(notices) do
-                    if pending ~= request or not has_ui() then
-                        break
-                    end
-                    local entries = entries_by_status[notice.status]
-                    if #entries > 0 then
-                        pcall(
-                            vim.notify,
-                            notice_text(notice, entries),
-                            notice.level,
-                            { title = "sess.nvim" }
-                        )
-                    end
-                end
-            end
-            finish()
-        end, { marks = false, cache = false, include_status_epoch = true, on_error = finish })
+        end, { marks = false, cache = false, on_error = finish })
         if ok then
-            request.cancel = cancel
+            if pending == request then
+                request.cancel = cancel
+            elseif not request.finished and cancel then
+                pcall(cancel)
+            end
         else
             finish()
         end
@@ -216,40 +217,28 @@ function M.setup(group, opts)
         end
         if not has_ui() then
             stop_polling()
-        elseif not timer then
-            local handle = vim.uv.new_timer()
-            if handle then
-                timer = handle
-                local ok = handle:start(
-                    0,
-                    opts.refresh_interval,
-                    vim.schedule_wrap(function()
-                        if timer == handle then
-                            poll()
-                        end
-                    end)
-                )
-                if not ok then
-                    stop_polling()
+        elseif not poll_timer then
+            local timer = {}
+            timer.cancel = start_timer(0, opts.refresh_interval, function()
+                if poll_timer == timer then
+                    poll()
                 end
+            end)
+            if timer.cancel then
+                poll_timer = timer
             end
         end
     end
 
     vim.api.nvim_create_autocmd({ "UIEnter", "UILeave" }, {
         group = group,
-        callback = vim.schedule_wrap(update_polling),
+        callback = update_polling,
     })
     local function stop()
         stopped = true
         stop_polling()
     end
-
-    vim.api.nvim_create_autocmd("VimLeavePre", {
-        group = group,
-        once = true,
-        callback = stop,
-    })
+    vim.api.nvim_create_autocmd("VimLeavePre", { group = group, once = true, callback = stop })
 
     return function()
         started = true

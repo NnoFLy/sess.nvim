@@ -530,7 +530,11 @@ local function fallback_status(bufnr, name, probe_options)
 
         local observation = type(explanation) == "table" and explanation.observation or nil
         if type(observation) == "table" and type(observation.state) == "string" then
-            return observation.state, diagnostics, observation.probe_failed == true, observation
+            return observation.state,
+                diagnostics,
+                observation.probe_failed == true,
+                observation,
+                explanation.selection
         end
         diagnostics[#diagnostics + 1] = "agent discovery returned no status"
         return "unknown", diagnostics, true, nil
@@ -592,6 +596,7 @@ local function live_identity(agent)
 end
 
 local LIVE_CHANGED = "agent terminal or foreground run changed or is no longer running"
+local ATTENTION_CHANGED = "agent attention changed or is no longer available"
 
 local function selected_live(agent, expected)
     if agent.verified == false or not vim.deep_equal(agent.live_identity, expected) then
@@ -612,7 +617,17 @@ local function selected_live(agent, expected)
         )
 end
 
-local function all_agents(session_id, use_cache, include_status_epoch)
+local function project_attention(agent, observation)
+    agent.attention_key = observation and observation.attention_key or nil
+    agent.attention_token = observation and observation.attention_token or nil
+    agent.state_since = observation and observation.state_since or nil
+    agent.seen = nil
+    if agent.status == "done" then
+        agent.seen = not (observation and observation.seen == false)
+    end
+end
+
+local function all_agents(session_id, use_cache, include_status_epoch, identity_only)
     local by_id = state.get_agents(session_id)
     local registered_agents = {}
     local by_buffer = {}
@@ -703,6 +718,7 @@ local function all_agents(session_id, use_cache, include_status_epoch)
             probe_options.integration = selected_report
         end
 
+        local attention_observation
         if target_unavailable or terminal_job_unavailable then
             -- A registered status cannot remain authoritative after its target
             -- disappears or its terminal job exits. Keep the record for explicit
@@ -717,6 +733,9 @@ local function all_agents(session_id, use_cache, include_status_epoch)
                     "registered agent terminal job is no longer running or its workload is unavailable; integration status is stale"
             end
             diagnostics[#diagnostics + 1] = message
+        elseif identity_only then
+            -- Action guards first locate the selected workload. Probe only
+            -- its status at the final compare-and-act boundary.
         elseif selected_report and not terminal_target then
             -- Runtime reports are useful for explicitly registered non-terminal
             -- targets too; there is no screen probe to arbitrate in that case.
@@ -734,6 +753,7 @@ local function all_agents(session_id, use_cache, include_status_epoch)
                     or (selected_report and "integration" or "unknown")
                 agent.authority = observation and observation.authority
                     or (selected_report and "lifecycle" or "none")
+                attention_observation = agent.live_identity and observation or nil
                 if include_status_epoch and observation then
                     agent.status_epoch = observation.status_epoch
                     agent.completion = observation.completion
@@ -758,6 +778,7 @@ local function all_agents(session_id, use_cache, include_status_epoch)
             agent.source = "integration"
             agent.authority = "manual"
         end
+        project_attention(agent, attention_observation)
         if #diagnostics > 0 then
             agent.diagnostics = vim.deepcopy(diagnostics)
         end
@@ -1101,7 +1122,57 @@ function M.list(target)
     return ok, err, result, diagnostics
 end
 
-local function focus(target, agent_id, preferred_win, reveal, identity)
+local function selected_attention(session_id, agent, expected, require_eligible)
+    if type(expected.attention_key) ~= "string" or expected.attention_token == nil then
+        return false
+    end
+    local registered = state.get_agents(session_id)[agent.id]
+    local report = registered and integration_details(session_id, agent.id, registered) or nil
+    if not report and registered and registered.status then
+        return false
+    end
+    local status, messages, failed, observation, evidence =
+        fallback_status(agent.target.bufnr, agent.name, {
+            cache = false,
+            fresh = true,
+            observe_focus = false,
+            include_evidence_notes = false,
+            integration = report,
+        })
+    if
+        failed
+        or not observation
+        or observation.stale
+        or observation.attention_key ~= expected.attention_key
+        or observation.attention_token ~= expected.attention_token
+        or (require_eligible and status ~= "blocked" and not (status == "done" and observation.seen == false))
+        or not vim.deep_equal(
+            selection_identity(
+                vim.deepcopy(agent.live_identity),
+                evidence,
+                agent.live_identity.registered
+            ),
+            agent.live_identity
+        )
+        or not selected_live(agent, agent.live_identity)
+    then
+        return false, messages
+    end
+    local current = require("sess.agent.attention").default.query(
+        expected.attention_key,
+        expected.attention_token
+    )
+    if not current or (require_eligible and not current.eligible) then
+        return false, messages
+    end
+    agent.status = status
+    agent.source = observation.source
+    agent.authority = observation.authority
+    project_attention(agent, observation)
+    return true, messages
+end
+
+local function focus(target, agent_id, preferred_win, reveal, identity, expected_attention)
     if scope.is_busy() then
         return false, "session transition already in progress"
     end
@@ -1116,7 +1187,7 @@ local function focus(target, agent_id, preferred_win, reveal, identity)
     end
 
     local agent
-    for _, candidate in ipairs(all_agents(item.id)) do
+    for _, candidate in ipairs(all_agents(item.id, false, false, expected_attention ~= nil)) do
         if candidate.id == agent_id then
             agent = candidate
             break
@@ -1145,8 +1216,19 @@ local function focus(target, agent_id, preferred_win, reveal, identity)
     if reveal and not identity and not target_available(agent) then
         return false, "agent target is unavailable", nil, diagnostics
     end
-    local focused, win_or_err =
-        editor.focus_buffer(agent.target.bufnr, preferred_win or agent.target.winid, reveal)
+    if expected_attention then
+        local matches, messages = selected_attention(item.id, agent, expected_attention, true)
+        vim.list_extend(diagnostics, messages or {})
+        if not matches then
+            return false, ATTENTION_CHANGED, nil, diagnostics
+        end
+    end
+    local focused, win_or_err = detector._without_visits(
+        editor.focus_buffer,
+        agent.target.bufnr,
+        preferred_win or agent.target.winid,
+        reveal
+    )
     if not focused then
         if reveal then
             return false, win_or_err or "agent target is unavailable", nil, diagnostics
@@ -1158,9 +1240,16 @@ local function focus(target, agent_id, preferred_win, reveal, identity)
     end
 
     agent.target.winid = win_or_err
-    detector.acknowledge(agent.target.bufnr, false)
-    if agent.status == "done" and (agent.source == "screen" or agent.source == "stale") then
-        agent.status = "idle"
+    if vim.api.nvim_get_current_buf() == agent.target.bufnr then
+        detector.visit(agent.target.bufnr, true)
+    end
+    if agent.status == "done" and vim.api.nvim_get_current_buf() == agent.target.bufnr then
+        if agent.source == "screen" or agent.source == "stale" then
+            agent.status = "idle"
+            project_attention(agent)
+        else
+            agent.seen = true
+        end
     end
     -- Focusing must not register derived status as an explicit override.
     local registered = state.get_agents(item.id)[agent.id]
@@ -1202,9 +1291,16 @@ function M.live_available(entry)
     if not item then
         return false, err or "agent session no longer exists"
     end
-    for _, agent in ipairs(all_agents(item.id)) do
+    for _, agent in ipairs(all_agents(item.id, false, false, true)) do
         if agent.id == entry.agent.id then
             if entry.identity and selected_live(agent, entry.identity) then
+                if entry.expected_attention then
+                    local matches, diagnostics =
+                        selected_attention(item.id, agent, entry.agent, true)
+                    if not matches then
+                        return false, ATTENTION_CHANGED, nil, diagnostics
+                    end
+                end
                 return true
             end
         end
@@ -1213,14 +1309,17 @@ function M.live_available(entry)
 end
 
 function M.focus_live(entry)
+    if scope.is_busy() then
+        return false, "session transition already in progress"
+    end
     if not entry.identity then
         return false, LIVE_CHANGED
     end
     local diagnostics = {}
     if not state.is_current_session(entry.session.id) then
-        local ok, err = M.live_available(entry)
+        local ok, err, _, warnings = M.live_available(entry)
         if not ok then
-            return false, err
+            return false, err, nil, warnings
         end
         local loaded, load_err, _, warnings = require("sess.api.session").load(entry.session.id)
         vim.list_extend(diagnostics, warnings or {})
@@ -1228,8 +1327,14 @@ function M.focus_live(entry)
             return false, load_err, nil, diagnostics
         end
     end
-    local focused, focus_err, agent, warnings =
-        focus(entry.session.id, entry.agent.id, nil, true, entry.identity)
+    local focused, focus_err, agent, warnings = focus(
+        entry.session.id,
+        entry.agent.id,
+        nil,
+        true,
+        entry.identity,
+        entry.expected_attention and entry.agent or nil
+    )
     return focused, focus_err, agent, vim.list_extend(diagnostics, warnings or {})
 end
 
@@ -1254,6 +1359,42 @@ function M.acknowledge(target, agent_id)
         end
     end
     return false, "agent not found: " .. tostring(agent_id), nil, diagnostics
+end
+
+-- A picker selection names an exact observed transition. Do not route it
+-- through the unguarded acknowledge(target, id), which operates on the latest.
+function M.acknowledge_live(entry)
+    if scope.is_busy() then
+        return false, "session transition already in progress"
+    end
+    if type(entry) ~= "table" or not entry.identity or not entry.agent or not entry.session then
+        return false, LIVE_CHANGED
+    end
+    local item, err, _, diagnostics = resolve(entry.session.id)
+    if not item then
+        return false, err, nil, diagnostics
+    end
+    for _, agent in ipairs(all_agents(item.id, false, false, true)) do
+        if agent.id == entry.agent.id and selected_live(agent, entry.identity) then
+            local matches, messages = selected_attention(item.id, agent, entry.agent)
+            vim.list_extend(diagnostics, messages or {})
+            if not matches or agent.status ~= "done" then
+                return false, ATTENTION_CHANGED, nil, diagnostics
+            end
+            if
+                detector.acknowledge(
+                    agent.target.bufnr,
+                    true,
+                    agent.attention_key,
+                    agent.attention_token
+                )
+            then
+                return true, nil, true, diagnostics
+            end
+            return false, "agent completion could not be acknowledged", nil, diagnostics
+        end
+    end
+    return false, LIVE_CHANGED, nil, diagnostics
 end
 
 function M._focus_in_window(target, agent_id, win, identity)

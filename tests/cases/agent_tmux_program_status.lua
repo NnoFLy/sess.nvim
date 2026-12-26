@@ -275,6 +275,38 @@ local ok, err = xpcall(function()
             "a capture failure must reset the notification baseline"
         )
 
+        -- Visiting one client does not dismiss a native report. Explicit
+        -- acknowledgement, however, dismisses this exact shared occurrence.
+        local function alias_status(options)
+            return assert(detector.explain(duplicate_buf, "codex", options)).observation.state
+        end
+        fixture.equal("done", alias_status({ cache = true }))
+        local listed, list_err, entries = api.agent.list_live()
+        assert(listed, list_err)
+        local entry
+        for _, candidate in ipairs(entries) do
+            if candidate.agent.target.bufnr == first_buf then
+                entry = candidate
+                break
+            end
+        end
+        assert(entry and entry.agent.status == "done" and entry.agent.seen == true)
+        local acknowledged, ack_err, changed = api.agent.acknowledge_live(entry)
+        assert(acknowledged and changed, ack_err)
+        fixture.equal("idle", alias_status({ cache = true }))
+        fixture.equal("idle", alias_status({ cache = false, fresh = true }))
+        wait_status(first_buf, "idle", source, first_pid)
+        unavailable = true
+        wait_status(duplicate_buf, "unknown", "unknown", first_pid)
+        unavailable = false
+        wait_status(duplicate_buf, "idle", source, first_pid)
+        send("w")
+        wait_status(duplicate_buf, "working", source, first_pid)
+        send("d")
+        wait_status(duplicate_buf, "done", source, first_pid)
+        wait_status(first_buf, "done", source, first_pid)
+        assert(completion(first_buf).revision ~= first_completion.revision)
+
         -- A recycled server PID with identical pane metadata cannot inherit
         -- the prior server's completion, even if the foreground run matches.
         local generation = process.generation

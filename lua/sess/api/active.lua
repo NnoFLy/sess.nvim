@@ -77,6 +77,10 @@ local function snapshot_signature(result)
             append_signature(parts, agent.name)
             append_signature(parts, agent.info)
             append_signature(parts, agent.status)
+            append_signature(parts, agent.seen)
+            append_signature(parts, agent.state_since)
+            append_signature(parts, agent.attention_key)
+            append_signature(parts, agent.attention_token)
             append_signature(parts, agent.probe_failed)
             append_signature(parts, agent.target and agent.target.bufnr)
             append_signature(parts, agent.target and agent.target.winid)
@@ -89,6 +93,17 @@ local function snapshot_signature(result)
         append_signature(parts, diagnostic)
     end
     return table.concat(parts, "|")
+end
+
+local function stale_rows(rows)
+    local result = vim.deepcopy(rows)
+    for _, row in ipairs(result) do
+        if type(row) == "table" then
+            row.attention_key, row.attention_token, row.state_since = nil, nil, nil
+            row.seen = row.status == "done" or nil
+        end
+    end
+    return result
 end
 
 local function complete_snapshot(result)
@@ -111,7 +126,7 @@ function M.initial_snapshot()
             local session_id = session.id
             if loaded_agents[session_id] then
                 result.agents_by_id[session_id] =
-                    vim.deepcopy(cached_snapshot.agents_by_id[session_id] or {})
+                    stale_rows(cached_snapshot.agents_by_id[session_id] or {})
                 result.focused_by_id[session_id] = cached_snapshot.focused_by_id[session_id]
                 result.agents_loaded_by_id[session_id] = true
                 -- Cached rows are useful immediately but remain visibly stale
@@ -196,7 +211,7 @@ local function apply_agent_probe(result, session, previous, probe, copy_agents, 
     -- probes failed. Reusing the whole prior list would bring back closed agents.
     if stale and previous then
         result.agents_by_id[session.id] =
-            vim.deepcopy((previous.agents_by_id or {})[session.id] or {})
+            stale_rows((previous.agents_by_id or {})[session.id] or {})
         result.focused_by_id[session.id] = (previous.focused_by_id or {})[session.id]
     else
         local rows = found or {}

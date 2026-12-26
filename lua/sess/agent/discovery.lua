@@ -7,12 +7,43 @@ local program_status = require("sess.agent.program_status")
 local log = require("sess.log")
 local scope = require("sess.lifecycle.operation_scope")
 local terminal_views = require("sess.terminal.views")
+local attention = require("sess.agent.attention")
 
 local M = {}
 local editor_focused = true
+local visits_suspended = 0
+
+local function can_visit()
+    return editor_focused and visits_suspended == 0 and not scope.is_busy()
+end
 
 local function is_focused(bufnr)
-    return editor_focused and not scope.is_busy() and vim.api.nvim_get_current_buf() == bufnr
+    return can_visit() and vim.api.nvim_get_current_buf() == bufnr
+end
+
+-- A reveal can temporarily enter a window and then fail (e.g. a history
+-- view that cannot resume). Only count it after the editor confirms success.
+function M._without_visits(callback, ...)
+    visits_suspended = visits_suspended + 1
+    local result = vim.F.pack_len(pcall(callback, ...))
+    visits_suspended = visits_suspended - 1
+    if not result[1] then
+        error(result[2], 0)
+    end
+    return select(2, vim.F.unpack_len(result))
+end
+
+local function emit(pattern, data)
+    vim.schedule(function()
+        local ok, err = pcall(vim.api.nvim_exec_autocmds, "User", {
+            pattern = pattern,
+            modeline = false,
+            data = data,
+        })
+        if not ok then
+            log.warn(pattern .. ": " .. tostring(err))
+        end
+    end)
 end
 
 local function session_buffers(session_id, registered_buffers)
@@ -423,11 +454,36 @@ function M.new(probes)
     local identity_cache = {}
     local status_cache = {}
     local terminal_runs = {}
+    local tracker = probes.attention or attention.new({ clock = probes.clock })
+    local attention_aliases, pane_screens = {}, {}
+    local pane_runs, run_panes = {}, {}
+    local focused_key
     local epoch = 0
+
+    local function clear_pane_run(key)
+        pane_screens[key] = nil
+        local pane_id = run_panes[key]
+        if pane_id and pane_runs[pane_id] == key then
+            pane_runs[pane_id] = nil
+        end
+        run_panes[key] = nil
+    end
+
+    local function detach(bufnr, replacement)
+        local key = attention_aliases[bufnr]
+        if key and key ~= replacement then
+            tracker.retire_alias(bufnr)
+            if not tracker.project(key) then
+                clear_pane_run(key)
+            end
+        end
+        attention_aliases[bufnr] = replacement
+    end
 
     local function forget_status(bufnr)
         status_cache[bufnr] = nil
         terminal_runs[bufnr] = nil
+        detach(bufnr)
     end
 
     local function foreground_run(pid)
@@ -447,9 +503,10 @@ function M.new(probes)
         end
     end
 
-    local function acknowledge(bufnr, explicit)
+    local function dismiss(bufnr, explicit)
         local current = terminal_runs[bufnr]
-        local previous = current and current.last_screen
+        local history = current and current.screen_history
+        local previous = current and (history or current).last_screen
         local completed = previous and previous.state == "done"
         if completed then
             previous.state = "idle"
@@ -464,7 +521,12 @@ function M.new(probes)
             completed = true
         end
         if explicit and current and current.native_state == "done" then
-            completed = completed or not current.completion_seen
+            local completion = current.shared_completion
+            completed = completed
+                or not (current.completion_seen or (completion and completion.dismissed))
+            if completion then
+                completion.dismissed = true
+            end
             current.completion_seen = true
         end
         return completed == true
@@ -575,6 +637,9 @@ function M.new(probes)
                 if workload then
                     cached.pane_title = workload.title
                     cached.pane = workload
+                end
+                if cached.run ~= run then
+                    forget_status(bufnr)
                 end
                 cached.run = run
                 cached.had_run = run ~= nil or cached.had_run
@@ -687,7 +752,10 @@ function M.new(probes)
         end
 
         local current_pane_key = pane_key(pane)
-        if cached and (cached.pane_key ~= current_pane_key or cached.agent ~= agent) then
+        if
+            cached
+            and (cached.pane_key ~= current_pane_key or cached.agent ~= agent or cached.run ~= run)
+        then
             forget_status(bufnr)
         end
         local entry = {
@@ -718,6 +786,167 @@ function M.new(probes)
         }
         identity_cache[bufnr] = entry
         return agent, entry, false
+    end
+
+    local function attention_key(bufnr, identity, generation)
+        if
+            not identity
+            or identity.unavailable
+            or identity.probe_failed
+            or not identity.job_id
+            or not identity.run
+            or not identity.foreground
+        then
+            return nil
+        end
+        if identity.pane then
+            if generation then
+                -- The pane ID is scoped to the verified server generation,
+                -- not a Neovim buffer, client, socket alias or recycled PID.
+                return vim.json.encode({
+                    "tmux",
+                    generation,
+                    identity.pane.pane,
+                    identity.run,
+                    identity.foreground,
+                })
+            end
+        else
+            return vim.json.encode({
+                "pty",
+                bufnr,
+                identity.job_id,
+                identity.run,
+                identity.foreground,
+            })
+        end
+    end
+
+    local function current_attention_key(bufnr)
+        if not valid_terminal(bufnr) then
+            return nil
+        end
+        local _, identity = discover(bufnr, false, false)
+        local pane = identity and identity.pane
+        local generation
+        if pane then
+            local server_ok, server = call(process, "generation", pane.server)
+            local owner_ok, owner = call(process, "generation", pane.pid)
+            if server_ok and owner_ok and type(server) == "string" and type(owner) == "string" then
+                generation = server .. "|" .. owner
+            end
+        end
+        return attention_key(bufnr, identity, generation)
+    end
+
+    local function mark_seen(key, token)
+        if not tracker.mark_seen(key, token) then
+            return false
+        end
+        if probes.on_seen then
+            probes.on_seen()
+        end
+        return true
+    end
+
+    local function acknowledge(bufnr, explicit, key, token)
+        if key then
+            local selected = tracker.query(key, token)
+            if
+                attention_aliases[bufnr] ~= key
+                or not token
+                or not selected
+                or selected.state ~= "done"
+            then
+                return false
+            end
+        else
+            key = attention_aliases[bufnr]
+            local current = key and tracker.query(key)
+            token = current and current.attention_token
+        end
+        if not dismiss(bufnr, explicit) then
+            return false
+        end
+        if token then
+            tracker.mark_seen(key, token)
+        end
+        return true
+    end
+
+    local function update_focus(key)
+        if focused_key ~= key then
+            if focused_key then
+                tracker.set_focused(focused_key, false)
+            end
+            focused_key = key
+        end
+        if key then
+            local current = tracker.query(key)
+            if current and current.seen == false then
+                mark_seen(key, current.attention_token)
+            end
+            tracker.set_focused(key, true)
+        end
+    end
+
+    local function visit(bufnr, successful_focus)
+        local actual_focus = is_focused(bufnr)
+        local successful_visit = successful_focus
+            and not scope.is_busy()
+            and vim.api.nvim_get_current_buf() == bufnr
+        if not (actual_focus or successful_visit) or not valid_terminal(bufnr) then
+            update_focus(nil)
+            return false
+        end
+        local key = current_attention_key(bufnr)
+        update_focus(actual_focus and key or nil)
+        if key and successful_visit and not actual_focus then
+            local current = tracker.query(key)
+            if current and current.seen == false then
+                mark_seen(key, current.attention_token)
+            end
+        end
+        return dismiss(bufnr, false)
+    end
+
+    local function project(value, key)
+        local fields = key and not value.stale and not value.probe_failed and tracker.query(key)
+        value.attention_key = fields and fields.attention_key or nil
+        value.attention_token = fields and fields.state == value.state and fields.attention_token
+            or nil
+        value.state_since = value.attention_token and fields.state_since or nil
+        value.seen = nil
+        if value.state == "done" then
+            value.seen = not (value.attention_token and fields.seen == false)
+        end
+    end
+
+    local function observe(bufnr, key, focused, current, value, ambiguous)
+        if not key then
+            return
+        end
+        detach(bufnr, key)
+        local native = current.lane == current.native_source
+        local previous = tracker.query(key)
+        local observation = {
+            alias = bufnr,
+            source = (current.lane or "screen") .. ":" .. current.clears,
+            state = value.state,
+            revision = native and current.completion_revision or nil,
+            focused = focused,
+            stale = value.stale or value.probe_failed or ambiguous,
+            ambiguous = ambiguous or value.rule_region == "osc_title" or value.source == "fallback",
+        }
+        local _, notice = tracker.observe(key, observation)
+        if notice and probes.on_attention then
+            probes.on_attention(key, notice, bufnr)
+        elseif focused and previous and previous.seen == false then
+            local selected = tracker.query(key, previous.attention_token)
+            if selected and selected.seen and probes.on_seen then
+                probes.on_seen()
+            end
+        end
     end
 
     local function snapshot(bufnr)
@@ -1041,7 +1270,7 @@ function M.new(probes)
         return value, {}, title
     end
 
-    local function run_status(bufnr, name, identity, sample)
+    local function run_status(bufnr, name, identity, sample, verified_key)
         local job = identity and identity.job_id
         local pane = identity and identity.pane_key
         local run = identity and identity.run
@@ -1059,6 +1288,7 @@ function M.new(probes)
         -- No new sample is available to arbitrate. Keep the prior run history
         -- so recovery cannot turn an already acknowledged completion into a new one.
         if pane and not sample and same_run then
+            current.shared_completion = nil
             return current
         end
         local program
@@ -1067,6 +1297,7 @@ function M.new(probes)
                 state = sample.trusted and sample.native or nil,
                 clears = sample.clears,
                 completion_revision = sample.completion_revision,
+                shared_completion = verified_key and sample.trusted and sample.completion or nil,
                 run_key = sample.run_key,
                 diagnostic = sample.native_diagnostic,
             }
@@ -1111,6 +1342,15 @@ function M.new(probes)
                 current.last_screen = nil
             end
         end
+        local shared_completion = program and program.shared_completion
+        if
+            shared_completion
+            and shared_completion.dismissed ~= (current.completion_seen == true)
+        then
+            current.completion_seen = shared_completion.dismissed
+            status_cache[bufnr] = nil
+        end
+        current.shared_completion = shared_completion
         local native_diagnostic = program and program.diagnostic
         if current.native_diagnostic ~= native_diagnostic then
             current.native_diagnostic = native_diagnostic
@@ -1127,7 +1367,14 @@ function M.new(probes)
         local sample, tick, tick_diagnostics, title
         local live_pane = pane and pane.endpoint and type(terminal.pane_sample) == "function"
         if live_pane then
-            local ok, value = call(terminal, "pane_sample", pane, run, identity.foreground)
+            local ok, value = call(
+                terminal,
+                "pane_sample",
+                pane,
+                run,
+                identity.foreground,
+                options and options.fresh
+            )
             sample = ok and value or nil
             tick = sample and sample.revision
             title = sample and sample.title
@@ -1143,11 +1390,73 @@ function M.new(probes)
             title = pane_title or title
         end
         local job_id = identity and identity.job_id
-        local current = run_status(bufnr, name, identity, sample)
-        if current.classifier ~= name then
-            current.classifier = name
-            current.last_screen = nil
-            current.work = nil
+        local generation = sample and sample.verified_generation
+        local key = attention_key(bufnr, identity, generation)
+        local current = run_status(bufnr, name, identity, sample, key)
+        if generation and identity and not identity.probe_failed then
+            -- The slot identifies which aliases to retire on a replacement.
+            -- Only the generation-bearing key above identifies the live run.
+            local pane_id = vim.json.encode({ pane.server, pane.pane })
+            local past = pane_runs[pane_id]
+            if past and past ~= key then
+                -- Every client of this pane has now left the old foreground
+                -- run, not just the client which happened to sample it first.
+                tracker.retire(past)
+                clear_pane_run(past)
+            end
+            if key then
+                pane_runs[pane_id], run_panes[key] = key, pane_id
+            end
+        end
+        -- A transient pane capture failure suspends, rather than replaying,
+        -- the previous transition if the verified foreground still matches.
+        local prior_key = attention_aliases[bufnr]
+        local unresolved = not key and prior_key and identity and identity.run
+        if key or not unresolved then
+            detach(bufnr, key)
+        end
+        local allow_dismissal = not options or options.observe_focus ~= false
+        local focused = false
+        if can_visit() then
+            local live_buf = vim.api.nvim_get_current_buf()
+            focused = live_buf == bufnr
+                or (pane and key ~= nil and key == current_attention_key(live_buf))
+            if key and not focused and focused_key == key then
+                update_focus(nil)
+            end
+        end
+
+        -- Two clients of the same pane share screen work/completion evidence
+        -- as well as attention; a second client might first see a quiet grid.
+        local history = current
+        if
+            pane
+            and key
+            and name == identity.foreground
+            and not (options and options.integration)
+        then
+            history = pane_screens[key]
+            if not history then
+                history = { clears = current.clears }
+                pane_screens[key] = history
+            elseif history.clears ~= current.clears then
+                history = { clears = current.clears }
+                pane_screens[key] = history
+            end
+            history.native_source = current.native_source
+            history.completion_seen = current.completion_seen
+        end
+        if unresolved and current.screen_history then
+            -- Capture failure can retain a last-good status for display, but
+            -- must not alter another live alias's inference history.
+            history = vim.deepcopy(current.screen_history)
+        else
+            current.screen_history = history ~= current and history or nil
+        end
+        if history.classifier ~= name then
+            history.classifier = name
+            history.last_screen = nil
+            history.work = nil
         end
         local cached = status_cache[bufnr]
         if
@@ -1159,11 +1468,28 @@ function M.new(probes)
             and cached.job_id == job_id
             and cached.changedtick == tick
             and cached.title == title
+            and cached.attention_key == key
+            and cached.history == history
+            and (
+                not cached.value.attention_token or tracker.query(key, cached.value.attention_token)
+            )
         then
-            if is_focused(bufnr) then
-                acknowledge(bufnr)
+            local value = cached.value
+            if focused and key then
+                update_focus(key)
             end
-            return cached.value, cached.screen, true
+            if focused and allow_dismissal then
+                dismiss(bufnr, false)
+            elseif
+                history.last_screen
+                and history.last_screen.state == "idle"
+                and value.source == "screen"
+                and value.state == "done"
+            then
+                value.state = "idle"
+            end
+            project(value, key)
+            return value, cached.screen, true
         end
 
         local screen, snapshot_diagnostics
@@ -1204,7 +1530,11 @@ function M.new(probes)
             )
         local native = (not live_pane or sample) and current.native_state or nil
         local value =
-            arbitrate(screen_result, probe_diagnostics, options, current, revision, native)
+            arbitrate(screen_result, probe_diagnostics, options, history, revision, native)
+        if current.lane ~= history.lane then
+            current.lane_epoch = (current.lane_epoch or 0) + 1
+            current.lane = history.lane
+        end
         local native_lane = current.lane == current.native_source
         value.status_epoch = current.epoch
         value.completion = {
@@ -1213,28 +1543,45 @@ function M.new(probes)
             -- Keep the underlying revision even if a dialog masks its state.
             revision = native_lane and current.completion_revision or nil,
         }
+        -- Observe the completion before the existing focused-screen
+        -- dismissal. Native status is never dismissed merely by visiting.
+        -- A registration's override or another manifest is not evidence
+        -- about the shared foreground run. It should not reset other clients.
+        local view_only = current.lane == "integration"
+            or (key and value.source == "screen" and name ~= identity.foreground)
+        if view_only then
+            detach(bufnr)
+            key = nil
+        else
+            observe(bufnr, key or (unresolved and prior_key), focused, current, value, not key)
+        end
+        if focused and key then
+            update_focus(key)
+        end
         if
-            value.state == "done"
+            focused
+            and allow_dismissal
+            and value.state == "done"
             and (value.source == "screen" or value.source == "stale")
-            and is_focused(bufnr)
         then
-            acknowledge(bufnr)
+            dismiss(bufnr, false)
             value.state = "idle"
         end
+        project(value, key)
 
         -- Integration observations are authoritative for this call only. They
         -- must never become the last-good screen observation, since doing so
         -- would make a later failed screen probe report integration state as
         -- stale screen data.
         if is_screen_observation(value) and not value.stale and not value.skip_state_update then
-            current.last_screen = copy_observation(value)
+            history.last_screen = copy_observation(value)
         elseif
             screen_result
             and not screen_result.skip_state_update
             and not value.probe_failed
             and value.source ~= "integration"
         then
-            current.last_screen = nil
+            history.last_screen = nil
         end
         local screen_summary = {
             changedtick = type(screen) == "table" and screen.changedtick or tick,
@@ -1260,6 +1607,8 @@ function M.new(probes)
                 job_id = job_id,
                 changedtick = effective_tick,
                 title = title,
+                attention_key = key,
+                history = history,
                 value = value,
                 screen = screen_summary,
             }
@@ -1276,6 +1625,10 @@ function M.new(probes)
             id = "terminal:" .. bufnr,
             name = agent,
             status = observation.state,
+            seen = observation.seen,
+            state_since = observation.state_since,
+            attention_key = observation.attention_key,
+            attention_token = observation.attention_token,
             source = observation.source,
             authority = observation.authority,
             stale = observation.stale == true,
@@ -1297,13 +1650,14 @@ function M.new(probes)
         return result
     end
 
+    local selection_evidence
     local function explain(bufnr, name, options)
         options = options or {}
         if not valid_terminal(bufnr) then
             return nil, { "terminal target is unavailable or its job is no longer running" }
         end
         local agent, identity, identity_cached =
-            discover(bufnr, true, options.target_validated == true)
+            discover(bufnr, not options.fresh, options.target_validated == true)
         if not agent then
             local diagnostics = vim.deepcopy(identity and identity.diagnostics or {})
             if #diagnostics == 0 then
@@ -1369,10 +1723,11 @@ function M.new(probes)
             screen = screen_summary,
             cache = { identity = identity_cached == true, status = status_cached },
             diagnostics = diagnostics,
+            selection = options.fresh and selection_evidence(identity) or nil,
         }
     end
 
-    local function selection_evidence(identity)
+    selection_evidence = function(identity)
         if not identity or identity.unavailable then
             return nil
         end
@@ -1407,6 +1762,11 @@ function M.new(probes)
 
     return {
         acknowledge = acknowledge,
+        visit = visit,
+        forget = function(bufnr)
+            identity_cache[bufnr] = nil
+            forget_status(bufnr)
+        end,
         identify = process.identify,
         explain = explain,
         current_selection = function(bufnr)
@@ -1474,21 +1834,30 @@ function M.new(probes)
     }
 end
 
-local default = M.new()
-function M.acknowledge(bufnr, explicit)
-    if default.acknowledge(bufnr, explicit ~= false) then
-        vim.schedule(function()
-            local ok, err = pcall(vim.api.nvim_exec_autocmds, "User", {
-                pattern = "SessAgentCompletionSeen",
-                modeline = false,
-            })
-            if not ok then
-                log.warn("SessAgentCompletionSeen: " .. tostring(err))
-            end
-        end)
+local function completion_seen()
+    emit("SessAgentCompletionSeen")
+end
+
+local default = M.new({
+    attention = attention.default,
+    on_seen = completion_seen,
+    on_attention = function(key, token, bufnr)
+        emit("SessAgentAttention", { attention_key = key, attention_token = token, bufnr = bufnr })
+    end,
+})
+
+function M.acknowledge(bufnr, explicit, key, token)
+    if default.acknowledge(bufnr, explicit ~= false, key, token) then
+        completion_seen()
         return true
     end
     return false
+end
+
+function M.visit(bufnr, successful_focus)
+    if default.visit(bufnr, successful_focus) then
+        completion_seen()
+    end
 end
 M.identify = default.identify
 M.terminal_agent = default.terminal_agent
@@ -1509,10 +1878,16 @@ vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter", "FocusGained", "FocusLost"
         if event.event == "FocusLost" or event.event == "FocusGained" then
             editor_focused = event.event == "FocusGained"
         end
-        local buf = vim.api.nvim_get_current_buf()
-        if is_focused(buf) then
-            M.acknowledge(buf, false)
+        if not scope.is_busy() and visits_suspended == 0 then
+            M.visit(vim.api.nvim_get_current_buf())
         end
+    end,
+})
+
+vim.api.nvim_create_autocmd({ "TermOpen", "TermClose", "BufWipeout" }, {
+    group = vim.api.nvim_create_augroup("sess-agent-attention-liveness", { clear = true }),
+    callback = function(event)
+        default.forget(event.buf)
     end,
 })
 

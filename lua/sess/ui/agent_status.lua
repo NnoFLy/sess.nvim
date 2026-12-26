@@ -53,13 +53,31 @@ local function fits(text, width)
     return width == nil or display.display_width(text) <= width
 end
 
-local function elapsed_minutes(agent)
+local function finite_ms(value)
+    return type(value) == "number" and value >= 0 and value < math.huge
+end
+
+function M.elapsed_minutes(agent, now)
+    if type(agent) ~= "table" then
+        return nil
+    end
+    if agent.state_since ~= nil then
+        if finite_ms(agent.state_since) and finite_ms(now) and now >= agent.state_since then
+            return math.floor((now - agent.state_since) / 60000)
+        end
+        return nil
+    end
     local value = agent.elapsed_minutes
-    return type(value) == "number" and value >= 0 and value < math.huge and math.floor(value) or nil
+    return finite_ms(value) and math.floor(value) or nil
+end
+
+function M.age_label(agent, now)
+    local minutes = M.elapsed_minutes(agent, now)
+    return minutes and string.format(" %dm", minutes) or nil
 end
 
 --- Format only the status column. The caller budgets space for identity and other columns.
---- Optional snapshot fields: seen (explicitly seen completion) and elapsed_minutes (already measured).
+--- `attention_now` and the snapshot's `state_since` share a monotonic millisecond clock.
 function M.parts(agent, opts, width)
     if type(agent) ~= "table" then
         return {}
@@ -83,12 +101,9 @@ function M.parts(agent, opts, width)
     local text = opts.style ~= "compact" and fits(full, width) and full or marker
     local role = seen and "done_seen" or state
     local parts = { { text = text, highlight = highlight(role, opts), state = state } }
-    local minutes = text == full and elapsed_minutes(agent)
-    if minutes then
-        local age = string.format(" %dm", minutes)
-        if fits(text .. age, width) then
-            parts[2] = { text = age, highlight = highlight("idle", opts), omit_priority = 1 }
-        end
+    local age = text == full and M.age_label(agent, opts.attention_now)
+    if age and fits(text .. age, width) then
+        parts[2] = { text = age, highlight = highlight("idle", opts), omit_priority = 1 }
     end
     return parts
 end
@@ -100,7 +115,7 @@ end
 local state_priority = { blocked = 5, done = 4, working = 3, idle = 2, unknown = 1 }
 
 local function priority(state, seen)
-    -- Explicitly unseen is stronger than unspecified, which still counts in cycle 1.
+    -- Explicitly unseen wins when a workload has more than one visible row.
     return state_priority[state] * 3
         + (state == "done" and (seen == false and 2 or seen == true and 0 or 1) or 0)
 end
@@ -134,7 +149,7 @@ function M.counts(agents)
 
     local function count(entry)
         counts[entry.state] = counts[entry.state] + 1
-        if entry.state == "done" and entry.seen ~= true then
+        if entry.state == "done" and entry.seen == false then
             counts.unseen_done = counts.unseen_done + 1
         end
     end
@@ -257,9 +272,17 @@ function M.details(explanation, opts)
     add("Evidence", evidence)
     add("Last observation", opts.observed_at)
     add("Reason", reason)
-    local minutes = elapsed_minutes(explanation)
-    if minutes then
-        add("Time in state", string.format("%dm", minutes))
+    local age_source = opts.agent or explanation
+    local state = M.state(explanation)
+    local age_labels = {
+        blocked = "Time waiting",
+        working = "Time working",
+        done = "Time since completion",
+    }
+    local minutes = M.state(age_source) == state
+        and M.elapsed_minutes(age_source, opts.attention_now)
+    if minutes and age_labels[state] then
+        add(age_labels[state], string.format("%dm", minutes))
     end
     return lines
 end

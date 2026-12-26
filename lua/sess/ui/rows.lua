@@ -498,6 +498,7 @@ local function active_tab_row(tab, agent, parent, options, last)
     })
     row.session_id = parent.session_id
     row.agent_id = agent and agent.id
+    row.agent = agent
     row.agent_live_identity = agent and agent.live_identity
     row.agent_terminal_target = agent and agent.terminal_target
     row.agent_name = agent and agent.name
@@ -567,6 +568,9 @@ local function layout_children(rows, children, options)
                 for part_index, piece in ipairs(status) do
                     if part_index > 1 then
                         piece.omit_priority = 3 -- elapsed time yields before other optional info
+                        if child.agent.state_since ~= nil then
+                            row.attention_age_index = #parts + 1
+                        end
                     end
                     parts[#parts + 1] = piece
                 end
@@ -587,7 +591,39 @@ local function layout_children(rows, children, options)
         child.name.ellipsis = options.symbols.ellipsis
         row.display_parts = display.fit_parts(parts, width)
         row.display = parts_text(row.display_parts)
+        local age = row.attention_age_index
+        if age and row.display_parts[age].text == "" then
+            row.attention_age_index = nil
+        end
     end
+end
+
+--- Reformat only age parts of an already-laid-out view, optionally within a row range.
+--- Once a label stops fitting it cannot become shorter on a monotonic clock.
+function M.retime_active(rows, now, width, first, last)
+    local updated, has_labels
+    for index = first or 1, last or #rows do
+        local row = rows[index]
+        local age = row.attention_age_index
+        if age then
+            local old = row.display_parts[age].text
+            local label = agent_status.age_label(row.agent, now) or ""
+            if label ~= old then
+                local added_width = display.display_width(label) - display.display_width(old)
+                if width and display.display_width(row.display) + added_width > width then
+                    label = ""
+                end
+                updated = updated or vim.list_slice(rows)
+                local next_row = vim.deepcopy(row)
+                next_row.display_parts[age].text = label
+                next_row.display = parts_text(next_row.display_parts)
+                next_row.attention_age_index = label ~= "" and age or nil
+                updated[index] = next_row
+            end
+            has_labels = has_labels or label ~= ""
+        end
+    end
+    return updated, has_labels == true
 end
 
 --- Build active session headers and conditional tab and agent children.

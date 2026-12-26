@@ -1,9 +1,9 @@
 local log = require("sess.log")
 
-return function(query)
+return function(query_or_opts)
     if not pcall(require, "telescope") then
         log.error(
-            "The Sess picker requires telescope.nvim; direct :Sess commands and the sidebar do not"
+            "The Sess picker requires telescope.nvim; non-picker :Sess commands and the sidebar do not"
         )
         return false
     end
@@ -15,6 +15,8 @@ return function(query)
         )
         return false
     end
-    picker.sess({ default_text = query })
+    local opts = type(query_or_opts) == "table" and query_or_opts
+        or { default_text = query_or_opts }
+    picker.sess(opts)
     return true
 end

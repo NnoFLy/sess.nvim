@@ -7,12 +7,22 @@ local rows = require("sess.ui.rows")
 local status = require("sess.ui.agent_status")
 local session = { id = "project", metadata = { name = "project%界", cwd = "/some/long/project" } }
 local agents = {
-    { id = "block", name = "codex", status = "blocked", target = { bufnr = 3 } },
+    {
+        id = "block",
+        name = "codex",
+        status = "blocked",
+        target = { bufnr = 3 },
+        state_since = 1000,
+    },
     { id = "block", name = "codex", status = "blocked", target = { bufnr = 3 } },
     {
         id = "done",
         name = "very long name",
         status = "done",
+        seen = false,
+        attention_key = "live",
+        attention_token = 1,
+        live_identity = { bufnr = 42 },
         info = "optional",
         elapsed_minutes = 2,
     },
@@ -97,6 +107,15 @@ for index, agent in ipairs({
 end
 
 assert(expanded[5].display:find("2m", 1, true))
+local ages = vim.deepcopy(view)
+ages.agents_by_id.project[3].state_since = 1000
+local aged = rows.build_active(ages, vim.tbl_extend("force", opts, { attention_now = 541000 }))
+assert(aged[5].display:find("9m", 1, true))
+local retimed, has_labels =
+    rows.retime_active({ aged[5] }, 601000, display.display_width(aged[5].display))
+assert(retimed and not has_labels and not retimed[1].attention_age_index)
+assert(retimed[1].display:find("optional", 1, true))
+assert(not retimed[1].display:find("10m", 1, true))
 opts.available_width = 43
 local medium = build(opts)
 assert(medium[5].display:find("very long name", 1, true))
@@ -152,22 +171,39 @@ fixture.equal(nil, unavailable[4].agent_id) -- Even an exact buffer cannot verif
 fixture.equal("unavailable", unavailable[#unavailable].agent_id)
 view.agents_by_id.project = agents
 
--- Inspect a non-current agent without focusing/acknowledging it. Help displays
--- the default key and differentiates Inspect from the current-session focus action.
+-- Explicit actions on a verified parked agent use the same availability and
+-- captured identity as the picker. Inspect itself must not focus the agent.
+agents[1].live_identity = { bufnr = 3 }
 api.state.active = function()
     return { session }
 end
 api.active.initial_snapshot = function()
     return view
 end
+local polls = 0
 api.active.snapshot_async = function(done)
+    polls = polls + 1
     done(view)
 end
+local clock = require("sess.ui.attention_clock")
+local now, subscriber = 1000, nil
+clock.now = function()
+    return now
+end
+clock.subscribe = function(callback)
+    assert(not subscriber)
+    subscriber = callback
+    return function()
+        fixture.equal(callback, subscriber)
+        subscriber = nil
+    end
+end
 local explains = 0
-api.agent.explain = function(id, agent)
+api.agent.explain = function(id, agent, identity)
     explains = explains + 1
     fixture.equal(session.id, id)
     fixture.equal("block", agent)
+    fixture.equal({ bufnr = 3 }, identity)
     return true,
         nil,
         {
@@ -183,14 +219,27 @@ api.agent.focus = function()
     error("Inspect focused an agent")
 end
 api.agent._reveal = api.agent.focus
+local focus_calls = 0
+api.agent.focus_live = function(entry)
+    focus_calls = focus_calls + 1
+    fixture.equal(session.id, entry.session.id)
+    fixture.equal("block", entry.agent.id)
+    fixture.equal({ bufnr = 3 }, entry.identity)
+    fixture.equal(false, entry.expected_attention)
+    return false, "focus cancelled"
+end
 local sidebar = require("sess.ui.sidebar")
 sidebar.configure({
     mode = "agents",
+    width = 48,
     active_expand = "all",
     refresh_interval = 60000,
 }, false)
+fixture.equal("a", require("sess.api.opts").get().sidebar.keymaps.acknowledge)
+fixture.equal("", vim.fn.maparg("a", "n"))
 fixture.equal("", vim.fn.maparg("i", "n"))
 assert(sidebar.open())
+fixture.equal(1, vim.fn.maparg("a", "n", false, true).buffer)
 local win, buf = vim.api.nvim_get_current_win(), vim.api.nvim_get_current_buf()
 local function lookup(fragment)
     for index, line in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
@@ -208,10 +257,23 @@ end
 assert(not lookup("Agent evidence unavailable"))
 assert(lookup("codex"))
 vim.api.nvim_win_set_cursor(win, { lookup("codex"), 0 })
+assert(lookup("needs input 0m"))
+local polls_before_tick = polls
+local changedtick = vim.api.nvim_buf_get_changedtick(buf)
+now = 60999
+subscriber(now)
+fixture.equal(changedtick, vim.api.nvim_buf_get_changedtick(buf))
+now = 61000
+subscriber(now)
+assert(lookup("needs input 1m"))
+fixture.equal(lookup("codex"), vim.api.nvim_win_get_cursor(win)[1])
+fixture.equal(polls_before_tick, polls)
 key("?")
 local help = current_text()
-assert(help:match("i +Inspect agent status and evidence"), help)
-assert(help:find("agent session is not current", 1, true), help)
+local available = assert(help:match("AVAILABLE(.-)UNAVAILABLE"), help)
+assert(available:match("i +Inspect\n"), help)
+assert(available:match("<C%-O> +Focus\n") or available:match("<C%-o> +Focus\n"), help)
+assert(not help:find("agent session is not current", 1, true), help)
 key("q")
 fixture.equal(0, explains)
 local cursor = vim.api.nvim_win_get_cursor(win)
@@ -243,14 +305,34 @@ local details = current_text()
 assert(details:find("Agent: codex", 1, true))
 assert(details:find("Session: project%界", 1, true))
 assert(details:find("Status: needs input", 1, true))
+assert(details:find("Time waiting: 1m", 1, true))
 assert(details:find("Evidence: terminal screen estimate", 1, true))
 assert(not details:find("private output", 1, true))
 assert(not details:find("raw prompt", 1, true))
 key("<Esc>")
 fixture.equal(win, vim.api.nvim_get_current_win())
 fixture.equal(cursor, vim.api.nvim_win_get_cursor(win))
+fixture.equal(0, focus_calls)
+key("<C-o>")
+key("<CR>")
+fixture.equal(2, focus_calls)
+
+vim.api.nvim_win_set_cursor(win, { assert(lookup("one")), 0 })
+key("?")
+local missing_proof = current_text()
+assert(missing_proof:find("Agent terminal has no verified live identity", 1, true))
+local unavailable = assert(missing_proof:match("UNAVAILABLE(.*)"))
+assert(unavailable:match("i +Inspect\n"))
+assert(unavailable:find("Focus", 1, true))
+key("q")
+assert(not key("i"))
+key("<C-o>")
+fixture.equal(1, explains)
+fixture.equal(2, focus_calls)
+vim.api.nvim_win_set_cursor(win, cursor)
 local next_agents = vim.deepcopy(agents)
 next_agents[4].status = "done"
+next_agents[4].seen = false
 view = vim.tbl_extend("force", view, { agents_by_id = { project = next_agents } })
 assert(sidebar.refresh())
 assert(vim.wait(1000, function()
@@ -266,3 +348,77 @@ local header_help = current_text()
 assert(header_help:find("select an agent row", 1, true))
 key("q")
 fixture.equal(1, explains)
+
+-- A new completion can arrive before the view refreshes. The mapping must send
+-- the displayed transition and captured identity rather than targeting the new one.
+local ack_calls = 0
+api.agent.acknowledge_live = function(entry)
+    ack_calls = ack_calls + 1
+    fixture.equal("done", entry.agent.id)
+    fixture.equal("live", entry.agent.attention_key)
+    fixture.equal(1, entry.agent.attention_token)
+    fixture.equal({ bufnr = 42 }, entry.identity)
+    return false, "completion changed"
+end
+next_agents[3].attention_token = 2
+vim.api.nvim_win_set_cursor(win, { assert(lookup("very long name")), 0 })
+key("?")
+assert(current_text():match("a +Acknowledge"))
+key("q")
+key("a")
+fixture.equal(1, ack_calls)
+assert(lookup("◇ 2"))
+
+-- A folded row leaves no time label to tick; expansion restores the latest age.
+key("<Tab>")
+assert(not subscriber and not lookup("codex"))
+key("<Tab>")
+assert(subscriber and lookup("needs input 1m"))
+
+-- Keep an age-bearing row rendered but scroll it out of the viewport.
+for index = 1, 80 do
+    next_agents[#next_agents + 1] =
+        { id = "filler" .. index, name = "filler-" .. index, status = "idle" }
+end
+assert(sidebar.refresh())
+local function scroll_to(fragment)
+    vim.api.nvim_win_set_cursor(win, { assert(lookup(fragment)), 0 })
+    vim.api.nvim_win_call(win, function()
+        vim.cmd.normal({ args = { "zt" }, bang = true })
+    end)
+    vim.api.nvim_exec_autocmds("WinScrolled", { pattern = tostring(win) })
+end
+local polls_before_scroll = polls
+scroll_to("filler-40")
+assert(vim.fn.line("w0", win) > lookup("codex"))
+assert(not subscriber and lookup("needs input 1m"))
+now = 121000
+scroll_to("codex")
+assert(subscriber and lookup("needs input 2m"))
+fixture.equal(polls_before_scroll, polls)
+assert(require("sess.editor").protected(function()
+    assert(not subscriber)
+    now = 181000
+    return true
+end))
+assert(subscriber and lookup("needs input 3m"))
+
+-- Changing tabs drops the old subscription, then attaches the visible view.
+local left = false
+vim.api.nvim_create_autocmd("TabLeave", {
+    once = true,
+    callback = function()
+        left = true
+        assert(not subscriber)
+    end,
+})
+local polls_before_tab = polls
+now = 241000
+vim.cmd.tabnew()
+assert(left and subscriber and lookup("needs input 4m"))
+vim.cmd.tabclose()
+assert(subscriber and lookup("needs input 4m"))
+fixture.equal(polls_before_tab, polls)
+assert(sidebar.close())
+assert(not subscriber)
+fixture.equal("", vim.fn.maparg("a", "n"))

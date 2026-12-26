@@ -243,6 +243,106 @@ status("idle", "terminal-osc")
 request("z")
 status("done", "terminal-osc")
 
+-- Guarded actions compare the completion occurrence, not merely the terminal.
+local agent_id = "terminal:" .. buf
+local function live_done()
+    local ok, err, entries = api.agent.list_live()
+    assert(ok, err)
+    for _, entry in ipairs(entries) do
+        if entry.session.id == session.id and entry.agent.id == agent_id then
+            fixture.equal("done", entry.agent.status)
+            assert(entry.agent.attention_key and entry.agent.attention_token)
+            entry.expected_attention = true
+            return entry
+        end
+    end
+    error("expected the live native completion")
+end
+local function next_completion()
+    local revision = completion().revision
+    request("z") -- working and done arrive without a poll between them.
+    assert(vim.wait(1000, function()
+        local state = require("sess.agent.program_status").direct_status(buf, job, "codex", run)
+        return state and state.state == "done" and state.completion_revision > revision
+    end, 10))
+end
+
+sidebar.close()
+vim.api.nvim_win_set_buf(win, placeholder)
+request("w")
+status("working", "terminal-osc")
+request("d")
+status("done", "terminal-osc")
+local old = live_done()
+assert(old.agent.seen == false and old.agent.state_since)
+next_completion()
+local ok_stale, stale_err = api.agent.acknowledge_live(old)
+assert(not ok_stale and stale_err:find("attention changed", 1, true))
+local latest = live_done()
+fixture.equal(old.agent.attention_key, latest.agent.attention_key)
+assert(latest.agent.attention_token ~= old.agent.attention_token and latest.agent.seen == false)
+assert(not api.agent.focus_live(old))
+fixture.equal(placeholder, vim.api.nvim_get_current_buf())
+
+-- Failed explicit acknowledgement must leave the selected result unread.
+local original_ack = detector.acknowledge
+detector.acknowledge = function()
+    return false
+end
+local ok_failed, failed_err = api.agent.acknowledge_live(latest)
+detector.acknowledge = original_ack
+assert(not ok_failed and failed_err:find("could not be acknowledged", 1, true))
+fixture.equal(false, live_done().agent.seen)
+
+-- A parked terminal remains selectable, but a stale target must not load a
+-- session. A cancelled load or new completion during load must not reveal it.
+local runtime = require("sess.state")
+local sessions = require("sess.api.session")
+local _, _, other = sessions.create(fixture.directory("other"))
+local previous_buf = vim.api.nvim_get_current_buf()
+assert(previous_buf ~= buf)
+local saved_view = runtime.get_view(session.id)
+runtime.set_view(session.id, { buffers = { [buf] = true } })
+runtime.set_current_session(other)
+local original_load, attempts = sessions.load, 0
+sessions.load = function()
+    attempts = attempts + 1
+    return false, "cancelled by fixture"
+end
+assert(not api.agent.focus_live(old))
+fixture.equal(0, attempts)
+local ok_cancelled, cancelled_err = api.agent.focus_live(latest)
+assert(not ok_cancelled and cancelled_err == "cancelled by fixture")
+fixture.equal(1, attempts)
+fixture.equal(false, live_done().agent.seen)
+sessions.load = function()
+    attempts = attempts + 1
+    runtime.set_current_session(session)
+    next_completion()
+    return true
+end
+assert(not api.agent.focus_live(latest))
+sessions.load = original_load
+runtime.set_view(session.id, saved_view)
+fixture.equal(2, attempts)
+fixture.equal(previous_buf, vim.api.nvim_get_current_buf())
+latest = live_done()
+assert(latest.agent.seen == false)
+
+local entered, enter_err, entered_agent = api.agent.focus_live(latest)
+assert(entered, enter_err)
+assert(entered_agent.status == "done" and entered_agent.seen == true)
+status("done", "terminal-osc")
+local read = live_done()
+fixture.equal(latest.agent.attention_token, read.agent.attention_token)
+fixture.equal(latest.agent.state_since, read.agent.state_since)
+fixture.equal(true, read.agent.seen)
+assert(api.agent.focus(session.id, agent_id)) -- Already focused, native remains done.
+assert(not api.agent.focus_live(latest), "navigation skips seen done even with the same token")
+local ok_ack, ack_err, changed_live = api.agent.acknowledge_live(read)
+assert(ok_ack and changed_live, ack_err)
+status("idle", "terminal-osc")
+
 vim.api.nvim_chan_send(job, "x")
 assert(vim.wait(1000, function()
     return not process.foreground_agent(pid)

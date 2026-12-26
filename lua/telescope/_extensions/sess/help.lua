@@ -223,14 +223,20 @@ local function shared(label, ...)
 end
 
 M.inspect_key = "<C-o>"
+M.acknowledge_key = "<C-a>"
 
-local function inspect_row(mappings, options, provider, value)
-    local available = provider.can_inspect and provider.can_inspect(value)
-    local row = shared(available and "Inspect agent status" or "Inspect agent status (unavailable)")
-    if available and help_key(options) ~= M.inspect_key then
+local function attention_row(mappings, options, action, key, configurable)
+    local row =
+        shared(action.available and action.label or (action.label .. " (" .. action.reason .. ")"))
+    if action.available and (not configurable or help_key(options) ~= key) then
         for _, mode in ipairs({ "i", "n" }) do
-            if not mappings or not mappings[mode] or mappings[mode][M.inspect_key] == nil then
-                row[mode] = { M.inspect_key }
+            if
+                not configurable
+                or not mappings
+                or not mappings[mode]
+                or mappings[mode][key] == nil
+            then
+                row[mode] = { key }
             end
         end
     end
@@ -240,7 +246,13 @@ end
 local function action_rows(kind, mappings, options, value, context, provider)
     local rows = {}
     if provider and context ~= "ws" then
-        rows[1] = shared(provider.action, "<CR>")
+        local agent_actions = (context == "agent" or provider.can_inspect)
+            and require("sess.ui.attention").actions(
+                value and (value.agent_entry or (context == "agent" and value.data))
+            )
+        rows[1] = context == "agent"
+                and attention_row(mappings, options, agent_actions.focus, "<CR>")
+            or shared(provider.action, "<CR>")
         if context == "mark" then
             rows[2] = value
                     and value.provider == "mark"
@@ -254,8 +266,11 @@ local function action_rows(kind, mappings, options, value, context, provider)
             rows[2] = shared("Remove selected worktree (confirm)", "<C-d>")
             rows[3] = shared("Refresh Git worktrees and branches", "<C-r>")
         end
-        if provider.can_inspect then
-            rows[#rows + 1] = inspect_row(mappings, options, provider, value)
+        if agent_actions then
+            rows[#rows + 1] =
+                attention_row(mappings, options, agent_actions.inspect, M.inspect_key, true)
+            rows[#rows + 1] =
+                attention_row(mappings, options, agent_actions.acknowledge, M.acknowledge_key, true)
         end
         return rows
     end
@@ -398,12 +413,14 @@ function M.lines(kind, mappings, options, value, width, context, provider)
             "  e.g. agent=pi status=working",
         })
     end
-    append_section(shortcut_lines("Contexts", {
-        shared("Next context", "<Tab>"),
-        shared("Previous context", "<S-Tab>"),
-        shared("Return to Sessions if query is empty", "<BS>"),
-    }, width))
-    lines[#lines + 1] = "  Prefixes: " .. table.concat(query.prefixes(), "  ")
+    if not (options and options.attention) then
+        append_section(shortcut_lines("Contexts", {
+            shared("Next context", "<Tab>"),
+            shared("Previous context", "<S-Tab>"),
+            shared("Return to Sessions if query is empty", "<BS>"),
+        }, width))
+        lines[#lines + 1] = "  Prefixes: " .. table.concat(query.prefixes(), "  ")
+    end
 
     local picker_keys = { shared("Clear query", "<C-u>") }
     for _, binding in ipairs({
