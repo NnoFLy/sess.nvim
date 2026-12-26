@@ -415,8 +415,33 @@ program's directory instead of the shell's and cannot report remote paths.
 | Reconnect to a running terminal | Run `:Sess term:` for running terminals across saved sessions. Select a terminal and press `<Enter>`. |
 | Browse output without sending input | Press `Ctrl-\ Ctrl-N` in the running terminal. Press `i` in the live scrollback to return to input. |
 
-In Terminals, `<C-d>` removes a persistent terminal owned by the current
-session after confirmation. This stops its workload and removes its history.
+Terminals starts with running persistent panes and this Neovim's running
+built-in terminal jobs across saved sessions. **Show completed** adds a separate
+list of verified retained persistent terminals, not ended built-in jobs. It
+honors the picker's command, session and path filters. In the sidebar, `<C-g>`
+shows or hides completed results for the selected session; they are listed
+separately from live tabs and agents. A result can be `exit 0`, a nonzero exit, a signal,
+or `completed (result unavailable)`. An unavailable result does not mean
+success. The workload result,
+the view (attached, detached, scrollback or history), and any agent status are
+separate facts. A finished agent turn does not mean its process exited.
+
+In Telescope's Terminals picker, `<C-e>` shows or hides completed results
+without clearing the query, `<C-]>` opens contextual actions, and `<C-o>` shows
+metadata without reading output. A selected live persistent terminal has a
+cancellable asynchronous output preview; a completed terminal's preview is
+metadata only. Press `<Enter>` on a completed result to open its retained
+output read-only without loading its session, attaching a client, or restarting
+the command. A result can still be listed if its output is unavailable.
+
+Use contextual help for **Inspect**, **Browse output**, **Stop** and **Remove**.
+Browse output opens a read-only snapshot for a running persistent terminal.
+Stop asks for confirmation (default Cancel) and keeps history. Standalone
+Remove is unavailable when tmux cannot prove the exact workload identity;
+contextual help explains why. The existing `<C-d>` Remove shortcut, where
+configured, does not bypass this check: a rejected Remove neither prompts nor
+stops the workload. Separately confirmed whole-session deletion and terminal
+cleanup are unchanged.
 
 When browsing from the live terminal with `Ctrl-\ Ctrl-N` or wheel-up, Sess
 starts at the captured cursor and keeps its screen row where possible.
@@ -475,7 +500,7 @@ native sidebar work without Telescope. To apply custom picker settings from
 | Prefix | Results | `<Enter>` |
 | --- | --- | --- |
 | `ss:` (default) | Sessions | Load the session or open the selected directory |
-| `term:` | Running terminals across saved sessions | Attach to the terminal |
+| `term:` | Running terminals across saved sessions by default | Focus or attach to a live terminal; open read-only history for an opted-in completed result |
 | `ws:` | Saved directory workspaces or matching directories | Switch to the selected workspace |
 | `trash:` | Deleted snapshots | Restore the snapshot without loading it |
 | `agent:` | Live terminal agents | Focus the agent's terminal |

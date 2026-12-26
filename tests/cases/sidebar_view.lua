@@ -126,7 +126,7 @@ end
 assert(not text:find("<C-s>", 1, true))
 assert(not text:find("Assign mark", 1, true))
 assert(not text:find("Clear assigned mark", 1, true))
-assert(text:find("cursor is not on a session/agent row", 1, true))
+assert(text:find("cursor is not on a session, agent, or terminal row", 1, true))
 local capture = require("sess.editor").capture()
 assert(not capture.buffers[buf] and not capture.buffers[help_buf])
 assert(vim.api.nvim_win_get_height(help_win) < vim.api.nvim_buf_line_count(help_buf))

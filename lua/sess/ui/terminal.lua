@@ -1,29 +1,107 @@
 local log = require("sess.log")
-local terminals = require("sess.terminal.operations")
-local api = require("sess.api")
+local workload = require("sess.ui.workload_status")
 
-local M = {}
-
-local function status(record)
-    if record.running then
-        return "running"
-    elseif record.signal then
-        return "signal " .. record.signal
-    elseif record.status then
-        return "exit " .. record.status
-    end
-    return "completed"
-end
+local M = { details = workload.details }
 
 local function label(record)
-    local detail = record.command and ("  " .. record.command) or ""
-    return record.id:sub(1, 8) .. detail .. "  " .. status(record)
+    local entry = { kind = "persistent", terminal = record }
+    return (workload.terminal_name(entry) or "Terminal") .. "  " .. workload.label(entry)
+end
+
+local function verified(entry)
+    if
+        type(entry) ~= "table"
+        or type(entry.session) ~= "table"
+        or type(entry.session.id) ~= "string"
+        or type(entry.terminal) ~= "table"
+        or type(entry.terminal.running) ~= "boolean"
+        or type(entry.proof) ~= "table"
+        or entry.proof.owner ~= entry.session.id
+        or type(entry.proof.identity) ~= "table"
+        or type(entry.proof.identity.dev) ~= "number"
+        or type(entry.proof.identity.ino) ~= "number"
+    then
+        return false
+    end
+    local record, proof = entry.terminal, entry.proof
+    if entry.kind == "persistent" then
+        return record.owner == proof.owner
+            and type(record.id) == "string"
+            and vim.deep_equal(record, proof.terminal)
+    end
+    return entry.kind == "builtin"
+        and record.running
+        and type(entry.buf) == "number"
+        and type(entry.job) == "number"
+        and entry.buf == proof.buf
+        and entry.job == proof.job
+end
+
+--- Describe actions from the inventory snapshot alone; do not probe during rendering.
+--- The result is ordered and also keyed by action ID.
+function M.actions(entry)
+    local reason = not verified(entry)
+            and "terminal selection proof is missing or invalid; refresh and reselect the terminal"
+        or nil
+    local persistent = type(entry) == "table" and entry.kind == "persistent"
+    local running = not reason and entry.terminal.running
+    local result = {}
+    local function add(id, text, unavailable)
+        local why = reason or unavailable
+        local item = {
+            id = id,
+            label = text,
+            available = why == nil,
+            reason = why,
+            default = (id == "open" or id == "history") and why == nil,
+        }
+        result[#result + 1] = item
+        result[id] = item
+    end
+    add(
+        "open",
+        persistent and "Focus/Attach" or "Focus",
+        not running and "use Open retained history for completed persistent terminals" or nil
+    )
+    add("inspect", "Inspect")
+    add(
+        "browse",
+        "Browse output",
+        (not persistent or not running) and "only running persistent terminals can browse output"
+            or nil
+    )
+    add(
+        "stop",
+        "Stop",
+        (not persistent or not running) and "only running persistent terminals can be stopped"
+            or nil
+    )
+    add(
+        "history",
+        "Open retained history",
+        (not persistent or running) and "only completed persistent terminals have retained history"
+            or nil
+    )
+    local remove_reason
+    if not persistent then
+        remove_reason = "only persistent terminals can be removed"
+    elseif entry.can_remove ~= true then
+        remove_reason = entry.remove_unavailable_reason
+            or "cannot verify terminal workload identity for Remove; history was kept"
+    end
+    add("remove", "Remove", remove_reason)
+    return result
+end
+
+function M.action(entry, id)
+    return M.actions(entry)[id]
 end
 
 local function confirm(action, record)
     if action == "stop" then
         return vim.fn.confirm(
-            "Stop this persistent terminal workload?\n" .. label(record),
+            "Stop this persistent terminal workload?\nIts retained history is kept.\n"
+                .. label(record),
             "&Stop\n&Cancel",
             2
         ) == 1
@@ -36,7 +114,7 @@ local function confirm(action, record)
 end
 
 function M.confirm_session(request)
-    local name = request.session.metadata.name
+    local name = workload.session_name(request.session) or "this session"
     local message, choice =
         ("Stop persistent terminal workloads and unload %s?"):format(name), "&Stop"
     if request.operation == "delete" then
@@ -75,7 +153,7 @@ function M.create(ctx)
             split = mods.split ~= "" and mods.split or nil,
         }
     end
-    local ok, err, _, diagnostics = terminals.create(ctx.raw, placement)
+    local ok, err, _, diagnostics = require("sess.terminal.operations").create(ctx.raw, placement)
     log.diagnostics(diagnostics)
     if not ok then
         log.error(err)
@@ -83,8 +161,37 @@ function M.create(ctx)
     return ok
 end
 
+--- Execute an explicit action. Inspection returns metadata lines without focusing or reading output.
+function M.execute(entry, id)
+    local action = type(id) == "string" and M.action(entry, id) or nil
+    if not action then
+        return false, "unknown terminal action"
+    elseif not action.available then
+        return false, action.reason
+    end
+    local terminal = require("sess.api").terminal
+    if id == "inspect" then
+        local ok, err, _, diagnostics = terminal.available(entry)
+        if not ok then
+            return false, err, nil, diagnostics
+        end
+        return true, nil, M.details(entry), diagnostics
+    elseif id == "open" then
+        return terminal.open(entry)
+    elseif id == "browse" then
+        return terminal.browse(entry)
+    elseif id == "history" then
+        return terminal.open_history(entry)
+    elseif id == "stop" then
+        return terminal.stop(entry, confirm)
+    elseif id == "remove" then
+        return terminal.remove(entry, confirm)
+    end
+end
+
+-- Compatibility for callers already passing legacy entries to remove.
 function M.remove(entry)
-    return api.terminal.remove(entry, confirm)
+    return require("sess.api").terminal.remove(entry, confirm)
 end
 
 return M

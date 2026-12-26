@@ -55,6 +55,9 @@ local defaults = {
             focus_agent = "<C-o>",
             inspect = "i",
             acknowledge = "a",
+            show_completed = "<C-g>",
+            browse_output = "gb",
+            stop_terminal = "gS",
             help = "?",
             close = "q",
             close_alt = "<Esc>",
@@ -87,6 +90,27 @@ local function validate_marks(marks)
         end
     end
     return true
+end
+
+-- A new implicit shortcut must not replace or delay an existing custom key.
+local function preserve_sidebar_keymaps(merged, explicit)
+    if type(merged) ~= "table" or type(explicit) ~= "table" then
+        return
+    end
+    for _, name in ipairs({ "show_completed", "browse_output", "stop_terminal" }) do
+        if explicit[name] == nil then
+            local default = vim.keycode(defaults.sidebar.keymaps[name])
+            for _, value in pairs(explicit) do
+                if type(value) == "string" and value ~= "" then
+                    local key = vim.keycode(value)
+                    if key and (vim.startswith(default, key) or vim.startswith(key, default)) then
+                        merged[name] = false
+                        break
+                    end
+                end
+            end
+        end
+    end
 end
 
 local function validate_sidebar_keymaps(sidebar)
@@ -352,6 +376,9 @@ function M.setup(user_opts)
         return false, marks_err
     end
 
+    if type(candidate.sidebar) == "table" and type(user_opts.sidebar) == "table" then
+        preserve_sidebar_keymaps(candidate.sidebar.keymaps, user_opts.sidebar.keymaps)
+    end
     local valid_sidebar, sidebar_err = validate_sidebar(candidate.sidebar)
     if not valid_sidebar then
         return false, sidebar_err

@@ -2,6 +2,7 @@ local M = {}
 
 local actions = require("telescope._extensions.sess.actions")
 local query = require("sess.ui.picker_query")
+local terminals = require("sess.ui.terminal")
 local headings = vim.api.nvim_create_namespace("sess_telescope_help")
 
 local descriptors = {
@@ -224,6 +225,23 @@ end
 
 M.inspect_key = "<C-o>"
 M.acknowledge_key = "<C-a>"
+M.completed_key = "<C-e>"
+M.terminal_actions_key = "<C-]>"
+
+function M.term_binding(mappings, options, mode, key)
+    local mode_mappings = mappings and mappings[mode]
+    return help_key(options) ~= key and not (mode_mappings and mode_mappings[key] ~= nil)
+end
+
+local function terminal_shortcut(mappings, options, label, key)
+    local result = shared(label)
+    for _, mode in ipairs({ "i", "n" }) do
+        if M.term_binding(mappings, options, mode, key) then
+            result[mode] = { key }
+        end
+    end
+    return result
+end
 
 local function attention_row(mappings, options, action, key, configurable)
     local row =
@@ -245,6 +263,39 @@ end
 
 local function action_rows(kind, mappings, options, value, context, provider)
     local rows = {}
+    if context == "term" then
+        local data = value and value.data
+        local bindings = { open = "<CR>", history = "<CR>", remove = "<C-d>" }
+        local has_action = false
+        for _, action in ipairs(terminals.actions(data)) do
+            if action.available then
+                has_action = true
+                if action.id == "inspect" then
+                    rows[#rows + 1] =
+                        terminal_shortcut(mappings, options, action.label, M.inspect_key)
+                else
+                    rows[#rows + 1] = shared(action.label, bindings[action.id])
+                end
+            elseif data and data.kind == "persistent" and action.id == "remove" then
+                rows[#rows + 1] = shared(action.label .. " (" .. action.reason .. ")")
+            end
+        end
+        if has_action then
+            rows[#rows + 1] =
+                terminal_shortcut(mappings, options, "Terminal actions", M.terminal_actions_key)
+        end
+        if data and (not data.terminal or data.terminal.running ~= false) then
+            rows[#rows + 1] = shared("Refresh selected terminal directory", "<C-r>")
+        end
+        local visibility = options and options.show_completed and "Hide completed"
+            or "Show completed"
+        rows[#rows + 1] = terminal_shortcut(mappings, options, visibility, M.completed_key)
+        if value and value.agent_entry then
+            local action = require("sess.ui.attention").actions(value.agent_entry).acknowledge
+            rows[#rows + 1] = attention_row(mappings, options, action, M.acknowledge_key, true)
+        end
+        return rows
+    end
     if provider and context ~= "ws" then
         local agent_actions = (context == "agent" or provider.can_inspect)
             and require("sess.ui.attention").actions(
@@ -259,9 +310,6 @@ local function action_rows(kind, mappings, options, value, context, provider)
                     and value.data
                     and shared("Clear selected mark (confirm)", "<C-d>")
                 or shared("Clear selected mark (unavailable)")
-        elseif context == "term" then
-            rows[2] = shared("Refresh selected terminal directory", "<C-r>")
-            rows[3] = shared("Remove current-session persistent terminal (confirm)", "<C-d>")
         elseif context == "wt" then
             rows[2] = shared("Remove selected worktree (confirm)", "<C-d>")
             rows[3] = shared("Refresh Git worktrees and branches", "<C-r>")
@@ -395,7 +443,9 @@ function M.lines(kind, mappings, options, value, width, context, provider)
 
     if context == "term" and value and value.provider == "term" and value.data and provider then
         local details = { "Selected terminal" }
-        for _, line in ipairs(provider.details(value.data, value.reported_directory)) do
+        for _, line in
+            ipairs(provider.details(value.data, value.reported_directory, value.agent_entry))
+        do
             details[#details + 1] = "  " .. line
         end
         details[#details + 1] = ""
@@ -566,6 +616,7 @@ local function show_popup(prompt_bufnr, title, lines, section_headings, max_widt
     for _, key in ipairs({ "q", "<Esc>" }) do
         vim.keymap.set({ "n", "i" }, key, dismiss, { buffer = buf, silent = true, nowait = true })
     end
+    return popup
 end
 
 function M.show(prompt_bufnr, kind, mappings, options, context, provider, value)
@@ -585,10 +636,36 @@ function M.show(prompt_bufnr, kind, mappings, options, context, provider, value)
     show_popup(prompt_bufnr, title, lines, section_headings, max_width)
 end
 
-function M.show_inspect(prompt_bufnr, lines)
+function M.show_terminal_actions(prompt_bufnr, descriptors, choose)
+    local lines, choices = {}, {}
+    for _, action in ipairs(descriptors) do
+        if action.available then
+            lines[#lines + 1], choices[#choices + 1] = action.label, action.id
+        end
+    end
+    if #choices == 0 then
+        return
+    end
+    local popup = show_popup(
+        prompt_bufnr,
+        "Terminal actions",
+        lines,
+        {},
+        math.min(68, math.max(1, vim.o.columns - 4))
+    )
+    vim.keymap.set("n", "<CR>", function()
+        local choice = choices[vim.api.nvim_win_get_cursor(popup.win)[1]]
+        close_popup(prompt_bufnr, true)
+        if choice then
+            choose(choice)
+        end
+    end, { buffer = popup.buf, silent = true, nowait = true })
+end
+
+function M.show_inspect(prompt_bufnr, lines, title)
     show_popup(
         prompt_bufnr,
-        "Inspect agent status",
+        title or "Inspect agent status",
         lines,
         {},
         math.min(68, math.max(1, vim.o.columns - 4))

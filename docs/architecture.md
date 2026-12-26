@@ -127,13 +127,35 @@ validates the confirmed identities and rejects newly discovered targets. An
 attach failure after creation returns the terminal identity for reopening.
 The UI never owns the tmux lifecycle.
 
-`terminal/inventory.lua` builds the live picker rows on demand. It joins
-store-scoped tmux discovery to saved session IDs and finds built-in jobs in
+`terminal/inventory.lua` builds rows on demand. It joins store-scoped tmux
+metadata to verified saved session owners and finds running built-in jobs in
 the current layout or an in-memory session view. It excludes managed tmux
-client and history buffers from the built-in results. Selecting a row from
-another session uses the normal session-load path, then revalidates the
-target before opening it. Neither the picker nor the live inventory keeps a
-terminal registry. Sess queries recovery records separately.
+client and history buffers from the built-in results. The default is live
+only; `completed = true` includes verified retained persistent records, and
+`session = target` narrows discovery to one catalog owner. Incomplete discovery
+emits diagnostics alongside usable results. The inventory reads no pane
+output and keeps no terminal registry. Recovery records are queried separately.
+
+`ui/workload_status.lua` formats reported exit status or signal without
+inventing a result when neither was reported. Workload, view, and agent state
+are independent. `ui/terminal.lua` describes action eligibility from the
+listed snapshot and shares action labels and confirmations across UI adapters.
+Inspect revalidates the entry and formats metadata without capturing output.
+
+Listed entries preserve proof of the owner's session incarnation and pane
+identity (or built-in buffer and job). Operations recheck the selected
+workload's state and PID, including after confirmation under the creation
+lock. These checks do not prove exact workload identity for standalone
+Remove: tmux can omit a dead pane's PID, and same-pane, same-second
+replacements can report identical results. When exact identity cannot be
+proved, Remove fails before confirmation or Stop. Separately confirmed
+whole-session deletion and terminal cleanup are unchanged. A stale
+selection must be refreshed, not redirected by name or
+converted into a different action. Opening a live target in another session
+uses the normal load path and revalidates afterward. Browsing live output and
+opening completed history capture and recheck the original target before
+showing a standalone read-only snapshot; neither loads the owner, attaches a
+client, nor starts a job. Capture failure does not invalidate a known result.
 
 `terminal/stop.lua` validates the pane process against its tmux parent and OS
 process-session ID. On Linux, process descriptors pin signal targets across PID
@@ -156,8 +178,8 @@ launch nonce, and last known directory, but no terminal output or command
 text. Sess records terminals before launch and can restore them only after
 tmux confirms a running pane. Attached views record directory changes. A
 tmux pane-exit hook in the session retires normally completed terminals even
-without an attached editor. Stop, Remove, and deletion persist intent before
-touching tmux.
+without an attached editor. Stop and whole-session deletion persist intent
+before touching tmux.
 
 Before opening live views on session activation, Sess checks for records
 from a prior boot on the same host. Under the catalog lock, it checks for a
@@ -319,8 +341,10 @@ availability without sourcing the Vimscript snapshot or entering lifecycle code.
 The preview uses Telescope's private nofile scratch buffer, and Telescope owns
 its cleanup with the picker. Agent hydration is shown as loading or stale; a
 preview error is content in the pane and never prevents picker filtering or
-refresh. The persistent-terminal provider captures asynchronously using the
-running pane's server-side identity guard. Changing selection or context, or
+refresh. Completed terminal previews show metadata only; opening retained
+history is a separate read-only action. For a selected live persistent
+terminal, the provider captures output asynchronously using the running
+pane's server-side identity guard. Changing selection or context, or
 closing the picker, cancels the outstanding capture. A reply is ignored if
 its preview buffer is no longer current. If only the active session generation
 changed, the preview reports that it is unavailable instead of displaying the

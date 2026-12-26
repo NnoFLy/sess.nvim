@@ -11,6 +11,7 @@ local finders = require("telescope._extensions.sess.finders")
 local search = require("telescope._extensions.sess.search")
 local actions = require("telescope._extensions.sess.actions")
 local attention = require("sess.ui.attention")
+local terminals = require("sess.ui.terminal")
 local attention_display = require("telescope._extensions.sess.attention_display")
 local help = require("telescope._extensions.sess.help")
 local preview = require("telescope._extensions.sess.preview")
@@ -154,9 +155,11 @@ local function with_group_sorting(base)
                 or -1
         end
         local score = base.scoring_function(self, prompt, ordinal, entry, ...)
-        if entry and entry.workspace_group and score >= 0 then
+        local group = entry
+            and (entry.terminal_group or entry.workspace_group and entry.workspace_group.rank)
+        if group and score >= 0 then
             -- Preserve relevance within a group, but never let scores cross groups.
-            return entry.workspace_group.rank - 1 / (1 + score)
+            return group - 1 / (1 + score)
         end
         return score
     end
@@ -200,6 +203,8 @@ local function make_picker(opts)
     local finder_cancel
     local previous_finder_snapshot
     local terminal_listing, terminal_cancel, terminal_redraw_pending
+    local show_completed = false
+    local terminal_reselect, terminal_preview_paused
     local agent_listing, agent_refresh_pending
     local agent_refresh_timer, cancel_session_agent_refresh
     local hydration_close_autocmds = {}
@@ -659,8 +664,11 @@ local function make_picker(opts)
         end
         if context_key() == "term" then
             if not terminal_listing then
+                local listing_opts = (show_completed or opts.session ~= nil)
+                        and { completed = show_completed, session = opts.session }
+                    or nil
                 terminal_listing, terminal_cancel =
-                    providers.terminal_listing(schedule_terminal_redraw)
+                    providers.terminal_listing(schedule_terminal_redraw, listing_opts)
                 agent_listing = agent_listing or providers.agent_listing()
                 providers.associate_terminals(terminal_listing, agent_listing)
             end
@@ -752,7 +760,9 @@ local function make_picker(opts)
             picker.sorting_strategy = "ascending"
             picker.selection_strategy = "reset"
             picker.scroller = worktree_scroller
-        elseif workspace_groups.enabled(context_key()) then
+        elseif
+            workspace_groups.enabled(context_key()) or (context_key() == "term" and show_completed)
+        then
             picker.sorting_strategy = "ascending"
             picker.selection_strategy = regular_selection
             picker.scroller = worktree_scroller
@@ -792,6 +802,7 @@ local function make_picker(opts)
     end
 
     local function set_context(index, prompt, rewrite_query)
+        terminal_reselect = nil
         local preserve_literal = rewrite_query
             or (picker._sess_literal_prompt ~= nil and not pending_context_prefix(prompt))
         actions.cancel_action(picker)
@@ -864,7 +875,26 @@ local function make_picker(opts)
                 if context_key() == "ws" then
                     parts[#parts + 1] = "<CR> Switch"
                 elseif context_key() == "term" then
-                    parts[#parts + 1] = "<C-r> Refresh dir"
+                    local value = picker and selected_value()
+                    if
+                        value
+                        and value.data
+                        and value.data.terminal
+                        and value.data.terminal.running
+                    then
+                        parts[#parts + 1] = "<C-r> Refresh dir"
+                    end
+                    if
+                        help.term_binding(
+                            mappings,
+                            help_options,
+                            mode:sub(1, 1) == "i" and "i" or "n",
+                            help.completed_key
+                        )
+                    then
+                        parts[#parts + 1] = help.completed_key
+                            .. (show_completed and " Hide completed" or " Show completed")
+                    end
                 end
                 if not attention_only then
                     parts[#parts + 1] = path_mode and "<Tab> complete path" or "<Tab> contexts"
@@ -881,6 +911,9 @@ local function make_picker(opts)
     end
     picker_opts.on_input_filter_cb = function(prompt)
         actions.clear_transient_action_status(picker)
+        if terminal_reselect and prompt ~= terminal_reselect.prompt then
+            terminal_reselect = nil
+        end
         local next_context, rest = pending_context_prefix(prompt)
         if next_context then
             trimming_prefix_space = rest == ""
@@ -1014,6 +1047,178 @@ local function make_picker(opts)
         return pending_context_prefix(current_line()) or picker._sess_action_pending
     end
 
+    local function capture_layout_buffers()
+        local buffers = {}
+        local function track(buf)
+            if buf and vim.api.nvim_buf_is_valid(buf) then
+                local options = vim.bo[buf]
+                if
+                    not options.buflisted
+                    and (options.buftype == "nofile" or options.buftype == "prompt")
+                then
+                    buffers[#buffers + 1] = buf
+                end
+            end
+        end
+        local layout = picker.layout or {}
+        for _, name in ipairs({ "prompt", "results", "preview" }) do
+            local window = layout[name]
+            if window then
+                track(window.bufnr)
+                local border = window.border and window.border.winid
+                if border and vim.api.nvim_win_is_valid(border) then
+                    track(vim.api.nvim_win_get_buf(border))
+                end
+            end
+        end
+        return buffers
+    end
+
+    local function close_after_terminal_action(buf, buffers)
+        local detached = not picker_is_alive()
+        if detached then
+            if action_state.get_current_picker(buf) ~= picker then
+                return
+            end
+            -- An owner switch can unmount the floats without executing
+            -- Telescope's close action. Its cache needs a live prompt window.
+            picker.cache_picker = false
+        end
+        telescope_actions.close(buf)
+        if detached then
+            -- Telescope's unmount skips invalid windows. Dispose only this
+            -- layout's now-hidden and still transient scratch buffers.
+            for _, scratch in ipairs(buffers) do
+                if vim.api.nvim_buf_is_valid(scratch) and #vim.fn.win_findbuf(scratch) == 0 then
+                    local options = vim.bo[scratch]
+                    if
+                        not options.buflisted
+                        and (options.buftype == "nofile" or options.buftype == "prompt")
+                    then
+                        pcall(vim.api.nvim_buf_delete, scratch, { force = true })
+                    end
+                end
+            end
+        end
+    end
+
+    local function perform_terminal_action(buf, value, id, enters_view)
+        local data = value.data
+        local layout_buffers = enters_view and capture_layout_buffers()
+        local destination, ok, err, _, diagnostics
+        local function execute()
+            ok, err, _, diagnostics = terminals.execute(data, id)
+            destination = vim.api.nvim_get_current_win()
+        end
+        local origin = picker.original_win_id
+        local called, exception = pcall(function()
+            if enters_view and origin then
+                if not vim.api.nvim_win_is_valid(origin) then
+                    ok, err = false, "the picker origin window closed; reopen the terminal picker"
+                    return
+                end
+                -- An action must open views relative to the editor, not in the
+                -- prompt float. Keep the picker alive on a revalidation failure.
+                vim.api.nvim_win_call(origin, execute)
+            else
+                execute()
+            end
+        end)
+        picker._sess_action_pending = false
+        terminal_preview_paused = false
+        if not called then
+            ok, err = false, exception
+        end
+        log.diagnostics(diagnostics)
+        if not ok then
+            log.error(err)
+            if picker_is_alive() then
+                -- A refresh can automatically select a replacement or a
+                -- newly completed row. Do not treat that as user selection.
+                terminal_reselect = { prompt = current_line() }
+                preview.invalidate(picker)
+                refresh_view(terminal_reselect.prompt)
+                picker._sess_action_status = "Failed: " .. vim.fn.strtrans(tostring(err))
+            elseif enters_view then
+                close_after_terminal_action(buf, layout_buffers)
+            end
+        elseif enters_view then
+            close_after_terminal_action(buf, layout_buffers)
+            if destination and vim.api.nvim_win_is_valid(destination) then
+                vim.api.nvim_set_current_win(destination)
+            end
+        elseif picker_is_alive() then
+            if id == "inspect" then
+                help.show_inspect(
+                    buf,
+                    providers.by_key.term.details(data, value.reported_directory, value.agent_entry),
+                    "Inspect terminal"
+                )
+            else
+                refresh_view(current_line())
+            end
+        end
+    end
+
+    local function run_terminal_action(buf, value, id)
+        local data = value and value.data
+        if not data or action_blocked() then
+            return
+        end
+        if terminal_reselect then
+            picker._sess_action_status =
+                "Failed: reselect a terminal (<C-n>/<C-p>) or edit the query"
+            return
+        end
+        local action = terminals.action(data, id)
+        if not action or not action.available then
+            if id == "remove" and action and data.kind == "persistent" then
+                log.error(action.reason)
+            end
+            return
+        end
+
+        picker._sess_action_pending = true
+        local enters_view = id == "open" or id == "history" or id == "browse"
+        if not enters_view then
+            return perform_terminal_action(buf, value, id, false)
+        end
+        -- Telescope queues buffer swaps while rendering a preview. Let already
+        -- scheduled swaps finish while the windows still exist, and prevent
+        -- newer preview work from racing an owner switch that closes them.
+        terminal_preview_paused = true
+        preview.invalidate(picker)
+        local prompt, generation = current_line(), context_generation
+        vim.schedule(function()
+            if
+                picker_is_alive()
+                and generation == context_generation
+                and prompt == current_line()
+            then
+                perform_terminal_action(buf, value, id, true)
+            else
+                picker._sess_action_pending = false
+                terminal_preview_paused = false
+            end
+        end)
+    end
+
+    local function toggle_completed()
+        if action_blocked() then
+            return
+        end
+        show_completed = not show_completed
+        help_options.show_completed = show_completed
+        apply_sorting()
+        preview.invalidate(picker)
+        if not refresh_view(current_line()) then
+            show_completed = not show_completed
+            help_options.show_completed = show_completed
+            invalidate_terminal_listing()
+            apply_sorting()
+        end
+    end
+
     local function activate(buf)
         local value = selected_value()
         if not value then
@@ -1045,6 +1250,14 @@ local function make_picker(opts)
             end
             log.error(failure or "selected session changed")
             return refresh_view(current_line())
+        end
+        if context_key() == "term" then
+            for _, action in ipairs(terminals.actions(value.data)) do
+                if action.default then
+                    return run_terminal_action(buf, value, action.id)
+                end
+            end
+            return
         end
         if context_key() == "agent" then
             local action = attention.actions(value.data).focus
@@ -1150,7 +1363,9 @@ local function make_picker(opts)
             if key ~= inspect_key and mode_mappings[inspect_key] == nil then
                 common[inspect_key] = function(buf)
                     local provider = providers.by_key[context_key()]
-                    if provider and provider.can_inspect then
+                    if context_key() == "term" then
+                        run_terminal_action(buf, selected_value(), "inspect")
+                    elseif provider and provider.can_inspect then
                         local value = not action_blocked() and selected_value()
                         local action = attention.actions(value and value.agent_entry).inspect
                         if provider.can_inspect(value) and action.available then
@@ -1161,11 +1376,49 @@ local function make_picker(opts)
                     end
                 end
             end
+            if help.term_binding(mappings, help_options, mode, help.completed_key) then
+                common[help.completed_key] = function()
+                    if context_key() == "term" then
+                        toggle_completed()
+                    else
+                        vim.api.nvim_feedkeys(vim.keycode(help.completed_key), "in", false)
+                    end
+                end
+            end
+            if help.term_binding(mappings, help_options, mode, help.terminal_actions_key) then
+                common[help.terminal_actions_key] = function(buf)
+                    if context_key() ~= "term" then
+                        return vim.api.nvim_feedkeys(
+                            vim.keycode(help.terminal_actions_key),
+                            "in",
+                            false
+                        )
+                    end
+                    local value = not action_blocked() and selected_value()
+                    if not value then
+                        return
+                    end
+                    local prompt, generation = current_line(), context_generation
+                    help.show_terminal_actions(buf, terminals.actions(value.data), function(id)
+                        -- The menu belongs to the original snapshot, even if a
+                        -- directory/agent redraw refreshed the Telescope rows.
+                        if
+                            picker_is_alive()
+                            and context_generation == generation
+                            and current_line() == prompt
+                        then
+                            run_terminal_action(buf, value, id)
+                        end
+                    end)
+                end
+            end
             local acknowledge_key = help.acknowledge_key
             if key ~= acknowledge_key and mode_mappings[acknowledge_key] == nil then
                 common[acknowledge_key] = function()
                     local provider = providers.by_key[context_key()]
-                    if not (provider and provider.can_inspect) then
+                    if
+                        not (provider and (provider.can_inspect or provider.can_acknowledge_agent))
+                    then
                         vim.api.nvim_feedkeys(vim.keycode(acknowledge_key), "in", false)
                     elseif not action_blocked() then
                         local value = selected_value()
@@ -1197,14 +1450,32 @@ local function make_picker(opts)
                     vim.api.nvim_feedkeys(vim.keycode("<C-r>"), "in", false)
                 end
             end
-            for binding, move in pairs({
+            local navigation = {
                 ["<C-n>"] = telescope_actions.move_selection_next,
                 ["<C-p>"] = telescope_actions.move_selection_previous,
-            }) do
+            }
+            local telescope_defaults = require("telescope.config").values.default_mappings or {}
+            for _, binding in ipairs({ "<Up>", "<Down>", "j", "k", "gg", "G", "H", "M", "L" }) do
+                local move = telescope_defaults[mode] and telescope_defaults[mode][binding]
+                if mode_mappings[binding] == nil and key ~= binding and vim.is_callable(move) then
+                    navigation[binding] = move
+                end
+            end
+            for binding, move in pairs(navigation) do
                 common[binding] = function(buf)
                     if allows_mapping(binding) and mode_mappings[binding] ~= nil then
                         if not pending_context_prefix(current_line()) then
                             return session_action(mode, binding, buf)
+                        end
+                    elseif terminal_reselect then
+                        local before = selection.current_key(picker)
+                        move(buf)
+                        if
+                            not picker._sess_pending_selection_restore
+                            and not vim.deep_equal(selection.current_key(picker), before)
+                        then
+                            terminal_reselect = nil
+                            picker._sess_action_status = nil
                         end
                     else
                         return move(buf)
@@ -1225,26 +1496,7 @@ local function make_picker(opts)
                         refresh_view(current_line())
                     end
                 elseif context_key() == "term" then
-                    local value = selected_value()
-                    local data = value and value.data
-                    local current = api.state.current()
-                    if
-                        data
-                        and data.kind == "persistent"
-                        and current
-                        and data.session.id == current.id
-                    then
-                        picker._sess_action_pending = true
-                        local ok, err, _, diagnostics = require("sess.ui.terminal").remove(data)
-                        picker._sess_action_pending = false
-                        log.diagnostics(diagnostics)
-                        if not ok then
-                            log.error(err)
-                        end
-                        if picker_is_alive() then
-                            refresh_view(current_line())
-                        end
-                    end
+                    run_terminal_action(buf, selected_value(), "remove")
                 end
             end
             for binding, callback in pairs(common) do
@@ -1319,6 +1571,14 @@ local function make_picker(opts)
         picker_opts.previewer = false
     end
     picker = pickers.new(picker_opts)
+    if type(picker.refresh_previewer) == "function" then
+        local refresh_previewer = picker.refresh_previewer
+        picker.refresh_previewer = function(self)
+            if not terminal_preview_paused then
+                return refresh_previewer(self)
+            end
+        end
+    end
     update_attention_display, stop_attention_display =
         attention_display.attach(picker, picker_is_alive)
     picker._sess_update_attention_display = update_attention_display

@@ -116,7 +116,11 @@ local terminal_job = vim.fn.jobstart({
     first_dir,
 }, { term = true, cwd = first_dir })
 assert(terminal_job > 0)
-wait_row("3:  ./")
+assert(vim.wait(1000, function()
+    local _, terminal_row = row("3:  ./")
+    return terminal_row and terminal_row:find("running  attached", 1, true) ~= nil
+end))
+assert(not row("Built-in terminal"), "an existing terminal tab must not get a duplicate row")
 fixture.equal(" ./", tabline.tab_name(terminal_tab))
 local supports_directory = vim.fn.exists("##TermRequest") == 1
 vim.fn.chansend(terminal_job, "report a different directory with the same basename\n")
@@ -127,7 +131,7 @@ vim.fn.chansend(terminal_job, "report launch directory\n")
 if supports_directory then
     assert(vim.wait(1000, function()
         local _, launch_row = row("3:  ./")
-        return launch_row and vim.endswith(launch_row, "3:  ./")
+        return launch_row and not launch_row:find("/elsewhere/one", 1, true)
     end))
 end
 vim.fn.chansend(terminal_job, "Build %#Demo#\n")
@@ -137,6 +141,13 @@ if supports_directory then
     local cwd = vim.fn.getcwd()
     vim.fn.chansend(terminal_job, "report\n")
     wait_row("3: Build %#Demo#  /hint dir")
+    assert(vim.wait(1000, function()
+        return act("i", "3: Build %#Demo#")
+    end))
+    local details = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+    assert(vim.list_contains(details, "SESS TERMINAL DETAILS"))
+    assert(vim.list_contains(details, "Directory: /hint dir"))
+    assert(vim.fn.maparg("q", "n", false, true).callback())
     fixture.equal(cwd, vim.fn.getcwd())
 end
 rename("3: Build %#Demo#", "Build tab")
@@ -159,7 +170,7 @@ local _, terminal_row = wait_row("3: build-agent")
 local _, duplicate_row = wait_row("4: build-agent")
 assert(terminal_row:find("working", 1, true) and duplicate_row:find("working", 1, true))
 if supports_directory then
-    assert(vim.endswith(terminal_row, "  /hint dir") and vim.endswith(duplicate_row, "  /hint dir"))
+    assert(terminal_row:find("  /hint dir", 1, true) and duplicate_row:find("  /hint dir", 1, true))
 end
 vim.api.nvim_set_current_tabpage(terminal_tab)
 local original_explain, original_focus = api.agent.explain, api.agent._focus_in_window

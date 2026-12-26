@@ -53,7 +53,7 @@ function M.columns(items, options, prefix)
     local ellipsis = vim.o.ambiwidth == "double" and "." or symbols.ellipsis
     local max_name, max_context, max_detail, marker_width = 0, 0, 0, 0
     local max_metadata, pin_width = 0, 0
-    local max_status, compact_status, max_owner = 0, 0, 0
+    local max_status, compact_status, max_owner, group_width, workload_width = 0, 0, 0, 0, 0
     local formatted = {}
     local width = math.max(0, options.available_width or vim.o.columns)
     local prefix_width = display.display_width(prefix or "")
@@ -66,6 +66,10 @@ function M.columns(items, options, prefix)
     local now = os.time()
     for key, item in pairs(items) do
         local name = vim.fn.strtrans(item.name)
+        group_width = math.max(group_width, display.display_width(item.group or ""))
+        if item.workload and not item.agent then
+            workload_width = math.max(workload_width, display.display_width(item.workload.text))
+        end
         local owner = item.owner and vim.fn.strtrans(item.owner) or ""
         local status, compact
         if item.agent then
@@ -111,10 +115,14 @@ function M.columns(items, options, prefix)
         }
     end
 
-    if width <= marker_width + 1 then
+    local group_space = group_width > 0 and group_width + 2 or 0
+    if width < group_space + 4 then
+        group_space = 0
+    end
+    if width - group_space <= marker_width + 1 then
         marker_width = 0
     end
-    local content_width = width - (marker_width > 0 and marker_width + 1 or 0)
+    local content_width = width - group_space - (marker_width > 0 and marker_width + 1 or 0)
     if marker_width > 0 and pin_width > 0 and content_width > pin_width + 1 then
         content_width = content_width - pin_width - 1
     else
@@ -129,6 +137,15 @@ function M.columns(items, options, prefix)
         if content_width >= wanted + 2 + math.min(max_name, 1) then
             status_width = wanted
             content_width = content_width - status_width - 2
+        end
+    end
+    -- Agent status gets priority. Then reserve space for process results on
+    -- other rows, provided there's still room to distinguish identities.
+    if workload_width > 0 then
+        local wanted = content_width >= workload_width + 20 and workload_width
+            or math.min(workload_width, 10)
+        if content_width >= wanted + 10 then
+            content_width = content_width - wanted - 2
         end
     end
     local name_width =
@@ -166,6 +183,9 @@ function M.columns(items, options, prefix)
         end
         if prefix then
             add(prefix, "Comment")
+        end
+        if group_space > 0 then
+            add(pad(item.group or "", group_width) .. "  ", "Title")
         end
         if pin_width > 0 then
             local pinned = item.workspace and item.workspace.pinned
@@ -236,6 +256,16 @@ function M.columns(items, options, prefix)
                     add(elapsed.text, elapsed.highlight)
                     age = elapsed.text
                 end
+            end
+        end
+        if item.workload and not show_status then
+            local remaining = width + prefix_width - 2
+            for _, part in ipairs(parts) do
+                remaining = remaining - display.display_width(part.text)
+            end
+            if display.display_width(item.workload.text) <= remaining then
+                add("  ")
+                add(item.workload.text, item.workload.highlight)
             end
         end
         if item.reported_directory then

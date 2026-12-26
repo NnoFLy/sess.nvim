@@ -890,7 +890,8 @@ literal text agent:pi, which is preserved when cycling contexts.
     Prefix  Context     Search fields and <Enter> action ~
     ss:     Sessions    Names, paths, marks, labels, agents and status;
                         load a session or open a directory.
-    term:   Terminals   command=, session=, path=; attach to the live job.
+    term:   Terminals   command=, session=, path=; focus or attach to a live
+                        job, or open read-only history for a completed row.
     ws:     Workspaces  path=, session= (members), pinned=; switch workspace.
     trash:  Trash       name=, path=, deleted=; restore without loading.
     agent:  Agents      tool=, status=, session=, path=; focus its terminal.
@@ -898,11 +899,19 @@ literal text agent:pi, which is preserved when cycling contexts.
     wt:     Worktrees   branch=, path=, status=; open or confirm creation.
 
 Terminals lists running persistent panes and this Neovim's running built-in
-jobs across saved sessions. If tmux discovery fails, available built-in jobs
-remain visible with a diagnostic. Agents lists live terminal agents. The
-picker does not terminate agents, recover conversations or permanently delete
-trash. In Terminals, <C-d> removes a current-session persistent terminal with
-confirmation. This stops its workload and removes its history.
+jobs across saved sessions by default. Show completed adds verified retained
+persistent results, subject to the same command, session and path filters.
+In the sidebar, <C-g> shows or hides completed results for the selected
+session, separately from live tabs and agents. If tmux discovery
+fails, available built-in jobs remain visible with a diagnostic. In Telescope's
+Terminals context, <C-e> shows or hides completed results without clearing the
+query, <C-]> opens contextual actions, and <C-o> inspects metadata. A selected
+live persistent terminal has a cancellable asynchronous output preview. A
+completed result previews metadata only; <CR> opens read-only retained history.
+The existing <C-d> Remove shortcut, where configured, does not bypass the
+availability check shown in contextual help. See |:Sess-term|.
+Agents lists live terminal agents. The picker does not terminate agents,
+recover conversations or permanently delete trash.
 
 Terminals and Agents group results by workspace. The current workspace
 is marked with ● and uses its live session membership; other workspaces use
@@ -1214,7 +1223,7 @@ Loading a session, including startup resume or a load of the current
 session, looks for running panes by Sess session ID. Sess opens missing
 views and keeps existing live ones. Discovery and attachment failures do
 not undo a load; they appear in its diagnostics. Use :Sess term: to open a
-running terminal or its retained output.
+running terminal or opt in to completed results and open retained history.
 
 When a new interactive shell exits, its view closes without waiting for Enter.
 Tmux removes the session and scrollback even if no editor is attached. Closing
@@ -1226,8 +1235,19 @@ Terminal mode. Use CTRL-\ CTRL-N to inspect the output in Normal mode.
 Commands in auto_close_commands close their views on exit. Closing the view in
 the last window deletes the terminal buffer without quitting Neovim. Tmux
 keeps the result and history of explicit commands and resumed agent panes
-until removed. Completed terminals are omitted from the running-terminal
-picker.
+until removed. The default terminal list is live-only. Show completed adds
+verified retained persistent results separately; ended built-in jobs have
+no retained result. The workload is running, `exit N`, `signal N`, or
+`completed (result unavailable)`. An unavailable result is not a successful
+exit. View state (attached, detached, scrollback or history) is separate,
+as is agent status: a finished turn does not imply a process exit.
+
+Contextual help lists the supported actions. Focus or Focus/Attach opens a
+live selection. Inspect reads metadata, not terminal output. Browse output
+opens a read-only snapshot for a running persistent terminal; it does not
+attach a client or load the owner. Open retained history is for a completed
+persistent terminal and does not load the owner, attach a client or restart
+the command. A result can remain listed even if its output cannot be opened.
 
 While the workload runs, CTRL-\ CTRL-N or wheel-up in the focused terminal
 opens its retained output in Normal mode in the same window. Wheel-up
@@ -1261,8 +1281,8 @@ snapshot as the output, not the position of a pane that has printed more
 text since then. If the captured cell cannot be matched unambiguously to
 rendered text, the view starts at the end of the capture. Wheel-up applies
 its first scroll after positioning the view.
-These rules apply to browsing from a live terminal, not the standalone Open
-history action.
+These rules apply to browsing from a live terminal, not to the standalone
+Browse output or Open retained history actions.
 The scrollback buffer does not fire |TermOpen| or |TermClose|. If the client
 has detached, returning to input reconnects to the workload. If reconnecting
 fails or the workload has exited, the capture stays visible. To map your
@@ -1302,10 +1322,13 @@ identity, status and output.
 
 Stop or remove a workload ~
 
-Stop and Remove ask for confirmation. Stop keeps the terminal's identity,
-exit result and history. Remove stops a running workload before removing
-its pane and history. Stop requires Linux pidfds; if unavailable, it fails
-rather than proceeding. It uses SIGKILL on processes in the pane's OS
+Stop asks for confirmation, defaults to Cancel, and keeps the terminal's
+identity, result and history. If a workload changes while the prompt is open,
+refresh and reselect it. Standalone Remove is unavailable when tmux cannot
+prove exact workload identity. A rejected Remove does not ask for confirmation
+or stop the workload; contextual help explains its availability. Stop requires
+Linux pidfds; if unavailable, it fails rather than proceeding. It uses
+SIGKILL on processes in the pane's OS
 process session. A process in a separate OS process session is outside that
 boundary. Sess reports an error if it sees surviving processes whose
 ownership it cannot verify. Detaching another editor's client does not
@@ -1755,30 +1778,68 @@ api.workspace.delete(anchor [, identity]) -> ok, err, nil, diagnostics
     empty directory, and only after verifying no Sess instance is writing
     to that store. Do not remove the workspace's .json record.
 
-api.terminal.list() -> ok, err, entries, diagnostics
-api.agent.list_live() -> ok, err, entries, diagnostics
-    Read running terminal rows and live terminal-agent rows respectively.
-    Keep the returned entry intact for subsequent checks and navigation.
-    Terminal discovery can report warnings and still return built-in jobs.
-    api.terminal.preview(entry) returns recent output lines or nil, err.
+api.terminal.list([opts]) -> ok, err, entries, diagnostics
+    Default: running persistent panes and running built-in jobs in this
+    Neovim across saved sessions. completed = true also includes verified
+    retained persistent results, not ended built-in jobs. session = target
+    restricts both kinds to one catalog target (session record, ID, @mark,
+    exact name or working directory), without loading it. For example:
+    api.terminal.list({ completed = true, session = target }).
+    Listing reads no output, attaches no clients and starts no jobs. Check
+    diagnostics even on success: incomplete discovery can return partial
+    results (including built-in jobs), not just an empty or complete list.
+    Use api.terminal.preview(entry) explicitly to read recent output lines
+    or receive nil, err.
 
-api.terminal.available(entry) -> ok, err
-api.agent.live_available(entry) -> ok, err
-    Recheck the listed job or agent incarnation. These do not focus or
-    attach anything.
-
-api.terminal.remove(entry, confirm) -> ok, err, nil, diagnostics
-    Revalidate a live persistent terminal from the current session and use
-    the existing removal flow. confirm(action, record) must return true to
-    stop the workload and remove its history. Cancellation does not mutate.
+api.terminal.available(entry [, action]) -> ok, err
+    Check a listed entry without focusing, attaching or reading its output.
+    Omit action for an identity check, or pass "open", "history", "browse",
+    "stop" or "remove" to also check eligibility. This does not guarantee
+    output is available or that an action will still succeed. Keep the
+    returned entry intact: checks use the owner's session incarnation and
+    the pane identity and workload state (including PID), or the built-in
+    buffer and job identity, not display names. If a selection has gone
+    stale, refresh and reselect; a live action never changes into a history
+    action just because the workload exited.
 
 api.terminal.open(entry) -> ok, err, nil, diagnostics
+    Focus or attach to a running persistent terminal, or focus/open the
+    existing built-in terminal. Loads the owner if needed, appending load
+    diagnostics, and then rechecks the selection. If the job exits during
+    loading, an already-committed session load is not undone.
+
+api.terminal.open_history(entry) -> ok, err
+api.terminal.browse(entry) -> ok, err
+    Open a standalone read-only output snapshot of a completed or running
+    persistent terminal, respectively. Neither loads the owner, attaches
+    a client, sends input or restarts anything. Identity is checked before
+    and after capture. Missing, empty or corrupt output fails rather than
+    erasing a known result.
+
+api.terminal.stop(entry [, confirm]) -> ok, err, nil, diagnostics
+api.terminal.remove(entry [, confirm]) -> ok, err, nil, diagnostics
+    Stop ends a running persistent workload but retains history. Standalone
+    Remove fails if tmux cannot prove the exact workload identity, without
+    calling confirm, stopping the workload or discarding history. Separately
+    confirmed whole-session deletion and terminal cleanup are unchanged.
+    Listed entries can target another saved session without loading it. When
+    confirmation is available, confirm(action, record) receives the action and
+    a copy of the verified terminal record. Return boolean true to approve a
+    listed entry. With no callback or approval, cancellation returns true
+    with nil error, result and diagnostics, and makes no change. Invalid or
+    stale entries can fail before prompting. After approval, the target is
+    rechecked under the creation lock. Check diagnostics as well as err for
+    any partial effects.
+
+api.agent.list_live() -> ok, err, entries, diagnostics
+api.agent.live_available(entry) -> ok, err
 api.agent.focus_live(entry) -> ok, err, agent, diagnostics
-    Revalidate the live target and load its owning session if necessary.
-    If the job exits during loading, navigation reports an error; an
-    already-committed session load is not undone. For attention cycling,
-    pass expected_attention = true on a copy of the agent entry to also
-    require its selected attention transition to remain eligible.
+    List and recheck live terminal-agent entries without focusing. Focus
+    revalidates the live target and loads its owning session if necessary.
+    If the job exits during loading, an already-committed session load is
+    not undone. For attention cycling, pass expected_attention = true on a
+    copy of the entry to also require its attention transition to remain
+    eligible.
 
 api.session.snapshot_available(entry) -> ok, err
 api.session.restore_snapshot(entry [, options]) -> ok, err, session, diagnostics

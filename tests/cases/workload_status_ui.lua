@@ -1,0 +1,196 @@
+local api = require("sess.api").terminal
+local ui = require("sess.ui.terminal")
+local workload = require("sess.ui.workload_status")
+local equal = fixture.equal
+
+local session = { id = "owner", metadata = { name = "Owner" } }
+local function entry(running, status, signal)
+    local terminal = {
+        id = "deadbeef12345678",
+        owner = session.id,
+        name = "internal-tmux-name",
+        command = "command --secret=personal",
+        running = running,
+        status = status,
+        signal = signal,
+        cwd = "/current",
+        start_cwd = "/start",
+    }
+    return {
+        kind = "persistent",
+        session = session,
+        terminal = terminal,
+        view = running and "scrollback" or "history",
+        proof = {
+            owner = session.id,
+            identity = { dev = 1, ino = 2 },
+            terminal = vim.deepcopy(terminal),
+        },
+    }
+end
+
+local live, clean, failed, signalled, unknown =
+    entry(true), entry(false, 0), entry(false, 7), entry(false, 1, 9), entry(false)
+local builtin = {
+    kind = "builtin",
+    session = session,
+    terminal = { running = true },
+    view = "attached",
+    buf = 1,
+    job = 2,
+    name = "term:///start//12:command --secret=personal",
+    proof = { owner = session.id, identity = { dev = 1, ino = 2 }, buf = 1, job = 2 },
+}
+local function forbid()
+    error("rendering must not probe, read output, or run an action")
+end
+for _, name in ipairs({ "available", "preview", "open", "browse", "stop", "open_history", "remove" }) do
+    api[name] = forbid
+end
+
+local function actions(selected, expected, default)
+    local enabled, primary = {}, {}
+    for _, action in ipairs(ui.actions(selected)) do
+        if action.available then
+            enabled[#enabled + 1] = action.id
+            equal(nil, action.reason)
+        else
+            assert(type(action.reason) == "string")
+        end
+        if action.default then
+            primary[#primary + 1] = action.id
+        end
+    end
+    equal(expected, enabled)
+    equal(default and { default } or {}, primary)
+end
+
+actions(live, { "open", "inspect", "browse", "stop" }, "open")
+actions(clean, { "inspect", "history" }, "history")
+local unavailable = vim.deepcopy(clean)
+unavailable.can_remove = false
+unavailable.remove_unavailable_reason = "test: this workload's identity cannot be verified"
+local removed, remove_err = ui.execute(unavailable, "remove")
+equal(false, removed)
+equal(unavailable.remove_unavailable_reason, remove_err)
+actions(builtin, { "open", "inspect" }, "open")
+local mutated = vim.deepcopy(live)
+mutated.terminal.running = false
+actions(mutated, {})
+local missing = vim.deepcopy(clean)
+missing.proof = nil
+actions(missing, {})
+local incomplete = vim.deepcopy(clean)
+incomplete.proof.identity = {}
+actions(incomplete, {})
+equal("Focus/Attach", ui.action(live, "open").label)
+equal("Browse output", ui.actions(live).browse.label)
+equal("Open retained history", ui.actions(clean).history.label)
+equal("Focus", ui.actions(builtin).open.label)
+local ok, err = ui.execute(mutated, "remove")
+equal(false, ok)
+equal(ui.actions(mutated).remove.reason, err)
+
+for _, item in ipairs({
+    { live, "running", "Identifier" },
+    { clean, "exit 0", "DiagnosticOk" },
+    { failed, "exit 7", "DiagnosticError" },
+    { signalled, "signal 9", "DiagnosticError" },
+    { unknown, "completed (result unavailable)", "Comment" },
+}) do
+    equal(item[2], workload.label(item[1]))
+    equal(item[3], workload.parts(item[1])[1].highlight)
+    equal({}, workload.parts(item[1], nil, 2))
+end
+equal(nil, workload.parts(failed, { highlights = { failed = false } })[1].highlight)
+equal({
+    "Terminal: deadbeef",
+    "Session: Owner",
+    "Directory: /current",
+    "Start directory: /start",
+    "Workload: signal 9",
+    "View: history",
+}, ui.details(signalled))
+equal(
+    { "Terminal: Built-in terminal", "Session: Owner", "Workload: running", "View: attached" },
+    ui.details(builtin)
+)
+equal("Terminal: safe name", ui.details(live, { name = "\27[31msafe\27[0m\nname" })[1])
+
+-- Inspection revalidates the selection but never opens it or reads output.
+local validate_count = 0
+api.available = function(selected, action)
+    validate_count = validate_count + 1
+    equal(failed, selected)
+    equal(nil, action)
+    if validate_count == 1 then
+        return true
+    end
+    return false, "stale; refresh and reselect the terminal"
+end
+local inspected, inspect_err, lines = ui.execute(failed, "inspect")
+equal(true, inspected)
+equal(nil, inspect_err)
+equal(ui.details(failed), lines)
+ok, err = ui.execute(failed, "inspect")
+equal(false, ok)
+equal("stale; refresh and reselect the terminal", err)
+equal(2, validate_count)
+
+for id, callback in pairs({ open = "open", history = "open_history", browse = "browse" }) do
+    local expected = id == "history" and failed or live
+    local called = false
+    api[callback] = function(selected)
+        equal(expected, selected)
+        called = true
+        return false, "backend failure", "backend result", { "backend diagnostic" }
+    end
+    local result, diagnostics
+    ok, err, result, diagnostics = ui.execute(expected, id)
+    equal(true, called)
+    equal(false, ok)
+    equal("backend failure", err)
+    equal("backend result", result)
+    equal({ "backend diagnostic" }, diagnostics)
+end
+
+local prompt
+vim.fn.confirm = function(message, buttons, default)
+    prompt = { message, buttons }
+    equal(2, default)
+    assert(not message:find("personal", 1, true))
+    return 2
+end
+api.stop = function(selected, confirm)
+    equal(live, selected)
+    equal(false, confirm("stop", selected.terminal))
+    return true
+end
+api.remove = function(selected, confirm)
+    equal(failed, selected)
+    equal(false, confirm("remove", selected.terminal))
+    return true
+end
+assert(ui.execute(live, "stop"))
+assert(prompt[1]:find("retained history is kept", 1, true))
+assert(prompt[1]:find("deadbeef  running", 1, true))
+equal("&Stop\n&Cancel", prompt[2])
+failed.can_remove = true -- Simulate a backend that can prove the deletion target.
+assert(ui.execute(failed, "remove"))
+assert(prompt[1]:find("deadbeef  exit 7", 1, true))
+equal("&Remove\n&Cancel", prompt[2])
+local shared_prompt = vim.deepcopy(prompt)
+assert(ui.remove(failed))
+equal(shared_prompt, prompt)
+equal(
+    "cancel",
+    ui.confirm_session({
+        operation = "delete",
+        session = session,
+        terminals = { clean.terminal, failed.terminal, signalled.terminal, unknown.terminal },
+    })
+)
+for _, status in ipairs({ "exit 0", "exit 7", "signal 9", "completed (result unavailable)" }) do
+    assert(prompt[1]:find("deadbeef  " .. status, 1, true))
+end
+equal("&Delete\n&Cancel", prompt[2])

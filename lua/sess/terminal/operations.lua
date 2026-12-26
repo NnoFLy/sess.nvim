@@ -9,7 +9,9 @@ local tmux = require("sess.terminal.tmux")
 local views = require("sess.terminal.views")
 local stop = require("sess.terminal.stop")
 
-local M = {}
+local M = {
+    remove_unavailable_reason = "tmux cannot verify the terminal workload identity",
+}
 
 local function current(expected)
     local item = state.get_current_session()
@@ -81,72 +83,138 @@ function M.list()
     return tmux.discover(item.id, true)
 end
 
-M.act = scope.wrap(function(action, record, confirm)
-    local item, err = current(record.owner)
+function M.selection_error(reason)
+    return (reason or "the terminal workload changed") .. "; refresh and reselect the terminal"
+end
+
+function M.validate_selection_owner(owner, identity)
+    local item, lookup_err = catalog.get(owner)
     if not item then
-        return false, err
+        return false, M.selection_error(lookup_err or "terminal owner is missing: " .. owner)
+    end
+    local valid, err = M.validate_session(owner, identity, "terminal owner changed: ")
+    return valid, not valid and M.selection_error(err) or nil
+end
+
+function M.resolve_selection(record, identity)
+    local valid, err = M.validate_selection_owner(record.owner, identity)
+    if not valid then
+        return nil, err
+    end
+    local actual, resolve_err = tmux.resolve(record)
+    if not actual or actual.running ~= record.running or actual.pid ~= record.pid then
+        return nil, M.selection_error(resolve_err)
+    end
+    return actual
+end
+
+local act = scope.wrap(function(action, record, confirm, identity)
+    if not identity or action == "open" then
+        local item, err = current(record.owner)
+        if not item then
+            return false, identity and M.selection_error(err) or err
+        end
+    end
+    local actual, resolve_err
+    if identity then
+        actual, resolve_err = M.resolve_selection(record, identity)
+        if not actual then
+            return false, resolve_err
+        end
     end
     if action == "open" then
-        return views.open(record, { focus = true, completed = "error" })
+        local validate
+        if identity then
+            validate = function()
+                if not state.is_current_session(record.owner) then
+                    return nil, M.selection_error("the current Sess session changed")
+                end
+                return M.resolve_selection(record, identity)
+            end
+        end
+        return views.open(
+            actual or record,
+            { focus = true, completed = "error", validate = validate }
+        )
     end
-    if action == "history" then
-        return views.history(record)
+    if action == "history" or action == "browse" then
+        if identity then
+            return views.snapshot_output(actual, function()
+                return M.resolve_selection(record, identity)
+            end)
+        elseif action == "history" then
+            return views.history(record)
+        end
+        return false, M.selection_error("terminal selection proof is missing")
     end
-    if action ~= "stop" and action ~= "remove" then
+    if action ~= "stop" then
         return false, "unknown persistent terminal action"
     end
 
-    local actual, resolve_err = tmux.resolve(record)
     if not actual then
-        return false, resolve_err
+        actual, resolve_err = tmux.resolve(record)
+        if not actual then
+            return false, resolve_err
+        end
     end
-    if action == "stop" and not actual.running then
-        return true
+    if not actual.running then
+        return not identity, identity and "only running persistent terminals can be stopped" or nil
     end
-    if not confirm or not confirm(action, actual) then
+    if confirm and type(confirm) ~= "function" then
+        return false, "terminal confirmation must be a function"
+    end
+    local owner = actual.owner
+    local approved = confirm and confirm(action, vim.deepcopy(actual))
+    if not approved or (identity and approved ~= true) then
         return true
     end
 
     local ok, action_err, _, lock_diagnostic = storage.with_create_lock(function()
-        local live, current_err = current(item.id)
-        if not live then
-            return false, current_err
+        local verified, verify_err
+        if identity then
+            verified, verify_err = M.resolve_selection(record, identity)
+        else
+            local live, current_err = current(owner)
+            if not live then
+                return false, current_err
+            end
+            verified, verify_err = tmux.resolve(actual)
         end
-        local verified, verify_err = tmux.resolve(actual)
         if not verified then
             return false, verify_err
         end
-        if verified.running and not actual.running then
-            return false, "the terminal workload changed; confirm the action again"
-        end
-        local recorded, record_err, invalidated = recovery.invalidate(item.id, verified)
+        local recorded, record_err, invalidated = recovery.invalidate(owner, verified)
         if not recorded then
             return false, record_err
         end
         local error_prefix = invalidated and "reboot restore disabled for this terminal; " or ""
-        local did_stop
         if verified.running then
-            local stopped, stop_err
-            stopped, stop_err, did_stop = stop.run(verified)
+            local stopped, stop_err, did_stop = stop.run(verified)
             if not stopped then
+                if identity and not M.resolve_selection(record, identity) then
+                    stop_err = M.selection_error(stop_err)
+                end
                 return false, error_prefix .. stop_err
             end
-        end
-        if action == "remove" then
-            local removed, remove_err = tmux.remove(verified)
-            if not removed then
-                return false,
-                    error_prefix .. (did_stop and "terminal stopped; " or "") .. remove_err
+            if identity and not did_stop then
+                return false, error_prefix .. M.selection_error()
             end
         end
         return true
     end)
     local diagnostics = lock_diagnostic and { lock_diagnostic } or {}
-    if ok and action == "remove" then
-        views.cleanup(item.id, diagnostics, actual)
-    end
     return ok, action_err, nil, diagnostics
 end, true)
+
+function M.act(action, ...)
+    if action == "remove" then
+        -- Pane IDs survive respawn. A replacement can have the same exit facts,
+        -- and tmux does not expose an atomic workload generation for deletion.
+        -- Session Delete has a separate, owner-wide confirmation and path.
+        return false, M.remove_unavailable_reason
+    end
+    return act(action, ...)
+end
 
 local function selected(id, action)
     local records, err, warnings = tmux.discover(id)
@@ -165,13 +233,14 @@ local function selected(id, action)
     return records
 end
 
-function M.validate_session(id, identity)
+function M.validate_session(id, identity, changed_message)
     local live, err = storage.session_identity(id)
     if not live then
         return false, err
     end
     if not vim.deep_equal(live, identity) then
-        return false, "session changed during persistent terminal confirmation: " .. id
+        return false,
+            (changed_message or "session changed during persistent terminal confirmation: ") .. id
     end
     return true
 end

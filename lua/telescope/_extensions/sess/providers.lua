@@ -10,6 +10,7 @@ local rows = require("sess.ui.rows")
 local agent_status = require("sess.ui.agent_status")
 local attention = require("sess.ui.attention")
 local attention_clock = require("sess.ui.attention_clock")
+local workload = require("sess.ui.workload_status")
 
 local function label(session)
     return session.metadata.name .. " · " .. session.metadata.cwd
@@ -31,7 +32,7 @@ local function terminal_name(entry)
     return entry.terminal and (entry.terminal.command or entry.terminal.id) or entry.name
 end
 
-local function persistent_identity(owner, terminal, include_pid)
+local function persistent_identity(owner, terminal)
     if not terminal or terminal.owner ~= owner then
         return nil
     end
@@ -47,12 +48,10 @@ local function persistent_identity(owner, terminal, include_pid)
         return nil
     end
     parts[#parts + 1] = terminal.server
-    if include_pid then
-        if type(terminal.pid) ~= "number" or terminal.pid <= 0 then
-            return nil
-        end
-        parts[#parts + 1] = terminal.pid
+    if type(terminal.pid) ~= "number" or terminal.pid <= 0 then
+        return nil
     end
+    parts[#parts + 1] = terminal.pid
     return vim.inspect(parts)
 end
 
@@ -64,40 +63,38 @@ end
 
 local function terminal_identity(entry)
     if entry.kind == "persistent" then
-        return persistent_identity(entry.session.id, entry.terminal, true)
+        return persistent_identity(entry.session.id, entry.terminal)
     elseif entry.kind == "builtin" then
         return builtin_identity(entry.session.id, entry.buf, entry.job)
     end
 end
 
 local function terminal_id(entry)
-    -- Selection follows the same pane, but associations must follow the
-    -- exact workload incarnation, including its PID.
-    return (entry.kind == "persistent" and persistent_identity(entry.session.id, entry.terminal))
-        or (entry.kind == "builtin" and terminal_identity(entry))
-        or vim.inspect({
-            entry.session.id,
-            entry.terminal and entry.terminal.id,
-            entry.buf,
-            entry.job,
-        })
+    local proof = entry.proof and entry.proof.identity
+    -- Retain selection on metadata redraws, not on workload replacement or
+    -- completion. The pane alone is not the identity of an actionable row.
+    return vim.inspect({
+        terminal_identity(entry) or { entry.session.id, entry.terminal and entry.terminal.id },
+        entry.terminal and entry.terminal.running,
+        proof and proof.dev,
+        proof and proof.ino,
+    })
 end
 
-local function terminal_details(entry, directory)
-    local metadata = entry.session.metadata
+local function terminal_details(entry, directory, association)
     local persistent = entry.kind == "persistent"
-    local lines = {
-        vim.fn.strtrans(terminal_name(entry)),
-        "Session: " .. vim.fn.strtrans(metadata.name),
-        "Session root: " .. vim.fn.strtrans(metadata.cwd),
-        "Backend: " .. (persistent and "tmux" or "Neovim"),
-    }
+    local lines = workload.details(entry, { directory = directory })
+    lines[#lines + 1] = "Session root: " .. vim.fn.strtrans(entry.session.metadata.cwd)
+    lines[#lines + 1] = "Backend: " .. (persistent and "tmux" or "Neovim")
     if directory then
         local heading = persistent and "Reported directory: " or "Last reported directory: "
         lines[#lines + 1] = heading .. vim.fn.strtrans(directory)
         lines[#lines + 1] = "Directory source: " .. (persistent and "tmux pane" or "OSC 7 report")
-    else
+    elseif not entry.terminal or entry.terminal.running ~= false then
         lines[#lines + 1] = "Reported directory unavailable"
+    end
+    if association then
+        lines[#lines + 1] = "Agent status: " .. agent_status.label(association.agent)
     end
     return lines
 end
@@ -105,17 +102,22 @@ end
 local providers = {
     term = {
         filters = { "command", "session", "path", "status" },
-        action = "Attach to terminal",
         list = api.terminal.list,
-        entry = function(entry, directory, association)
+        entry = function(entry, directory, association, grouped)
             local name, owner = terminal_name(entry), entry.session
+            local completed = entry.terminal and entry.terminal.running == false
+            local result = workload.parts(entry)[1]
             return row(
                 terminal_id(entry),
                 name,
-                label(owner) .. (association and " " .. agent_status.label(association.agent) or ""),
+                label(owner)
+                    .. " "
+                    .. result.text
+                    .. (association and " " .. agent_status.label(association.agent) or ""),
                 {
                     command = name,
-                    status = association and association.agent.status or "",
+                    status = association and association.agent.status
+                        or (completed and result.text or ""),
                     session = owner.metadata.name,
                     cwd = owner.metadata.cwd,
                 },
@@ -125,15 +127,16 @@ local providers = {
                     owner = owner.metadata.name,
                     reported_directory = directory,
                     agent = association and association.agent,
+                    group = grouped and (completed and "Completed" or "Live"),
+                    workload = result,
                 }
             )
         end,
         details = terminal_details,
+        preview = terminal_details,
         preview_async = function(entry, callback, directory, association)
-            local lines = terminal_details(entry, directory)
-            if association then
-                lines[#lines + 1] = "Agent status: " .. agent_status.label(association.agent)
-            end
+            local lines = terminal_details(entry, directory, association)
+            table.insert(lines, 1, vim.fn.strtrans(terminal_name(entry)))
             vim.list_extend(lines, { "", "Terminal output" })
             return require("sess.terminal.inventory").preview_async(entry, function(output, err)
                 callback(
@@ -141,8 +144,6 @@ local providers = {
                 )
             end)
         end,
-        available = api.terminal.available,
-        enter = api.terminal.open,
     },
     ws = {
         filters = { "path", "session", "pinned" },
@@ -338,7 +339,7 @@ local function can_inspect(value)
 end
 
 providers.agent.can_inspect = can_inspect
-providers.term.can_inspect = can_inspect
+providers.term.can_acknowledge_agent = can_inspect
 
 local worktree_fields = { branch = true, cwd = true, status = true }
 
@@ -396,8 +397,8 @@ function M.worktree_finder(repo, prompt, status, search_options, display_options
     return finder
 end
 
-local function list(provider)
-    local called, ok, err, entries, diagnostics = pcall(provider.list)
+local function list(provider, ...)
+    local called, ok, err, entries, diagnostics = pcall(provider.list, ...)
     if not called then
         err, ok, entries = ok, false, nil
     end
@@ -424,7 +425,7 @@ function M.associate_terminals(listing, agents)
         local identity = entry.identity
         local id
         if identity and identity.persistent then
-            id = persistent_identity(entry.session.id, identity.persistent, true)
+            id = persistent_identity(entry.session.id, identity.persistent)
         elseif identity then
             id = builtin_identity(entry.session.id, identity.bufnr, identity.job_id)
         end
@@ -434,8 +435,10 @@ function M.associate_terminals(listing, agents)
     end
     listing.associations = {}
     for _, entry in ipairs(listing.entries) do
-        local id = terminal_identity(entry)
-        listing.associations[entry] = id and by_identity[id] or nil
+        if not entry.terminal or entry.terminal.running ~= false then
+            local id = terminal_identity(entry)
+            listing.associations[entry] = id and by_identity[id] or nil
+        end
     end
 end
 
@@ -454,8 +457,9 @@ function M.update_builtin_directories(listing, buf)
     return changed
 end
 
-function M.terminal_listing(on_change)
-    local listing = list(providers.term)
+function M.terminal_listing(on_change, options)
+    local listing = list(providers.term, options)
+    listing.show_completed = options and options.completed
     listing.directories = {}
     M.update_builtin_directories(listing)
     local requests = {}
@@ -481,12 +485,16 @@ function M.terminal_listing(on_change)
         )
     end
     for _, entry in ipairs(listing.entries) do
-        if entry.kind == "persistent" then
+        if entry.kind == "persistent" and entry.terminal.running then
             query_tmux_directory(entry)
         end
     end
     function listing.refresh_directory(entry)
-        if cancelled or not vim.list_contains(listing.entries, entry) then
+        if
+            cancelled
+            or (entry.terminal and entry.terminal.running == false)
+            or not vim.list_contains(listing.entries, entry)
+        then
             return
         end
         if entry.kind == "persistent" then
@@ -523,7 +531,8 @@ function M.finder(key, display_options, search_options, listing, attention_only)
         local item = provider.entry(
             entry,
             directories and directories[entry],
-            associations and associations[entry]
+            associations and associations[entry],
+            listing.show_completed
         )
         if item then
             items[entry], columns[entry] = item, item.columns
@@ -575,6 +584,9 @@ function M.finder(key, display_options, search_options, listing, attention_only)
                 },
                 display = options.attention_now and render or display(entry),
                 attention_rank = attention_only and rank or nil,
+                terminal_group = item.columns.group == "Live" and 1
+                    or item.columns.group == "Completed" and 2
+                    or nil,
                 ordinal = item.ordinal,
                 search_fields = item.fields,
                 provider_fields = fields,

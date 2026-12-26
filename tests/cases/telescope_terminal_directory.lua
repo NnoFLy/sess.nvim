@@ -45,6 +45,9 @@ package.loaded["telescope.pickers"] = {
             get_selection = function()
                 return selected
             end,
+            get_reset_row = function()
+                return 1
+            end,
             set_selection = function(self, index)
                 selected = self.finder.entry_maker(self.finder.results[index])
             end,
@@ -243,6 +246,7 @@ end)
 fixture.equal(1, listings)
 fixture.equal(1, agent_scans)
 assert(row_text(2):find("needs input", 1, true))
+fixture.equal(row_id, selected.value.id)
 
 -- A workload event coalesced behind an agent-status event must still relist.
 -- The old agent must not attach to the same pane with a new PID.
@@ -260,9 +264,8 @@ assert(queries[5].cancelled)
 queries[5].finish("/old workload")
 fixture.equal(nil, row(2).value.reported_directory)
 fixture.equal("", row(2).search_fields.status)
-fixture.equal(row_id, row(2).value.id)
-fixture.equal(row_id, selected.value.id)
-fixture.equal(old_pid + 1, selected.value.data.terminal.pid)
+assert(row_id ~= row(2).value.id, "a replacement workload kept the old selection key")
+fixture.equal(row(1).value.id, selected.value.id)
 fixture.equal(prompt, vim.api.nvim_buf_get_lines(picker.prompt_bufnr, 0, 1, false)[1])
 
 -- Match the replacement exactly (not an otherwise identical PID on another

@@ -135,7 +135,11 @@ end
 
 function M.focus_identity(buf, owner)
     local association = views[buf]
-    if association and association.kind ~= "history" and association.record.owner == owner then
+    if
+        association
+        and (association.kind == "live" or association.kind == "browse")
+        and association.record.owner == owner
+    then
         return focus_identity(association.record)
     end
 end
@@ -157,7 +161,11 @@ function M.label_parts(buf)
     if not association then
         return nil
     end
-    if association.kind == "history" or association.kind == "browse" then
+    if
+        association.kind == "history"
+        or association.kind == "browse"
+        or association.kind == "output"
+    then
         local label = association.record.id:sub(1, 8)
         local folder = association.record.start_cwd or association.root
         if folder then
@@ -332,6 +340,43 @@ local function active(association)
     return association.kind == "live"
         and association.job
         and vim.fn.jobwait({ association.job }, 0)[1] == -1
+end
+
+-- Local editor view evidence only. A missing association says nothing about
+-- clients elsewhere. Do not query tmux or restore a view for inventory.
+function M.inventory_facts(records)
+    local facts = {}
+    for buf, association in pairs(views) do
+        local record = records[association.record.name]
+        if record and vim.api.nvim_buf_is_loaded(buf) and tmux.same(record, association.record) then
+            local fact = facts[record.name] or {}
+            if record.running then
+                if
+                    (association.kind == "browse" or association.kind == "output")
+                    and #vim.fn.win_findbuf(buf) > 0
+                then
+                    fact.view = "scrollback"
+                elseif association.kind == "live" then
+                    if
+                        not association.completed
+                        and not association.exited
+                        and association.job == vim.b[buf].terminal_job_id
+                        and active(association)
+                        and views[buf] == association
+                    then
+                        fact.view = fact.view == "scrollback" and fact.view or "attached"
+                        fact.cwd = association.reported_directory or fact.cwd
+                    elseif association.exited and not fact.view then
+                        fact.view = "detached"
+                    end
+                end
+            elseif association.kind == "history" and #vim.fn.win_findbuf(buf) > 0 then
+                fact.view = "history"
+            end
+            facts[record.name] = fact
+        end
+    end
+    return facts
 end
 
 local function follow_pane_cwd(buf, cwd)
@@ -537,12 +582,15 @@ local function with_hidden(buf, action)
     return result, err
 end
 
-function M.resume_history(win, buf, insert)
+function M.resume_history(win, buf, insert, validate)
     local history = views[buf]
     if not history or history.kind ~= "browse" or not shows(win, buf) then
         return false, "the terminal history window changed"
     end
-    local record, err = tmux.resolve(history.record)
+    local resolve = validate or function()
+        return tmux.resolve(history.record)
+    end
+    local record, err = resolve()
     if not record then
         return false, err
     end
@@ -550,6 +598,12 @@ function M.resume_history(win, buf, insert)
         return false, "the workload has completed; it is no longer a running terminal"
     end
     local live, _, probe_err = existing_view(record)
+    if validate then
+        record, err = resolve()
+        if not record then
+            return false, err
+        end
+    end
     if probe_err then
         return false, probe_err
     end
@@ -562,7 +616,7 @@ function M.resume_history(win, buf, insert)
             vim.api.nvim_win_set_buf(win, live)
             return shows(win, live), "the terminal window changed before live input resumed"
         end
-        return attach(record, { win = win, buf = buf }, nil, true)
+        return attach(record, { win = win, buf = buf }, nil, true, validate)
     end)
     if not resumed then
         return false, err
@@ -1180,7 +1234,7 @@ local function map_scrollback(buf, association)
     end, { buffer = buf, desc = "Scroll persistent terminal history" })
 end
 
-attach = function(record, reconnect, placement, show_completed)
+attach = function(record, reconnect, placement, show_completed, validate)
     local argv, attach_err = tmux.attach(record)
     if not argv then
         return false, attach_err
@@ -1207,10 +1261,18 @@ attach = function(record, reconnect, placement, show_completed)
             attached, client_err = tmux.attached(record, association.pid)
             return attached or not active(association)
         end, 20)
-        if not attached then
+        if validate then
+            -- The client can finish attaching just before this workload exits.
+            -- Keep the check inside display()'s rollback boundary.
+            local actual, selection_err = validate()
+            if not actual then
+                error(selection_err, 0)
+            end
+        end
+        if not attached or (validate and not active(association)) then
             error(client_err or "the tmux client could not attach to the terminal")
         end
-        if show_completed then
+        if show_completed and not validate then
             local current = tmux.resolve(record)
             if current and not current.running then
                 -- A dead pane may still have the dimensions it had before this client attached.
@@ -1224,30 +1286,64 @@ attach = function(record, reconnect, placement, show_completed)
     end, record, "live", nil, reconnect, placement)
 end
 
-local function show_capture(record, label, placement)
+local function show_capture(record, label, placement, validate)
     local completed = label == "completed"
-    local capture = completed and tmux.capture or tmux.capture_history
+    local capture = (completed or (validate and not record.running)) and tmux.capture
+        or tmux.capture_history
     local content, err = capture(record)
-    if not content then
-        return false, err
+    if validate then
+        local actual, selection_err = validate()
+        if not actual then
+            return false, selection_err
+        end
     end
+    local description = record.running and "terminal output" or "retained terminal output"
+    if not content then
+        return false, err or (description .. " is unavailable")
+    end
+    if validate then
+        if type(content) ~= "string" or content:find("\0", 1, true) then
+            return false, description .. " is corrupt"
+        end
+        if not content:gsub("\27%[[0-?]*[ -/]*[@-~]", ""):find("%S") then
+            return false, "no " .. description
+        end
+    end
+    local kind = completed and "live" or (label == "output" and "output" or "history")
     return display(function(buf, association)
         vim.api.nvim_buf_set_name(buf, ("[Sess %s %s:%d]"):format(label, record.id:sub(1, 8), buf))
-        render_capture(buf, completed and (content .. "\r\n" .. tmux.completion_prompt) or content)
+        render_capture(
+            buf,
+            completed and (content .. "\r\n" .. tmux.completion_prompt) or content,
+            nil,
+            validate ~= nil
+        )
         if completed then
             mark_completed(association)
+        elseif validate then
+            vim.bo[buf].modifiable = false
+            vim.bo[buf].readonly = true
         end
-    end, record, completed and "live" or "history", nil, nil, placement)
+    end, record, kind, nil, nil, placement)
 end
 
 function M.open(expected, options)
     options = options or {}
-    local record, err = tmux.resolve(expected)
+    local resolve = options.validate or function()
+        return tmux.resolve(expected)
+    end
+    local record, err = resolve()
     if not record then
         return false, err
     end
     if record.running then
         local existing, reconnect, probe_err = existing_view(record)
+        if options.validate then
+            record, err = resolve()
+            if not record then
+                return false, err
+            end
+        end
         if probe_err then
             return false, probe_err
         end
@@ -1256,8 +1352,16 @@ function M.open(expected, options)
                 local win = vim.fn.win_findbuf(buf)[1]
                 if win and (not existing or #vim.fn.win_findbuf(existing) == 0) then
                     if options.focus then
-                        vim.api.nvim_set_current_win(win)
-                        return M.resume_history(win, buf)
+                        if not options.validate then
+                            vim.api.nvim_set_current_win(win)
+                            return M.resume_history(win, buf)
+                        end
+                        local resumed, resume_err =
+                            M.resume_history(win, buf, nil, options.validate)
+                        if resumed then
+                            vim.api.nvim_set_current_win(win)
+                        end
+                        return resumed, resume_err
                     end
                     return true
                 end
@@ -1274,10 +1378,18 @@ function M.open(expected, options)
             return display(nil, record, "live", existing, nil, options.placement)
         end
 
-        local opened, open_err =
-            attach(record, reconnect, options.placement, options.completed == "dismiss")
+        local opened, open_err = attach(
+            record,
+            reconnect,
+            options.placement,
+            options.completed == "dismiss",
+            options.validate
+        )
         if opened then
             return true
+        elseif options.validate then
+            local _, selection_err = resolve()
+            return false, selection_err or open_err
         end
         -- A short-lived command can finish before the client attaches.
         local completed = tmux.resolve(record)
@@ -1298,6 +1410,10 @@ end
 
 function M.history(record)
     return show_capture(record, "history")
+end
+
+function M.snapshot_output(record, validate)
+    return show_capture(record, record.running and "output" or "history", nil, validate)
 end
 
 local function restore_focus(record, tab_number)

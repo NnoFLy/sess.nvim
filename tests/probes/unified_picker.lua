@@ -277,10 +277,15 @@ local steps = coroutine.create(function()
     press("<C-d>")
     assert(vim.fn.jobwait({ job }, 0)[1] == -1, "inactive session mapping stopped a built-in job")
     assert(api.state.current().id == other_session.id, "browsing changed current session")
+    local terminal_prompt, terminal_results = prompt, picker().results_bufnr
     press("<CR>")
     wait_for(function()
         return api.state.current().id == session.id and vim.api.nvim_get_current_buf() == builtin
     end, "terminal activation did not return to the original buffer")
+    wait_for(function()
+        return not vim.api.nvim_buf_is_valid(terminal_prompt)
+            and not vim.api.nvim_buf_is_valid(terminal_results)
+    end, "cross-session terminal activation leaked Telescope scratch buffers")
 
     open("Sess trash: deleted")
     expect(4, "deleted")

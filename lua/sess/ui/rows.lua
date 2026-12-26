@@ -7,6 +7,7 @@ local display = require("sess.ui.display")
 local icons = require("sess.ui.icons")
 local search = require("sess.ui.search")
 local agent_status = require("sess.ui.agent_status")
+local workload_status = require("sess.ui.workload_status")
 
 local M = {}
 
@@ -513,6 +514,110 @@ local function active_tab_row(tab, agent, parent, options, last)
         }
 end
 
+-- Join on the live pane/process or buffer/job, never on a display name.
+function M.workload_key(record, buf, job)
+    if not record then
+        return type(buf) == "number" and type(job) == "number" and ("%d:%d"):format(buf, job) or nil
+    end
+    local parts = { "pane:" }
+    for _, field in ipairs({ "owner", "id", "session", "window", "pane", "server", "pid" }) do
+        parts[#parts + 1] = part(record[field])
+    end
+    return table.concat(parts)
+end
+
+local view_labels = { attached = true, detached = true, scrollback = true, history = true }
+
+local function add_workload(parts, entry, optional)
+    local result = workload_status.parts(entry)[1]
+    result.text = "  " .. result.text
+    result.omit_priority = optional and 4 or nil
+    parts[#parts + 1] = result
+    if view_labels[entry.view] then
+        parts[#parts + 1] = {
+            text = "  " .. entry.view,
+            highlight = "Comment",
+            omit_priority = optional and 5 or 3,
+        }
+    end
+end
+
+local function terminal_row(entry, parent, options, depth, last)
+    local proof = entry.proof or {}
+    local identity = proof.identity or {}
+    local record = entry.terminal
+    local key = M.key(
+        "terminal",
+        table.concat({
+            part(parent.session_id),
+            part(identity.dev),
+            part(identity.ino),
+            part(entry.kind),
+            M.workload_key(entry.kind == "persistent" and record or nil, entry.buf, entry.job)
+                or "",
+            part(record.name),
+            part(record.legacy),
+            part(record.running),
+            part(record.finished),
+            part(record.status),
+            part(record.signal),
+        })
+    )
+    local row = row_base("terminal", {}, { key = key, parent_key = parent.key, depth = depth })
+    row.session_id, row.terminal_entry = parent.session_id, entry
+    local branch = last and options.symbols.tree.last_branch or options.symbols.tree.branch
+    local name = {
+        text = workload_status.terminal_name(entry) or "Terminal",
+        highlight = options.highlights.name,
+        shrink_priority = 1,
+        min_width = 1,
+        ellipsis = options.ellipsis,
+    }
+    local prefix = { text = (depth > 1 and "  " or "") .. branch .. " ", omit_priority = 2 }
+    local parts = { prefix, name }
+    local width = options.available_width
+    if not width or width >= display.display_width(workload_status.label(entry)) + 3 then
+        add_workload(parts, entry)
+    else
+        local result = workload_status.parts(entry)[1]
+        -- Keep the result on its own line when there isn't space beside identity.
+        result.text = display.truncate_end(result.text, width, options.ellipsis)
+        row.detail_parts, row.detail = { result }, result.text
+    end
+    row.display_parts = display.fit_parts(parts, width)
+    row.display = parts_text(row.display_parts)
+    return row
+end
+
+local function completed_rows(rows, parent, snapshot, options)
+    local label = "Completed"
+    if snapshot.partial then
+        label = label .. ": discovery incomplete"
+    elseif #snapshot.completed == 0 then
+        label = label .. " (none)"
+    end
+    local header = row_base("terminal_section", {}, {
+        key = M.key("completed", parent.session_id),
+        parent_key = parent.key,
+        depth = 1,
+    })
+    header.session_id = parent.session_id
+    local width = options.available_width
+    header.display = display.truncate_end("  " .. label, width, options.ellipsis)
+    header.display_parts = { { text = header.display, highlight = options.highlights.metadata } }
+    if snapshot.partial and width and display.display_width(label) + 2 > width then
+        header.display = display.truncate_end("  Completed", width, options.ellipsis)
+        header.display_parts[1].text = header.display
+        header.detail = display.truncate_end("Discovery incomplete", width, options.ellipsis)
+        header.detail_parts = { { text = header.detail, highlight = "DiagnosticWarn" } }
+    end
+    rows[#rows + 1] = header
+    for index, entry in ipairs(snapshot.completed) do
+        -- Falling back to the session rather than a different workload is intentional.
+        rows[#rows + 1] = terminal_row(entry, parent, options, 2, index == #snapshot.completed)
+    end
+end
+
 local function layout_children(rows, children, options)
     local identity_width, identity_min, status_width, marker_width = 0, 0, 0, 0
     local compact =
@@ -585,6 +690,9 @@ local function layout_children(rows, children, options)
         end
         if child.directory then
             parts[#parts + 1] = child.directory
+        end
+        if row.terminal_entry then
+            add_workload(parts, row.terminal_entry, true)
         end
         child.name.shrink_priority = 1
         child.name.min_width = 1
@@ -749,7 +857,44 @@ function M.build_active(view, options)
                 )
                 rows[#rows + 1], children[#children + 1] = row, child
             end
+            local workloads = view.workloads_by_id and view.workloads_by_id[session.id]
+            local live, represented = {}, {}
+            for _, entry in ipairs(workloads and workloads.live or {}) do
+                local key = M.workload_key(
+                    entry.kind == "persistent" and entry.terminal or nil,
+                    entry.buf,
+                    entry.job
+                )
+                if key then
+                    live[key] = entry
+                end
+            end
+            for index in ipairs(children) do
+                local row = rows[#rows - #children + index]
+                local identity = row.agent_live_identity
+                local key = row.workload_key
+                    or (
+                        identity
+                        and M.workload_key(identity.persistent, identity.bufnr, identity.job_id)
+                    )
+                if key and live[key] then
+                    row.terminal_entry = live[key]
+                    represented[live[key]] = true
+                end
+            end
             layout_children(rows, children, options)
+            local standalone = {}
+            for _, entry in ipairs(workloads and workloads.live or {}) do
+                if not represented[entry] then
+                    standalone[#standalone + 1] = entry
+                end
+            end
+            for index, entry in ipairs(standalone) do
+                rows[#rows + 1] = terminal_row(entry, header, options, 1, index == #standalone)
+            end
+            if workloads and workloads.completed then
+                completed_rows(rows, header, workloads, options)
+            end
         end
     end
     return rows,

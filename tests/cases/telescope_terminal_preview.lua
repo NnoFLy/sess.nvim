@@ -225,8 +225,44 @@ local ok, failure = xpcall(function()
             reported_directory = "/full built-in path",
         },
     })
-    inventory.preview_async = preview_async
     assert(text():find("Last reported directory: /full built-in path", 1, true))
+
+    local live = require("telescope._extensions.sess.providers").by_key.term.details({
+        kind = "builtin",
+        terminal = { running = true },
+        name = "term:///private//321:sh secret-argument",
+        session = session,
+    })
+    assert(not table.concat(live, "\n"):find("secret-argument", 1, true))
+
+    start_error = nil
+    inventory.preview_async = preview_async
+    local capture = start("before history")
+    inventory.preview_async = function()
+        error("selecting completed entries must not read output")
+    end
+    for _, example in ipairs({
+        { { status = 0 }, "exit 0" },
+        { { status = 8 }, "exit 8" },
+        { { signal = 9 }, "signal 9" },
+        { {}, "completed (result unavailable)" },
+    }) do
+        local retained =
+            entry("secret command", vim.tbl_extend("force", { running = false }, example[1]))
+        retained.value.data.view = "history"
+        retained.value.data.terminal.start_cwd = "/full retained path"
+        select(retained)
+        local rendered = text()
+        assert(rendered:find("Workload: " .. example[2], 1, true), rendered)
+        assert(rendered:find("View: history", 1, true), rendered)
+        assert(rendered:find("Start directory: /full retained path", 1, true), rendered)
+        assert(not rendered:find("secret command", 1, true), rendered)
+    end
+    assert(capture.killed)
+    local history = text()
+    finish(capture, captured("late live preview"))
+    fixture.equal(history, text())
+    inventory.preview_async = preview_async
 end, debug.traceback)
 vim.fn.executable, vim.system = executable, system
 assert(ok, failure)

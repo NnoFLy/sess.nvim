@@ -10,6 +10,7 @@ local attention = require("sess.ui.attention")
 local attention_clock = require("sess.ui.attention_clock")
 local help = require("sess.ui.sidebar_help")
 local tabline = require("sess.ui.tabline")
+local terminal_ui = require("sess.ui.terminal")
 local runtime = require("sess.state")
 local storage = require("sess.storage")
 local tab_name = require("sess.tab_name")
@@ -38,6 +39,9 @@ local state = {
     selected_key = nil,
     view = nil,
     expanded = {},
+    completed_by_id = {},
+    workloads_by_id = {},
+    workload_diagnostics = {},
     row_lines = {},
     line_rows = {},
     timer = nil,
@@ -210,8 +214,9 @@ local function notify_diagnostics(values)
     end
 end
 
-local function notify_refresh_diagnostics(values)
-    local previous, current, added = state.refresh_diagnostics, {}, {}
+local function notify_refresh_diagnostics(values, field)
+    field = field or "refresh_diagnostics"
+    local previous, current, added = state[field], {}, {}
     for _, diagnostic in ipairs(type(values) == "table" and values or {}) do
         if type(diagnostic) == "string" and diagnostic ~= "" then
             if not previous[diagnostic] and not current[diagnostic] then
@@ -220,7 +225,7 @@ local function notify_refresh_diagnostics(values)
             current[diagnostic] = true
         end
     end
-    state.refresh_diagnostics = current
+    state[field] = current
     notify_diagnostics(added)
 end
 
@@ -345,7 +350,7 @@ local function start_polling()
     timer:start(state.options.refresh_interval, state.options.refresh_interval, function()
         vim.schedule(function()
             if state.open and state.timer == timer and state.switch_refresh ~= state.instance then
-                M.refresh()
+                M.refresh(false) -- the periodic agent/Git refresh is not terminal discovery
             end
         end)
     end)
@@ -811,6 +816,13 @@ local function session_tabs(session, current)
         tab.filename, tab.filename_directory = tab_name.for_buffer(buf, root)
         tab.bufnr = live_buf
         tab.terminal_directory = live_buf and terminal_directory(live_buf, session.id)
+        if valid_buffer(live_buf) and vim.bo[live_buf].buftype == "terminal" then
+            local job = vim.b[live_buf].terminal_job_id
+            local pane = terminal_views.agent_workload(live_buf, job)
+            if pane ~= false then
+                tab.workload_key = require("sess.ui.rows").workload_key(pane, live_buf, job)
+            end
+        end
         tabs[tab.number] = tab
     end
     if current then
@@ -903,6 +915,7 @@ local function build(snapshot, new_window)
     local previous = api().state.prev()
     local inputs = {
         options = options,
+        workloads_by_id = state.workloads_by_id,
         previous_id = previous and previous.id ~= snapshot.current_id and previous.id or nil,
         -- Row fitting and :~ path shortening also depend on editor settings.
         ambiwidth = vim.o.ambiwidth,
@@ -918,7 +931,10 @@ local function build(snapshot, new_window)
         local retimed = new_window and rows.retime_active(state.rows, attention_clock.now(), width)
         return retimed or state.rows, nil, state.row_inputs
     end
-    local view = vim.tbl_extend("force", snapshot, { previous_id = inputs.previous_id })
+    local view = vim.tbl_extend("force", snapshot, {
+        previous_id = inputs.previous_id,
+        workloads_by_id = inputs.workloads_by_id,
+    })
     local display_opts = vim.tbl_extend("force", options, { attention_now = attention_clock.now() })
     local ok, candidate, metadata = pcall(rows.build_active, view, display_opts)
     if not ok then
@@ -1143,16 +1159,82 @@ local function queue_git_refresh(event)
     state.git_timer = timer
 end
 
+-- Used only to replace cached rows, never as proof for an action.
+local function workload_slot(entry)
+    if entry.kind == "persistent" then
+        return "pane:" .. entry.terminal.id
+    end
+    return "buffer:" .. entry.buf
+end
+
+-- Use one discovery pass outside layout. Scoped toggles still query only their owner.
+local function collect_workloads(sessions)
+    local next_workloads, diagnostics, seen = {}, {}, {}
+    if #sessions == 0 then
+        return next_workloads, diagnostics
+    end
+    local completed
+    for _, session in ipairs(sessions) do
+        local requested = state.completed_by_id[session.id]
+        completed = completed or requested
+        next_workloads[session.id] = { live = {}, completed = requested and {} or nil }
+        seen[session.id] = {}
+    end
+    local scope = #sessions == 1 and sessions[1] or nil
+    local query = (scope or completed) and { session = scope, completed = completed } or nil
+    local called, ok, err, entries, warnings = pcall(api().terminal.list, query)
+    if not called or not ok then
+        diagnostics[#diagnostics + 1] = "terminal discovery: " .. tostring(called and err or ok)
+    end
+    vim.list_extend(diagnostics, warnings or {})
+
+    for _, entry in ipairs(ok == true and entries or {}) do
+        local owner = entry.session.id
+        local result = next_workloads[owner]
+        if result then
+            -- Even an unshown result supersedes a cached running row for the same workload.
+            seen[owner][workload_slot(entry)] = true
+            local group = entry.terminal.running == true and result.live
+                or (
+                    entry.kind == "persistent"
+                    and entry.terminal.running == false
+                    and result.completed
+                )
+            if group then
+                group[#group + 1] = vim.deepcopy(entry)
+            end
+        end
+    end
+    if #diagnostics > 0 then
+        for owner, result in pairs(next_workloads) do
+            result.partial = true
+            local previous = state.workloads_by_id[owner]
+            for _, entry in ipairs(previous and previous.live or {}) do
+                if not seen[owner][workload_slot(entry)] then
+                    -- Lack of discovery is not evidence that the cached workload ended.
+                    result.live[#result.live + 1] = entry
+                end
+            end
+        end
+    end
+    return next_workloads, diagnostics
+end
+
 local request_refresh
 local pending_terminal_refresh
-local function queue_terminal_refresh()
-    if not state.open or vim.v.exiting ~= vim.NIL or pending_terminal_refresh == state.instance then
+local function queue_terminal_refresh(workloads)
+    if not state.open or vim.v.exiting ~= vim.NIL then
         return
     end
     local instance = state.instance
-    pending_terminal_refresh = instance
+    if pending_terminal_refresh and pending_terminal_refresh.instance == instance then
+        pending_terminal_refresh.workloads = pending_terminal_refresh.workloads or workloads
+        return
+    end
+    local queued = { instance = instance, workloads = workloads }
+    pending_terminal_refresh = queued
     vim.schedule(function()
-        if pending_terminal_refresh == instance then
+        if pending_terminal_refresh == queued then
             pending_terminal_refresh = nil
         end
         if
@@ -1167,8 +1249,9 @@ local function queue_terminal_refresh()
         if pending then
             -- Let the current snapshot or action finish before reading again.
             pending.refresh_terminals = true
+            pending.refresh_workloads = pending.refresh_workloads or queued.workloads
         else
-            request_refresh()
+            request_refresh({ workloads = queued.workloads })
         end
     end)
 end
@@ -1188,7 +1271,7 @@ request_refresh = function(options)
         state.refresh_token = nil
         state.cancel_task = nil
         if token.refresh_terminals then
-            queue_terminal_refresh()
+            queue_terminal_refresh(token.refresh_workloads)
         end
     end
     local function done(snapshot, captured_targets)
@@ -1196,10 +1279,27 @@ request_refresh = function(options)
             return
         end
         local called, committed, err = pcall(function()
+            local previous = state.workloads_by_id
+            local diagnostics
+            if options and options.workloads then
+                local next_workloads
+                next_workloads, diagnostics = collect_workloads(snapshot.sessions or {})
+                if not alive() then
+                    return nil
+                end
+                state.workloads_by_id = next_workloads
+            end
             local rendered, render_err =
                 commit(snapshot, false, false, alive, captured_targets or {})
-            if rendered and alive() then
-                notify_refresh_diagnostics(snapshot.diagnostics)
+            if alive() then
+                if rendered then
+                    notify_refresh_diagnostics(snapshot.diagnostics)
+                    if diagnostics then
+                        notify_refresh_diagnostics(diagnostics, "workload_diagnostics")
+                    end
+                else
+                    state.workloads_by_id = previous
+                end
             end
             return rendered, render_err
         end)
@@ -1223,6 +1323,7 @@ request_refresh = function(options)
             report_error(err)
         end,
     }, options or {})
+    async_options.workloads = nil
     local ok, cancel_or_err = pcall(api().active.snapshot_async, done, async_options)
     if not ok then
         if alive() then
@@ -1389,7 +1490,7 @@ local function queue_switch_refresh(loaded)
             report_error(snapshot)
         end
         capture_width()
-        request_refresh({ marks = true })
+        request_refresh({ marks = true, workloads = true })
     end
     vim.schedule(refresh)
 end
@@ -1426,7 +1527,7 @@ local function run_action(start, switch)
                 vim.schedule(token.refresh_after_action)
             end
             if refresh and token.refresh_terminals then
-                queue_terminal_refresh()
+                queue_terminal_refresh(token.refresh_workloads)
             end
         end
     end
@@ -1539,7 +1640,45 @@ local function registered_nonterminal(row)
         and vim.bo[buf].buftype ~= "terminal"
 end
 
+local function terminal_action(action, row)
+    row = row or selected_row()
+    if busy() or not row or not row.terminal_entry then
+        return false
+    end
+    -- Keep the proof selected by the user, including through confirmation.
+    local entry = vim.deepcopy(row.terminal_entry)
+    local switch = action == "open" or action == "history" or action == "browse"
+    return run_action(function(finish)
+        finish(function()
+            local ok, err, details, diagnostics = terminal_ui.execute(entry, action)
+            if not ok and type(err) == "string" and err:find("refresh and reselect", 1, true) then
+                queue_terminal_refresh(true)
+            end
+            if ok and action == "inspect" then
+                if entry.kind == "builtin" then
+                    -- Read the cached OSC 7 hint only after validating the selected job.
+                    local directory = require("sess.terminal.inventory").builtin_directory(entry)
+                    if directory then
+                        details = terminal_ui.details(entry, { directory = directory })
+                    end
+                end
+                if not help.inspect_terminal(details) then
+                    return false, "failed to open terminal details", nil, diagnostics
+                end
+                return nil, nil, nil, diagnostics -- a read-only popup needs no inventory refresh
+            end
+            return ok, err, details, diagnostics
+        end)
+    end, switch)
+end
+
 local function accept()
+    local row = selected_row()
+    if row and row.kind == "terminal" then
+        return terminal_action(row.terminal_entry.terminal.running and "open" or "history", row)
+    elseif row and row.kind == "terminal_section" then
+        return false
+    end
     return session_action(function(session, row)
         if row.kind == "tab" then
             if row.handle then
@@ -1614,8 +1753,11 @@ local function focus_agent()
     end, false, row)
 end
 
-local function inspect_agent()
+local function inspect_selected()
     local row = selected_row()
+    if row and not row.agent_id and row.terminal_entry then
+        return terminal_action("inspect", row)
+    end
     if busy() or not row or not row.agent_id then
         return false
     end
@@ -1647,6 +1789,13 @@ local function inspect_agent()
         agent = row.agent,
         attention_now = attention_clock.now(),
     })
+    if row.terminal_entry then
+        for _, line in ipairs(terminal_ui.details(row.terminal_entry)) do
+            if vim.startswith(line, "Workload: ") or vim.startswith(line, "View: ") then
+                lines[#lines + 1] = line
+            end
+        end
+    end
     return help.inspect(lines)
 end
 
@@ -1750,6 +1899,45 @@ local function rename_selected()
             end
         )
     end)
+end
+
+local function toggle_completed()
+    local row = selected_row()
+    if busy() or not row then
+        return false
+    end
+    local session, err = live_session(row.session_id)
+    if not session then
+        report_error(err)
+        return false
+    end
+    local id = session.id
+    local key = require("sess.ui.rows").session_key(id)
+    local previous_expansion, previous_workloads = state.expanded[key], state.workloads_by_id
+    local showing = state.completed_by_id[id]
+    local instance = state.instance
+    local next_workloads, diagnostics
+    if showing then
+        state.completed_by_id[id] = nil
+        next_workloads = { [id] = { live = (previous_workloads[id] or {}).live or {} } }
+    else
+        state.completed_by_id[id] = true
+        next_workloads, diagnostics = collect_workloads({ session })
+        if state.instance ~= instance then
+            return false
+        end
+        state.expanded[key] = true
+    end
+    state.workloads_by_id = vim.tbl_extend("force", previous_workloads, next_workloads)
+    if redraw_view() then
+        if diagnostics then
+            notify_refresh_diagnostics(diagnostics, "workload_diagnostics")
+        end
+        return true
+    end
+    state.completed_by_id[id], state.expanded[key] = showing, previous_expansion
+    state.workloads_by_id = previous_workloads
+    return false
 end
 
 local function toggle_selected()
@@ -2003,13 +2191,22 @@ local function install_mappings()
         end)
     end)
     map("focus_agent", focus_agent)
-    map("inspect", inspect_agent)
+    map("inspect", inspect_selected)
     map("acknowledge", acknowledge_agent)
+    map("show_completed", toggle_completed)
+    for key, action in pairs({
+        browse_output = "browse",
+        stop_terminal = "stop",
+    }) do
+        map(key, function()
+            return terminal_action(action)
+        end)
+    end
     map("help", function()
         local row = selected_row()
         local current = api().state.current()
-        local row_types = state.options.mode == "tabs" and "session, tab, or agent"
-            or "session/agent"
+        local row_types = state.options.mode == "tabs" and "session, tab, agent, or terminal"
+            or "session, agent, or terminal"
         local reason = not row and ("cursor is not on a " .. row_types .. " row") or nil
         local session = row and live_session(row.session_id)
         if row and not session then
@@ -2030,8 +2227,21 @@ local function install_mappings()
                 focus_reason = "agent session is not current"
             end
         end
+        local terminal = row and row.terminal_entry
+        local terminal_actions = terminal and terminal_ui.actions(terminal)
         help.show({
             row_reason = reason,
+            accept_reason = row and row.kind == "terminal_section" and "select a terminal result"
+                or nil,
+            accept_terminal = row
+                    and row.kind == "terminal"
+                    and terminal_actions
+                    and terminal_actions[terminal.terminal.running and "open" or "history"]
+                or nil,
+            inspect_terminal = terminal_actions and not row.agent_id and terminal_actions.inspect
+                or nil,
+            terminal_actions = terminal_actions,
+            showing_completed = row and state.completed_by_id[row.session_id],
             rename_reason = parked_tab and "open the tab before renaming it" or nil,
             focus_reason = focus_reason,
             inspect_reason = inspect_reason,
@@ -2210,7 +2420,8 @@ function M.open(enter)
             return false, tostring(snapshot)
         end
         state.instance, state.pending_action = {}, nil
-        state.refresh_diagnostics = {}
+        state.refresh_diagnostics, state.workload_diagnostics = {}, {}
+        state.completed_by_id, state.workloads_by_id = {}, {}
         git.clear_cache()
         local win, err = create_window(enter ~= false)
         if not win then
@@ -2230,7 +2441,7 @@ function M.open(enter)
         end
         state.was_opened = true
         start_polling()
-        request_refresh()
+        request_refresh({ workloads = true })
         queue_git_refresh()
         return true
     end)
@@ -2337,7 +2548,7 @@ function M.redraw_heading()
     end
 end
 
-function M.refresh()
+function M.refresh(workloads)
     if not state.open then
         return false, "sidebar is closed"
     end
@@ -2350,9 +2561,13 @@ function M.refresh()
     end
     capture_width()
     if state.refreshing then
+        if workloads ~= false then
+            state.refresh_token.refresh_terminals = true
+            state.refresh_token.refresh_workloads = true
+        end
         return true
     end
-    return request_refresh({ marks = true })
+    return request_refresh({ marks = true, workloads = workloads ~= false })
 end
 
 function M.stop()
@@ -2587,17 +2802,20 @@ vim.api.nvim_create_autocmd("User", {
     pattern = "SessTerminalViewOpened",
     callback = function()
         follow_current_tab()
-        queue_terminal_refresh()
+        queue_terminal_refresh(true)
     end,
 })
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
+    -- ViewChanged also fires for ordinary new output; do not inventory on it.
     pattern = {
         "SessTerminalViewChanged",
         "SessAgentCompletionSeen",
         "SessAgentProgramStatusChanged",
     },
-    callback = queue_terminal_refresh,
+    callback = function()
+        queue_terminal_refresh()
+    end,
 })
 vim.api.nvim_create_autocmd("WinClosed", {
     group = sidebar_group,
@@ -2662,7 +2880,7 @@ vim.api.nvim_create_autocmd("BufWipeout", {
     end,
 })
 
-vim.api.nvim_create_autocmd({ "TermClose", "BufUnload" }, {
+vim.api.nvim_create_autocmd({ "TermOpen", "TermClose", "BufUnload" }, {
     group = sidebar_group,
     callback = function(event)
         -- Neovim may delete the buffer in an earlier TermClose callback.
@@ -2670,7 +2888,7 @@ vim.api.nvim_create_autocmd({ "TermClose", "BufUnload" }, {
             event.event == "TermClose"
             or (valid_buffer(event.buf) and vim.bo[event.buf].buftype == "terminal")
         then
-            queue_terminal_refresh()
+            queue_terminal_refresh(true)
         end
     end,
 })

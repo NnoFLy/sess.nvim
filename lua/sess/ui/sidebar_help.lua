@@ -19,6 +19,9 @@ local actions = {
     { "focus_agent", "Focus agent without switching sessions", "focus" },
     { "inspect", "Inspect agent status and evidence", "inspect" },
     { "acknowledge", "Acknowledge", "acknowledge" },
+    { "show_completed", "Show completed", "row" },
+    { "browse_output", "Browse output", "browse" },
+    { "stop_terminal", "Stop", "stop" },
     { "help", "Open this help" },
     { "close", "Close sidebar", nil, "close_alt" },
 }
@@ -67,8 +70,9 @@ local open_popup
 function M.show(context)
     local lines = {
         "SESS SIDEBAR ACTIONS",
-        context.mode == "tabs" and "Session actions on tab or agent rows target their parent."
-            or "Session actions on agent rows target their parent session.",
+        context.mode == "tabs"
+                and "Session actions on tab, agent, or terminal rows target their parent."
+            or "Session actions on agent or terminal rows target their parent.",
         "j/k, <C-f>/<C-b> scroll help; q/<Esc> dismiss.",
         "",
     }
@@ -99,7 +103,22 @@ function M.show(context)
         local key = name == "move" and ":Sess move up / down" or context.keymaps[name]
         local alt = context.keymaps[alias]
         if key or alt then
-            if context.mode == "tabs" and name == "accept" then
+            local terminal = context.terminal_actions and context.terminal_actions[condition]
+            local reason = reasons[condition]
+            if name == "accept" and context.accept_terminal then
+                terminal = context.accept_terminal
+            elseif name == "accept" then
+                reason = reason or context.accept_reason
+            elseif name == "inspect" then
+                terminal = context.inspect_terminal
+            end
+            if terminal then
+                description, reason = terminal.label, terminal.reason
+            elseif condition == "browse" or condition == "stop" then
+                reason = context.row_reason or "select a terminal workload"
+            elseif name == "show_completed" and context.showing_completed then
+                description = "Hide completed"
+            elseif context.mode == "tabs" and name == "accept" then
                 description = "Open tab or load session and focus agent"
             elseif context.mode == "tabs" and name == "rename" then
                 description = "Rename selected tab or session"
@@ -108,13 +127,17 @@ function M.show(context)
             elseif context.agent_actions and context.agent_actions[condition] then
                 description = context.agent_actions[condition].label
             end
-            local reason = reasons[condition]
             if context.busy and name ~= "help" and name ~= "close" then
                 reason = "action/refresh in progress"
             end
             local label = key and alt and (key .. " / " .. alt) or key or alt
             add_action({ label, description }, reason)
         end
+    end
+    local remove = context.terminal_actions and context.terminal_actions.remove
+    if remove and not remove.available and remove.reason then
+        -- Explain the restriction without advertising a Sidebar shortcut.
+        add_action({ "—", remove.label }, remove.reason)
     end
     add_action({ "<LeftMouse>", "Select row" })
     if context.keymaps.accept_mouse then
@@ -218,6 +241,13 @@ end
 
 function M.inspect(details)
     return open_popup(vim.list_extend({ "SESS AGENT DETAILS", "q/<Esc> dismiss.", "" }, details), 0)
+end
+
+function M.inspect_terminal(details)
+    return open_popup(
+        vim.list_extend({ "SESS TERMINAL DETAILS", "q/<Esc> dismiss.", "" }, details),
+        0
+    )
 end
 
 return M

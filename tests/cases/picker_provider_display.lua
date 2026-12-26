@@ -12,6 +12,7 @@ local cases = {
         data = {
             kind = "builtin",
             name = "term://" .. cwd .. "//42:zsh",
+            terminal = { running = true },
             buf = 1,
             job = 2,
             session = session,
@@ -61,7 +62,7 @@ for key, case in pairs(cases) do
     local text, highlights = wide.display()
     assert(vim.startswith(text, prefix .. case.name), text)
     if key == "term" then
-        assert(vim.endswith(text, session.metadata.name), text)
+        assert(text:find(session.metadata.name, 1, true) and vim.endswith(text, "running"), text)
         assert(not text:find(cwd, 1, true) and not text:find("Neovim", 1, true), text)
     else
         assert(text:find(cwd, 1, true) and vim.endswith(text, case.detail), text)
@@ -98,6 +99,86 @@ assert(with_directory:find("/code/", 1, true) and vim.endswith(with_directory, "
 assert(not with_directory:find("OSC 7:", 1, true), with_directory)
 assert(not with_directory:find(report, 1, true), with_directory)
 assert(not terminal_row(14):find("/", 1, true))
+
+local function persistent(id, pid, running, result)
+    return {
+        kind = "persistent",
+        session = session,
+        terminal = {
+            id = id,
+            owner = session.id,
+            session = "$1",
+            window = "@2",
+            pane = "%" .. pid,
+            server = 101,
+            pid = pid,
+            command = "same label",
+            running = running,
+            status = result,
+        },
+    }
+end
+local running, retained = persistent("running", 102, true), persistent("finished", 103, false, 8)
+local listings, directories = 0, 0
+providers.by_key.term.list = function(options)
+    listings = listings + 1
+    if listings == 1 then
+        fixture.equal(nil, options)
+        return true, nil, { running }
+    end
+    fixture.equal({ completed = true, session = session.id }, options)
+    return true, nil, { retained, running }, { "partial discovery" }
+end
+local tmux = require("sess.terminal.tmux")
+local directory_async = tmux.directory_async
+tmux.directory_async = function(record, callback)
+    fixture.equal(running.terminal, record)
+    directories = directories + 1
+    callback(report)
+end
+local function quiet() end
+local live, cancel_live = providers.terminal_listing(quiet)
+fixture.equal({ running }, live.entries)
+assert(not live.show_completed)
+cancel_live()
+local combined, cancel =
+    providers.terminal_listing(quiet, { completed = true, session = session.id })
+assert(combined.show_completed and combined.warnings)
+combined.refresh_directory(retained)
+fixture.equal(2, directories)
+providers.associate_terminals(combined, {
+    entries = {
+        {
+            session = session,
+            identity = { persistent = running.terminal },
+            agent = { status = "blocked" },
+        },
+        {
+            session = session,
+            identity = { persistent = retained.terminal },
+            agent = { status = "blocked" },
+        },
+    },
+})
+local grouped = providers.finder("term", { available_width = 100 }, nil, combined)
+local result, live_result = grouped.entry_maker(retained), grouped.entry_maker(running)
+fixture.equal(2, result.terminal_group)
+fixture.equal(1, live_result.terminal_group)
+fixture.equal("Listing warnings", grouped._sess_listing)
+fixture.equal("same label", result.search_fields.command)
+fixture.equal(session.metadata.name, result.search_fields.session)
+fixture.equal(cwd, result.search_fields.cwd)
+fixture.equal("exit 8", result.search_fields.status)
+fixture.equal("blocked", live_result.search_fields.status)
+fixture.equal(nil, result.value.agent_entry)
+fixture.equal(nil, result.value.reported_directory)
+assert(result.display():find("Completed", 1, true) and result.display():find("exit 8", 1, true))
+assert(
+    live_result.display():find("Live", 1, true)
+        and live_result.display():find("needs input", 1, true)
+)
+cancel()
+tmux.directory_async = directory_async
 
 local display = require("telescope._extensions.sess.result_display")
 local workspaces = {

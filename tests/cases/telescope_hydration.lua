@@ -265,10 +265,18 @@ local providers = require("telescope._extensions.sess.providers")
 providers.finder = function()
     return { results = {} }
 end
-providers.by_key.term.available = function()
-    return true
-end
-providers.by_key.term.enter = function()
+local terminal_api = require("sess.api").terminal
+local builtin = {
+    kind = "builtin",
+    session = session,
+    terminal = { running = true },
+    buf = 1,
+    job = 1,
+    proof = { owner = session.id, identity = { dev = 1, ino = 1 }, buf = 1, job = 1 },
+}
+local open_terminal = terminal_api.open
+terminal_api.open = function(entry)
+    fixture.equal(builtin, entry)
     calls[#calls + 1] = "terminal"
     return true
 end
@@ -323,11 +331,17 @@ fixture.equal({}, navigation)
 keys.i["<Tab>"]()
 fixture.equal("term", literal_picker._sess_context)
 fixture.equal("agent:pi", filter())
-selected = { value = { provider = "term", data = {} } }
-for _, mode in ipairs({ "i", "n" }) do
+selected = { value = { provider = "term", data = builtin } }
+for i, mode in ipairs({ "i", "n" }) do
     keys[mode]["<C-n>"]()
     keys[mode]["<C-p>"]()
     keys[mode]["<CR>"]()
+    assert(
+        vim.wait(1000, function()
+            return #calls == 3 + i
+        end),
+        "terminal Enter did not dispatch after deferring the view action"
+    )
 end
 fixture.equal({ "enter", "next", "previous", "terminal", "terminal" }, calls)
 fixture.equal({ "next", "previous", "next", "previous" }, navigation)
@@ -347,6 +361,7 @@ literal_picker:reset_prompt("agent:pi")
 keys.i["<CR>"]()
 keys.i["<C-n>"]()
 fixture.equal({ "enter", "next", "previous", "terminal", "terminal" }, calls)
+terminal_api.open = open_terminal
 fixture.equal("pi", filter())
 fixture.equal("agent", literal_picker._sess_context)
 

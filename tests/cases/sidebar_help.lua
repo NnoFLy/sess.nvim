@@ -88,7 +88,13 @@ assert(not table.concat(lines, "\n"):find(row_reason, 1, true))
 assert(help.close())
 
 -- No empty unavailable section when every action is available.
-lines = show({ mode = "tabs" })
+lines = show({
+    mode = "tabs",
+    terminal_actions = {
+        browse = { label = "Browse output" },
+        stop = { label = "Stop" },
+    },
+})
 assert(not vim.list_contains(lines, "UNAVAILABLE"))
 assert(help.close())
 

@@ -24,6 +24,7 @@ for _, keymaps in ipairs({
     { inspect = "" },
     { accept_mouse = "A" },
     { accept = "<2-LeftMouse>" },
+    { acknowledge = "gS", stop_terminal = "gS" },
 }) do
     local valid, config_err = sess.setup({ sidebar = { keymaps = keymaps } })
     assert(not valid and config_err:find("sidebar.keymaps", 1, true), config_err)
@@ -46,10 +47,14 @@ local ok, err = sess.setup({
             refresh_alt = false,
             help = "gh",
             inspect = "zi",
+            acknowledge = "gS",
         },
     },
 })
 assert(ok, err)
+fixture.equal("gS", opts.get().sidebar.keymaps.acknowledge)
+fixture.equal(false, opts.get().sidebar.keymaps.stop_terminal)
+fixture.equal("<C-g>", opts.get().sidebar.keymaps.show_completed)
 
 local sidebar = require("sess.ui.sidebar")
 local warning = vim.api.nvim_get_hl(0, { name = "DiagnosticWarn", link = false })

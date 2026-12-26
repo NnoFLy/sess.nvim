@@ -560,7 +560,11 @@ function M.new(options)
                     if context ~= "ss" then
                         local provider =
                             require("telescope._extensions.sess.providers").by_key[context]
-                        if provider.preview_async then
+                        -- Ordinary live selection keeps its cancellable output preview;
+                        -- completed output is read only by the explicit history action.
+                        local terminal = context == "term" and value.data.terminal
+                        local completed = terminal and terminal.running == false
+                        if provider.preview_async and not completed then
                             active_generation = state.get_active_generation()
                             local delivered = false
                             request.cancel = provider.preview_async(value.data, function(output)
@@ -580,7 +584,11 @@ function M.new(options)
                             end
                             return
                         end
-                        return provider.preview(value.data)
+                        return provider.preview(
+                            value.data,
+                            value.reported_directory,
+                            value.agent_entry
+                        )
                     end
                     return M.format(value, selected_context(picker, value, options))
                 end)
