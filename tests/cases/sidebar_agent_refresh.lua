@@ -67,7 +67,7 @@ assert(
 pane_title = "Action Required"
 assert(
     vim.wait(1500, function()
-        return has_text("blocked")
+        return has_text("needs input")
     end),
     "sidebar did not pick up a title-only status change"
 )

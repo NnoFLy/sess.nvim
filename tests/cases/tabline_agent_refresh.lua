@@ -210,9 +210,9 @@ assert(api.agent.register(session.id, {
     status = "blocked",
 }))
 assert(vim.wait(4000, function()
-    return rendered():find("3: pi ⚠ blocked", 1, true)
+    return rendered():find("3: pi ! needs input", 1, true)
 end, 20))
 assert(api.agent.report(session.id, "registered", { source = "test", seq = 1, status = "done" }))
 assert(vim.wait(4000, function()
-    return rendered():find("3: pi ✓ done", 1, true)
+    return rendered():find("3: pi ◇ finished", 1, true)
 end, 20))

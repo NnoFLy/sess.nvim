@@ -2,6 +2,7 @@ local detector = require("sess.agent.detect")
 local terminal_probe = require("sess.agent.terminal_probe")
 local opts = require("sess.api.opts")
 local editor = require("sess.editor")
+local agent_status = require("sess.ui.agent_status")
 local display = require("sess.ui.display")
 local icons = require("sess.ui.icons")
 local state = require("sess.state")
@@ -284,6 +285,112 @@ function M.render(content)
     return bounded(offset.col) .. title
 end
 
+local status_highlights = {
+    blocked = "SessSidebarBlocked",
+    done = "SessSidebarDone",
+    done_seen = "SessSidebarIdle",
+    working = "SessSidebarWorking",
+    unknown = "SessSidebarUnknown",
+    idle = "SessSidebarIdle",
+}
+
+local function tab_status_parts(tab, style)
+    if not tab.agent then
+        return {}
+    end
+    -- An initial done observation is not evidence of an unseen completion.
+    if style == "attention" and tab.agent.status == "done" and tab.agent.seen ~= false then
+        return {}
+    end
+    return agent_status.parts(tab.agent, { style = style, highlights = status_highlights })
+end
+
+local function set_status_parts(tabs, style)
+    local width = 0
+    for _, tab in ipairs(tabs) do
+        tab.parts = tab_status_parts(tab, style)
+        tab.status_width = #tab.parts > 0 and 1 or 0
+        for _, part in ipairs(tab.parts) do
+            tab.status_width = tab.status_width + display.display_width(part.text)
+        end
+        width = width + tab.status_width
+    end
+    return width
+end
+
+local function fit_auto(tabs, full_status_width)
+    if full_status_width == 0 then
+        return
+    end
+    local offset = geometry()
+    local available = vim.o.columns
+    if offset then
+        available = offset.col == 0 and available - offset.width - 1 or offset.col
+    end
+    local names_width, widest_name = 0, 0
+    for _, tab in ipairs(tabs) do
+        available = available - #tab.prefix - 1 -- ASCII tab number, separator, and trailing space.
+        tab.name_width = display.display_width(tab.name)
+        names_width = names_width + tab.name_width
+        widest_name = math.max(widest_name, tab.name_width)
+    end
+    if names_width + full_status_width <= available then
+        return
+    end
+    if names_width + set_status_parts(tabs, "compact") <= available then
+        return
+    end
+
+    -- Keep compact attention markers before allocating cells to names.
+    for _, tab in ipairs(tabs) do
+        if #tab_status_parts(tab, "attention") > 0 then
+            available = available - tab.status_width
+        else
+            tab.parts = {}
+        end
+    end
+    local low, high = 0, widest_name
+    while low < high do
+        local cap = math.floor((low + high + 1) / 2)
+        local width = 0
+        for _, tab in ipairs(tabs) do
+            width = width + math.min(tab.name_width, cap)
+        end
+        if width <= available then
+            low = cap
+        else
+            high = cap - 1
+        end
+    end
+    local ellipsis = display.display_width(icons.ellipsis) == 1 and icons.ellipsis or "."
+    for _, tab in ipairs(tabs) do
+        tab.name = display.truncate_end(tab.name, low, ellipsis)
+    end
+end
+
+local function render_tabs(tabs, style)
+    local status_width = set_status_parts(tabs, style == "auto" and "full" or style)
+    if style == "auto" then
+        fit_auto(tabs, status_width)
+    end
+    local parts = {}
+    for number, tab in ipairs(tabs) do
+        local highlight = "%#" .. tab.highlight .. "#"
+        parts[#parts + 1] = "%" .. number .. "T" .. highlight .. tab.prefix
+        parts[#parts + 1] = tab.name:gsub("%%", "%%%%")
+        if #tab.parts > 0 then
+            parts[#parts + 1] = " "
+            for _, part in ipairs(tab.parts) do
+                parts[#parts + 1] = part.highlight and "%#" .. part.highlight .. "#" or highlight
+                parts[#parts + 1] = part.text:gsub("%%", "%%%%")
+            end
+            parts[#parts + 1] = highlight
+        end
+        parts[#parts + 1] = " "
+    end
+    return table.concat(parts) .. "%T%#TabLineFill#"
+end
+
 --- Render the built-in native tab list with tab-number click targets.
 function M.provider()
     local tabs = {}
@@ -325,24 +432,18 @@ function M.provider()
             end
         end
         local name, status = display_name(tab, win, buf, session, terminal)
-        local suffix = show_agent_status and status and " " .. icons.status[status] .. " " .. status
-            or ""
-        tabs[#tabs + 1] = "%"
-            .. number
-            .. "T%#"
-            .. highlight
-            .. "# "
-            .. number
-            .. ": "
-            .. name:gsub("%%", "%%%%")
-            .. suffix
-            .. " "
+        tabs[number] = {
+            name = name,
+            prefix = " " .. number .. ": ",
+            highlight = highlight,
+            agent = show_agent_status and status and { status = status } or nil,
+        }
     end
     terminal_tabs, terminals_by_buffer, agent_session = terminals, by_buffer, session_id
     focused_terminal = focused
     -- Job checks and discovery run in the event loop, outside tabline evaluation.
     refresh_agent_labels(0)
-    return M.render(table.concat(tabs) .. "%T%#TabLineFill#")
+    return M.render(render_tabs(tabs, opts.tabline_status_style()))
 end
 
 -- Partial :set operations preserve Neovim's hidden insecure-option flag.

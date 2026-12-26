@@ -21,6 +21,8 @@ local path = require("sess.ui.path")
 local path_utils = require("sess.path")
 local search = require("telescope._extensions.sess.search")
 local rows = require("sess.ui.rows")
+local agent_status = require("sess.ui.agent_status")
+local display_cells = require("sess.ui.display")
 local layout = require("telescope._extensions.sess.layout")
 local icons = require("telescope._extensions.sess.icons")
 local result_display = require("telescope._extensions.sess.result_display")
@@ -50,7 +52,8 @@ local function display_options(options)
         options.highlights = {}
     end
     options.mode = layout.display_mode(options, options.result_width)
-    options.symbols = icons.for_display(options)
+    options.symbols =
+        vim.tbl_deep_extend("force", icons.for_display(options), options.symbols or {})
     return options
 end
 
@@ -78,7 +81,7 @@ end
 local function hydrate_search_finder(callback, previous_snapshot, build_finder)
     return api.active.snapshot_async(function(snapshot)
         log.diagnostics(snapshot and snapshot.diagnostics)
-        local finder = build_finder(snapshot and snapshot.agents_by_id or {})
+        local finder = build_finder(snapshot or {})
         callback(finder, finder.results, snapshot)
     end, {
         marks = false,
@@ -86,8 +89,25 @@ local function hydrate_search_finder(callback, previous_snapshot, build_finder)
     })
 end
 
-local function session_display_parts(session, opts)
-    return rows.format_session_parts(session, opts)
+local function agent_context(snapshot, id, active)
+    if not id or not active then
+        return nil
+    end
+    local agents = (snapshot.agents_by_id or {})[id]
+    local loaded = snapshot.agents_loaded_by_id
+    return {
+        agents = agents,
+        loaded = loaded == nil and agents ~= nil or loaded ~= nil and loaded[id] == true,
+        stale = (snapshot.stale_by_id or {})[id] == true,
+    }
+end
+
+local function ordinal(fields, agents)
+    local parts = { search.ordinal(fields) }
+    for _, agent in ipairs(agents or {}) do
+        parts[#parts + 1] = agent_status.label(agent)
+    end
+    return table.concat(parts, " ")
 end
 
 local function display_parts_text(parts)
@@ -96,6 +116,54 @@ local function display_parts_text(parts)
         values[#values + 1] = part.text
     end
     return table.concat(values)
+end
+
+local function with_agent_summary(parts, status, opts)
+    if not status or opts.show_agent_summary == false then
+        return parts
+    end
+    local width = opts.available_width
+    local summary_opts = vim.tbl_extend("force", opts, {
+        loaded = status.loaded,
+        stale = status.stale,
+    })
+    local gap = 2
+    local minimum_identity = 0
+    for _, part in ipairs(parts) do
+        if part.shrink_priority then
+            minimum_identity = minimum_identity
+                + math.min(part.min_width or 0, display_cells.display_width(part.text))
+        elseif not part.omit_priority and not part.text:match("^%s*$") then
+            minimum_identity = minimum_identity + display_cells.display_width(part.text)
+        end
+    end
+    local summary =
+        agent_status.summary(status.agents, summary_opts, width and width - minimum_identity - gap)
+    if #summary == 0 then
+        return parts
+    end
+    local available = width and width - display_cells.display_width(display_parts_text(summary))
+    local left = vim.deepcopy(parts)
+    for _, part in ipairs(left) do
+        if not part.shrink_priority and part.text:match("^%s%s%s+$") then
+            -- Discard padding for a previously right-aligned metadata column
+            -- before shortening identity to make room for the new summary.
+            part.expendable, part.shrink_priority = true, 0
+        end
+    end
+    left = display_cells.fit_parts(left, available and available - gap)
+    local padding = available and available - display_cells.display_width(display_parts_text(left))
+        or gap
+    left[#left + 1] = { text = string.rep(" ", padding) }
+    return vim.list_extend(left, summary)
+end
+
+local function session_display_parts(session, opts)
+    return with_agent_summary(
+        rows.format_session_parts(session, opts),
+        opts.agent_summary,
+        opts.display or {}
+    )
 end
 
 local highlighted_display = result_display.highlighted
@@ -176,7 +244,7 @@ end
 local function build_directory_finder(
     prompt,
     display_opts,
-    agents_by_id,
+    snapshot,
     cached_candidates,
     search_options,
     context
@@ -213,7 +281,7 @@ local function build_directory_finder(
 
     local results, workspace_columns = {}, {}
     search_options = search_options or configured_search_options()
-    agents_by_id = agents_by_id or {}
+    local agents_by_id = snapshot.agents_by_id or {}
     for _, candidate in ipairs(candidates) do
         local candidate_path = path_utils.identity(candidate.path) or candidate.path
         local session = by_path[candidate_path]
@@ -229,6 +297,8 @@ local function build_directory_finder(
             id = session and session.id,
             metadata = metadata,
         }
+        local session_id = session and session.id
+        local status = agent_context(snapshot, session_id, active_by_id[session_id])
         local display_parts = not workspace
             and session_display_parts(display_session, {
                 active = session and active_by_id[session.id] == true,
@@ -237,9 +307,9 @@ local function build_directory_finder(
                 mark = session and mark_by_id[session.id],
                 mark_width = mark_width,
                 name_width = name_width,
+                agent_summary = status,
                 display = display,
             })
-        local session_id = session and session.id
         local search_fields = search.fields_for_session(display_session, {
             mark = mark_by_id[session_id],
             current = current and session and current.id == session_id,
@@ -261,7 +331,8 @@ local function build_directory_finder(
             display = display_parts and display_parts_text(display_parts) or nil,
             display_parts = display_parts,
             search_fields = search_fields,
-            ordinal = search.ordinal(search_fields),
+            ordinal = ordinal(search_fields, agents_by_id[session_id]),
+            agent_context = status,
         }
         results[#results + 1] = entry
         if workspace then
@@ -303,7 +374,7 @@ local function build_directory_finder(
                     row and row.display_parts or entry.display_parts,
                     row and row.display or entry.display
                 ),
-                ordinal = row and row.ordinal or entry.ordinal,
+                ordinal = entry.ordinal,
                 search_fields = row and row.search_fields or entry.search_fields,
             }
         end,
@@ -322,17 +393,23 @@ function M.generate_directory_finder(
     if err then
         log.error(err)
     end
-    local finder =
-        build_directory_finder(prompt, display_opts, {}, candidates, search_options, context)
+    local finder = build_directory_finder(
+        prompt,
+        display_opts,
+        previous_snapshot or {},
+        candidates,
+        search_options,
+        context
+    )
     if not callback then
         return finder
     end
 
-    local cancel = hydrate_search_finder(callback, previous_snapshot, function(agents_by_id)
+    local cancel = hydrate_search_finder(callback, previous_snapshot, function(snapshot)
         return build_directory_finder(
             prompt,
             display_opts,
-            agents_by_id,
+            snapshot,
             candidates,
             search_options,
             context
@@ -362,7 +439,7 @@ end
 
 local function build_new_finder(
     display_opts,
-    agents_by_id,
+    snapshot,
     cached_results,
     cached_err,
     cached_diagnostics,
@@ -394,7 +471,7 @@ local function build_new_finder(
     )
     local now = os.time()
     search_options = search_options or configured_search_options()
-    agents_by_id = agents_by_id or {}
+    local agents_by_id = snapshot.agents_by_id or {}
     for _, entry in ipairs(results) do
         entry.search_fields = search.fields_for_session({
             id = entry.id,
@@ -433,6 +510,8 @@ local function build_new_finder(
         marks_by_id = mark_by_id,
         active_by_id = active_by_id,
         agents_by_id = agents_by_id,
+        agents_loaded_by_id = snapshot.agents_loaded_by_id,
+        stale_by_id = snapshot.stale_by_id,
         current_id = current and current.id,
         previous_id = previous and previous.id,
         exclude_current = hide_current,
@@ -477,6 +556,7 @@ local function build_new_finder(
                 }
             end
 
+            session.agent_context = agent_context(snapshot, session.id, active_by_id[session.id])
             if hide_current and session.id == current.id then
                 return nil
             end
@@ -501,6 +581,7 @@ local function build_new_finder(
                         or nil,
                     display = display,
                 })
+            display_parts = with_agent_summary(display_parts, session.agent_context, display)
 
             ---@type Sess.TelescopeFinderReturn
             local search_fields = row and row.search_fields
@@ -516,7 +597,7 @@ local function build_new_finder(
                 display = highlighted_display(display_parts, display_parts_text(display_parts)),
                 display_parts = display_parts,
                 search_fields = search_fields,
-                ordinal = search.ordinal(search_fields),
+                ordinal = ordinal(search_fields, agents_by_id[session.id]),
             }
         end,
     })
@@ -526,7 +607,7 @@ function M.generate_new_finder(display_opts, callback, previous_snapshot, search
     local cached_results, cached_err, cached_diagnostics = items.get_items()
     local finder = build_new_finder(
         display_opts,
-        {},
+        previous_snapshot or {},
         cached_results,
         cached_err,
         cached_diagnostics,
@@ -536,10 +617,10 @@ function M.generate_new_finder(display_opts, callback, previous_snapshot, search
         return finder
     end
 
-    local cancel = hydrate_search_finder(callback, previous_snapshot, function(agents_by_id)
+    local cancel = hydrate_search_finder(callback, previous_snapshot, function(snapshot)
         return build_new_finder(
             display_opts,
-            agents_by_id,
+            snapshot,
             cached_results,
             cached_err,
             cached_diagnostics,

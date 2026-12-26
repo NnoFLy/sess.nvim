@@ -30,7 +30,9 @@ vim.api.nvim_create_autocmd({ "TermOpen", "TermClose", "BufWipeout" }, {
 
 local function now_ms()
     local uv = vim.uv or vim.loop
-    if uv and uv.hrtime then return uv.hrtime() / 1000000 end
+    if uv and uv.hrtime then
+        return uv.hrtime() / 1000000
+    end
     return os.clock() * 1000
 end
 
@@ -74,8 +76,14 @@ local function valid_report_text(value, name, limit)
 end
 
 local function valid_report_seq(value)
-    if type(value) ~= "number" or value ~= value or value == math.huge or value == -math.huge
-        or value < 0 or value % 1 ~= 0 or value > MAX_REPORT_SEQ
+    if
+        type(value) ~= "number"
+        or value ~= value
+        or value == math.huge
+        or value == -math.huge
+        or value < 0
+        or value % 1 ~= 0
+        or value > MAX_REPORT_SEQ
     then
         return false, "seq must be a non-negative integer within the supported range"
     end
@@ -83,18 +91,28 @@ local function valid_report_seq(value)
 end
 
 local function utf8_width(byte)
-    if byte and byte >= 194 and byte <= 223 then return 2 end
-    if byte and byte >= 224 and byte <= 239 then return 3 end
-    if byte and byte >= 240 and byte <= 244 then return 4 end
+    if byte and byte >= 194 and byte <= 223 then
+        return 2
+    end
+    if byte and byte >= 224 and byte <= 239 then
+        return 3
+    end
+    if byte and byte >= 240 and byte <= 244 then
+        return 4
+    end
 end
 
 local function utf8_continuation(value, index)
     local byte = value:byte(index)
-    if not byte or byte < 128 or byte > 191 then return false end
+    if not byte or byte < 128 or byte > 191 then
+        return false
+    end
     local lead = index - 1
     while lead > 0 do
         local previous = value:byte(lead)
-        if previous < 128 or previous > 191 then break end
+        if previous < 128 or previous > 191 then
+            break
+        end
         lead = lead - 1
     end
     local width = utf8_width(value:byte(lead))
@@ -106,26 +124,36 @@ local function strip_report_controls(value)
     for index = 1, #value do
         local byte = value:byte(index)
         local c1 = byte >= 128 and byte <= 159 and not utf8_continuation(value, index)
-        if byte >= 32 and byte ~= 127 and not c1 then result[#result + 1] = string.char(byte) end
+        if byte >= 32 and byte ~= 127 and not c1 then
+            result[#result + 1] = string.char(byte)
+        end
     end
     return table.concat(result)
 end
 
 local function truncate_text(value, limit)
-    if #value <= limit then return value end
+    if #value <= limit then
+        return value
+    end
     local last = limit
-    while last > 0 and value:byte(last) >= 128 and value:byte(last) <= 191 do last = last - 1 end
+    while last > 0 and value:byte(last) >= 128 and value:byte(last) <= 191 do
+        last = last - 1
+    end
     local lead = last
     while lead > 1 and value:byte(lead - 1) >= 128 and value:byte(lead - 1) <= 191 do
         lead = lead - 1
     end
     local width = utf8_width(value:byte(lead))
-    if width and last - lead + 1 < width then return value:sub(1, lead - 1) end
+    if width and last - lead + 1 < width then
+        return value:sub(1, lead - 1)
+    end
     return value:sub(1, last)
 end
 
 local function sanitize_report_text(value)
-    if value == nil then return nil end
+    if value == nil then
+        return nil
+    end
     value = value:gsub("\r", "")
     value = value:gsub("\27%][^\7]*\7", "")
     value = value:gsub("\27%][^\27]*\27\\", "")
@@ -150,8 +178,13 @@ local function append_diagnostic(result, value)
         result[MAX_API_DIAGNOSTICS] = "diagnostics truncated"
         return
     end
-    local message = truncate_text(strip_report_controls(tostring(value or "unknown diagnostic")), MAX_REPORT_INFO_LENGTH)
-    if message ~= "" then result[#result + 1] = message end
+    local message = truncate_text(
+        strip_report_controls(tostring(value or "unknown diagnostic")),
+        MAX_REPORT_INFO_LENGTH
+    )
+    if message ~= "" then
+        result[#result + 1] = message
+    end
 end
 
 local valid_buffer_target
@@ -159,11 +192,14 @@ local terminal_buffer
 
 local function target_incarnation(agent)
     local bufnr = agent and agent.target and agent.target.bufnr
-    if not valid_buffer_target(bufnr) then return nil end
+    if not valid_buffer_target(bufnr) then
+        return nil
+    end
     local is_terminal = terminal_buffer(bufnr)
     local terminal_name = is_terminal and terminal_probe.name(bufnr) or nil
     if type(terminal_name) == "string" then
-        terminal_name = truncate_text(strip_report_controls(terminal_name), MAX_TERMINAL_NAME_LENGTH)
+        terminal_name =
+            truncate_text(strip_report_controls(terminal_name), MAX_TERMINAL_NAME_LENGTH)
     else
         terminal_name = nil
     end
@@ -175,7 +211,9 @@ local function target_incarnation(agent)
 end
 
 local function same_incarnation(report, incarnation)
-    if type(report) ~= "table" or type(incarnation) ~= "table" then return false end
+    if type(report) ~= "table" or type(incarnation) ~= "table" then
+        return false
+    end
     return report.bufnr == incarnation.bufnr
         and report.job_id == incarnation.job_id
         and report.terminal_name == incarnation.terminal_name
@@ -190,12 +228,17 @@ local function integration_details(session_id, agent_id, agent)
     local diagnostics = {}
     local sources = {}
     for source, report in pairs(reports) do
-        if type(report) == "table" and type(report.accepted_at) == "number"
+        if
+            type(report) == "table"
+            and type(report.accepted_at) == "number"
             and same_incarnation(report, incarnation)
         then
             sources[#sources + 1] = { source = source, report = report }
         elseif type(report) == "table" and not same_incarnation(report, incarnation) then
-            append_diagnostic(diagnostics, "integration report invalidated by target job replacement: " .. tostring(source))
+            append_diagnostic(
+                diagnostics,
+                "integration report invalidated by target job replacement: " .. tostring(source)
+            )
         end
     end
     table.sort(sources, function(left, right)
@@ -206,7 +249,9 @@ local function integration_details(session_id, agent_id, agent)
     end)
     for _, entry in ipairs(sources) do
         local report = entry.report
-        if not latest then latest = report end
+        if not latest then
+            latest = report
+        end
         local source = entry.source
         if report.released then
             append_diagnostic(diagnostics, "integration source released: " .. source)
@@ -222,25 +267,34 @@ local function integration_details(session_id, agent_id, agent)
         if type(rejection) == "table" and type(rejection.source) == "string" then
             append_diagnostic(
                 diagnostics,
-                "stale integration " .. (rejection.kind or "report") .. " rejected: " .. rejection.source
+                "stale integration "
+                    .. (rejection.kind or "report")
+                    .. " rejected: "
+                    .. rejection.source
             )
         end
     end
-    return selected and vim.deepcopy(selected) or nil, latest and vim.deepcopy(latest) or nil, diagnostics
+    return selected and vim.deepcopy(selected) or nil,
+        latest and vim.deepcopy(latest) or nil,
+        diagnostics
 end
 
 -- Bound sources even when test doubles or older runtimes inject state.
 local function report_source_count(reports, incarnation)
     local count = 0
     for _, report in pairs(reports or {}) do
-        if same_incarnation(report, incarnation) then count = count + 1 end
+        if same_incarnation(report, incarnation) then
+            count = count + 1
+        end
     end
     return count
 end
 
 local function current_report(reports, source, incarnation)
     local report = reports and reports[source]
-    if same_incarnation(report, incarnation) then return report end
+    if same_incarnation(report, incarnation) then
+        return report
+    end
     return nil
 end
 
@@ -305,25 +359,47 @@ local function validate(spec, partial, old)
     }
 
     if partial then
-        if spec.name == nil then result.name = previous.name end
-        if spec.info == nil then result.info = previous.info end
-        if spec.status == nil then result.status = previous.status end
-        if spec.bufnr == nil then result.target.bufnr = previous_target.bufnr end
-        if spec.winid == nil then result.target.winid = previous_target.winid end
+        if spec.name == nil then
+            result.name = previous.name
+        end
+        if spec.info == nil then
+            result.info = previous.info
+        end
+        if spec.status == nil then
+            result.status = previous.status
+        end
+        if spec.bufnr == nil then
+            result.target.bufnr = previous_target.bufnr
+        end
+        if spec.winid == nil then
+            result.target.winid = previous_target.winid
+        end
     end
 
     local ok, err = string_field(result.id, "id", true)
-    if not ok then return false, err end
+    if not ok then
+        return false, err
+    end
     ok, err = string_field(result.name, "name", true)
-    if not ok then return false, err end
+    if not ok then
+        return false, err
+    end
     ok, err = string_field(result.info, "info", false)
-    if not ok then return false, err end
+    if not ok then
+        return false, err
+    end
     ok, err = string_field(result.status, "status", false)
-    if not ok then return false, err end
+    if not ok then
+        return false, err
+    end
     ok, err = valid_buffer(result.target.bufnr)
-    if not ok then return false, err end
+    if not ok then
+        return false, err
+    end
     ok, err = valid_window(result.target.winid, result.target.bufnr)
-    if not ok then return false, err end
+    if not ok then
+        return false, err
+    end
 
     return true, result
 end
@@ -334,14 +410,26 @@ valid_buffer_target = function(bufnr)
 end
 
 terminal_buffer = function(bufnr)
-    if not valid_buffer_target(bufnr) then return false end
-    local type_ok, buftype = pcall(function() return vim.bo[bufnr].buftype end)
+    if not valid_buffer_target(bufnr) then
+        return false
+    end
+    local type_ok, buftype = pcall(function()
+        return vim.bo[bufnr].buftype
+    end)
     return type_ok and buftype == "terminal"
+end
+
+local function positive_integer(value)
+    return type(value) == "number" and value >= 1 and value % 1 == 0
 end
 
 local function terminal_job_alive(bufnr, use_cache)
     local job_id = terminal_probe.job_id(bufnr)
-    if not vim.api.nvim_buf_is_loaded(bufnr) or terminal_probe.workload(bufnr, job_id) == false then
+    if not positive_integer(job_id) or not vim.api.nvim_buf_is_loaded(bufnr) then
+        return false
+    end
+    local workload = terminal_probe.workload(bufnr, job_id)
+    if workload == false then
         return false
     end
     local cached = terminal_liveness_cache[bufnr]
@@ -352,7 +440,7 @@ local function terminal_job_alive(bufnr, use_cache)
             and cached.job_id == job_id
             and now - cached.checked_at < TERMINAL_LIVENESS_CACHE_TTL
         then
-            return cached.alive
+            return cached.alive, job_id, workload
         end
     else
         terminal_liveness_cache[bufnr] = nil
@@ -363,11 +451,43 @@ local function terminal_job_alive(bufnr, use_cache)
     if use_cache then
         terminal_liveness_cache[bufnr] = { job_id = job_id, alive = alive, checked_at = now }
     end
-    return alive
+    return alive, job_id, workload
 end
 
-local function valid_terminal_target(bufnr, use_cache)
-    return terminal_buffer(bufnr) and terminal_job_alive(bufnr, use_cache)
+local function terminal_display_identity(bufnr, use_cache)
+    local alive, job_id, workload = terminal_job_alive(bufnr, use_cache)
+    if not alive then
+        return nil
+    end
+
+    local identity = { bufnr = bufnr, job_id = job_id }
+    if workload == nil then
+        identity.workload_id = ("builtin:%d:%d"):format(bufnr, job_id)
+        return identity
+    end
+
+    if
+        type(workload) ~= "table"
+        or workload.running ~= true
+        or not positive_integer(workload.server)
+        or not positive_integer(workload.pid)
+    then
+        return nil
+    end
+    -- These are the current pane and process, not its logical recovery identity.
+    local persistent = { server = workload.server, pid = workload.pid }
+    local key = { workload.server, workload.pid }
+    for _, field in ipairs({ "owner", "id", "session", "window", "pane" }) do
+        local value = workload[field]
+        if type(value) ~= "string" or value == "" then
+            return nil
+        end
+        persistent[field] = value
+        key[#key + 1] = value
+    end
+    identity.persistent = persistent
+    identity.workload_id = "persistent:" .. vim.json.encode(key)
+    return identity
 end
 
 -- The tabline refreshes one terminal at a time without building a session snapshot.
@@ -384,17 +504,25 @@ end
 
 local function fallback_status(bufnr, name, probe_options)
     if type(detector.explain) == "function" then
-        local ok, explanation, returned_diagnostics = pcall(detector.explain, bufnr, name, probe_options)
+        local ok, explanation, returned_diagnostics =
+            pcall(detector.explain, bufnr, name, probe_options)
         if not ok then
-            return "unknown", { "agent discovery probe failed: " .. tostring(explanation) }, true, nil
+            return "unknown",
+                { "agent discovery probe failed: " .. tostring(explanation) },
+                true,
+                nil
         end
 
         local diagnostics = {}
         local function append(values)
-            if type(values) ~= "table" then return end
+            if type(values) ~= "table" then
+                return
+            end
             for _, message in ipairs(values) do
                 append_diagnostic(diagnostics, message)
-                if #diagnostics >= MAX_API_DIAGNOSTICS then break end
+                if #diagnostics >= MAX_API_DIAGNOSTICS then
+                    break
+                end
             end
         end
         append(type(explanation) == "table" and explanation.diagnostics or nil)
@@ -411,8 +539,77 @@ local function fallback_status(bufnr, name, probe_options)
     -- Keep compatibility with older detector implementations that only expose
     -- the string status API. Current discovery always takes the structured path.
     local ok, status = pcall(detector.status, bufnr, name, probe_options)
-    if ok and type(status) == "string" then return status, {}, false, nil end
+    if ok and type(status) == "string" then
+        return status, {}, false, nil
+    end
     return "unknown", { "agent status probe unavailable" }, true, nil
+end
+
+local function selection_identity(display, evidence, registered)
+    if not display or not evidence or display.job_id ~= evidence.job_id then
+        return nil
+    end
+    local pane, persistent = evidence.pane, display.persistent
+    if
+        persistent
+        and not (
+            pane
+            and pane.server == persistent.server
+            and pane.pid == persistent.pid
+            and pane.id == persistent.pane
+        )
+    then
+        return nil
+    end
+    -- Automatically discovered names can come from launch arguments or
+    -- background processes. Only an observed foreground run identifies a
+    -- selectable agent. An explicit registration may still denote a live
+    -- terminal with no process run, but never downgrade after observing one.
+    if not evidence.run and (not registered or evidence.had_run) then
+        return nil
+    end
+    display.registered = registered
+    display.run = evidence.run
+    display.foreground = evidence.foreground
+    display.pane = pane
+    display.pane_generation = evidence.pane_generation
+    return display
+end
+
+local function live_identity(agent)
+    local expected = agent.live_identity
+    if agent.verified == false or not expected or not terminal_buffer(expected.bufnr) then
+        return nil
+    end
+    local current = terminal_display_identity(expected.bufnr)
+    if
+        current
+        and current.job_id == expected.job_id
+        and current.workload_id == expected.workload_id
+    then
+        return expected
+    end
+end
+
+local LIVE_CHANGED = "agent terminal or foreground run changed or is no longer running"
+
+local function selected_live(agent, expected)
+    if agent.verified == false or not vim.deep_equal(agent.live_identity, expected) then
+        return false
+    end
+    local buf = expected.bufnr
+    if not terminal_buffer(buf) then
+        return false
+    end
+    -- Status collection can run probes after the snapshot's identity pass.
+    -- Refresh only the selected terminal before acting on that snapshot.
+    local ok, evidence = pcall(detector.current_selection, buf)
+    return ok
+        and type(evidence) == "table"
+        and vim.deep_equal(
+            selection_identity(terminal_display_identity(buf), evidence, expected.registered),
+            expected
+        )
 end
 
 local function all_agents(session_id, use_cache, include_status_epoch)
@@ -421,7 +618,7 @@ local function all_agents(session_id, use_cache, include_status_epoch)
     local by_buffer = {}
     for id, agent in pairs(by_id) do
         registered_agents[id] = agent
-        if agent.target and agent.target.bufnr then
+        if agent.target and positive_integer(agent.target.bufnr) then
             by_buffer[agent.target.bufnr] = true
         end
     end
@@ -434,10 +631,13 @@ local function all_agents(session_id, use_cache, include_status_epoch)
         target_validated = use_cache == true,
     }
     local discovery_diagnostic
-    local discovered_ok, discovered_agents, discovery_diagnostics = pcall(
+    local discovered_ok, discovered_agents, discovery_diagnostics, selection = pcall(
         detector.list,
         session_id,
-        vim.tbl_extend("force", probe_options, { identity_only = true })
+        vim.tbl_extend("force", probe_options, {
+            identity_only = true,
+            registered_buffers = by_buffer,
+        })
     )
     if not discovered_ok then
         discovery_diagnostic = "agent discovery failed: " .. tostring(discovered_agents)
@@ -451,8 +651,13 @@ local function all_agents(session_id, use_cache, include_status_epoch)
             truncate_text(strip_report_controls(discovery_diagnostic), MAX_REPORT_INFO_LENGTH)
     end
     for _, agent in ipairs(discovered_agents) do
-        if type(agent) == "table" and agent.id and agent.target and agent.target.bufnr
-            and not by_id[agent.id] and not by_buffer[agent.target.bufnr]
+        if
+            type(agent) == "table"
+            and agent.id
+            and agent.target
+            and agent.target.bufnr
+            and not by_id[agent.id]
+            and not by_buffer[agent.target.bufnr]
         then
             by_id[agent.id] = agent
             by_buffer[agent.target.bufnr] = true
@@ -463,9 +668,13 @@ local function all_agents(session_id, use_cache, include_status_epoch)
     for _, stored_agent in pairs(by_id) do
         local agent = vim.deepcopy(stored_agent)
         local bufnr = agent.target and agent.target.bufnr
-        local target_valid = bufnr and valid_buffer_target(bufnr)
+        local target_valid = positive_integer(bufnr) and valid_buffer_target(bufnr)
         local terminal_target = target_valid and terminal_buffer(bufnr)
-        local target_unavailable = not target_valid
+        local managed_history = target_valid
+            and not terminal_target
+            and terminal_views.is_managed(bufnr)
+        local target_unavailable = not target_valid or managed_history
+        agent.terminal_target = terminal_target or managed_history or nil
         local registered_agent = registered_agents[agent.id]
         local manual_status = registered_agent and registered_agent.status or nil
         local has_reports = next(state.get_agent_reports(session_id, agent.id)) ~= nil
@@ -473,9 +682,16 @@ local function all_agents(session_id, use_cache, include_status_epoch)
         -- snapshots may use the short cache only for plain screen discovery;
         -- explicit/manual or sequenced authorities are checked immediately.
         local liveness_cache = use_cache == true and not manual_status and not has_reports
-        local terminal_alive = terminal_target and terminal_job_alive(bufnr, liveness_cache)
-        local terminal_job_unavailable = terminal_target and not terminal_alive
-        local selected_report, _, integration_diagnostics = integration_details(session_id, agent.id, agent)
+        local identity = terminal_target and terminal_display_identity(bufnr, liveness_cache)
+        local terminal_job_unavailable = terminal_target and not identity
+        agent.workload_id = identity and identity.workload_id or nil
+        agent.live_identity = selection_identity(
+            identity,
+            type(selection) == "table" and selection[bufnr] or nil,
+            registered_agent ~= nil
+        )
+        local selected_report, _, integration_diagnostics =
+            integration_details(session_id, agent.id, agent)
         local diagnostics = vim.deepcopy(integration_diagnostics)
         if discovery_diagnostic then
             append_diagnostic(diagnostics, discovery_diagnostic)
@@ -491,6 +707,7 @@ local function all_agents(session_id, use_cache, include_status_epoch)
             -- A registered status cannot remain authoritative after its target
             -- disappears or its terminal job exits. Keep the record for explicit
             -- cleanup, but expose a safe unknown result instead of old state.
+            agent.verified = false
             agent.status = "unknown"
             agent.source = "unknown"
             agent.authority = "none"
@@ -509,14 +726,12 @@ local function all_agents(session_id, use_cache, include_status_epoch)
             -- Screen probing is terminal-only. New reports are passed to the
             -- detector so a high-confidence current blocker can override a
             -- non-blocking lifecycle state.
-            if terminal_target and terminal_alive then
-                local status, probe_messages, probe_failed, observation = fallback_status(
-                    agent.target.bufnr,
-                    agent.name,
-                    probe_options
-                )
+            if identity then
+                local status, probe_messages, probe_failed, observation =
+                    fallback_status(agent.target.bufnr, agent.name, probe_options)
                 agent.status = status
-                agent.source = observation and observation.source or (selected_report and "integration" or "unknown")
+                agent.source = observation and observation.source
+                    or (selected_report and "integration" or "unknown")
                 agent.authority = observation and observation.authority
                     or (selected_report and "lifecycle" or "none")
                 if include_status_epoch and observation then
@@ -524,9 +739,15 @@ local function all_agents(session_id, use_cache, include_status_epoch)
                     agent.completion = observation.completion
                 end
                 agent.stale = observation and observation.stale == true or false
-                if observation and observation.evidence then agent.evidence = vim.deepcopy(observation.evidence) end
-                if probe_failed then agent.probe_failed = true end
-                for _, message in ipairs(probe_messages or {}) do append_diagnostic(diagnostics, message) end
+                if observation and observation.evidence then
+                    agent.evidence = vim.deepcopy(observation.evidence)
+                end
+                if probe_failed then
+                    agent.probe_failed = true
+                end
+                for _, message in ipairs(probe_messages or {}) do
+                    append_diagnostic(diagnostics, message)
+                end
             else
                 agent.status = "unknown"
                 agent.source = "unknown"
@@ -537,8 +758,10 @@ local function all_agents(session_id, use_cache, include_status_epoch)
             agent.source = "integration"
             agent.authority = "manual"
         end
-        if #diagnostics > 0 then agent.diagnostics = vim.deepcopy(diagnostics) end
-        if registered_agent or terminal_alive then
+        if #diagnostics > 0 then
+            agent.diagnostics = vim.deepcopy(diagnostics)
+        end
+        if registered_agent or identity then
             result[#result + 1] = agent
         end
     end
@@ -610,12 +833,18 @@ function M.snapshot_active(session_id, include_status_epoch)
 end
 
 function M.register(target, spec)
-    if scope.is_busy() then return false, "session transition already in progress" end
+    if scope.is_busy() then
+        return false, "session transition already in progress"
+    end
     local item, err, _, diagnostics = resolve(target)
-    if not item then return false, err, nil, diagnostics end
+    if not item then
+        return false, err, nil, diagnostics
+    end
 
     local ok, result = validate(spec, false)
-    if not ok then return false, result, nil, diagnostics end
+    if not ok then
+        return false, result, nil, diagnostics
+    end
     if state.get_agents(item.id)[result.id] then
         return false, "agent already registered: " .. result.id, nil, diagnostics
     end
@@ -625,15 +854,23 @@ function M.register(target, spec)
 end
 
 function M.update(target, agent_id, patch)
-    if scope.is_busy() then return false, "session transition already in progress" end
+    if scope.is_busy() then
+        return false, "session transition already in progress"
+    end
     local item, err, _, diagnostics = resolve(target)
-    if not item then return false, err, nil, diagnostics end
+    if not item then
+        return false, err, nil, diagnostics
+    end
 
     local old = state.get_agents(item.id)[agent_id]
-    if not old then return false, "agent not found: " .. tostring(agent_id), nil, diagnostics end
+    if not old then
+        return false, "agent not found: " .. tostring(agent_id), nil, diagnostics
+    end
 
     local ok, result = validate(patch, true, old)
-    if not ok then return false, result, nil, diagnostics end
+    if not ok then
+        return false, result, nil, diagnostics
+    end
     result.id = old.id
     if (old.target and old.target.bufnr) ~= (result.target and result.target.bufnr) then
         state.remove_agent_reports(item.id, agent_id)
@@ -643,32 +880,48 @@ function M.update(target, agent_id, patch)
 end
 
 local function validate_report(report, release)
-    if type(report) ~= "table" then return false, "agent report must be a table" end
+    if type(report) ~= "table" then
+        return false, "agent report must be a table"
+    end
     local allowed = release and { source = true, seq = true }
         or { source = true, seq = true, status = true, info = true, ttl = true }
     for key in pairs(report) do
-        if not allowed[key] then return false, "unknown agent report field: " .. tostring(key) end
+        if not allowed[key] then
+            return false, "unknown agent report field: " .. tostring(key)
+        end
     end
     local ok, err = valid_report_text(report.source, "source", MAX_REPORT_SOURCE_LENGTH)
-    if not ok then return false, err end
-    if #vim.trim(report.source) ~= #report.source then return false, "source must not have surrounding whitespace" end
+    if not ok then
+        return false, err
+    end
+    if #vim.trim(report.source) ~= #report.source then
+        return false, "source must not have surrounding whitespace"
+    end
     if strip_report_controls(report.source) ~= report.source then
         return false, "source contains control characters"
     end
     ok, err = valid_report_seq(report.seq)
-    if not ok then return false, err end
+    if not ok then
+        return false, err
+    end
     if not release then
         if not report_statuses[report.status] then
             return false, "status must be idle, working, blocked, done, or unknown"
         end
         if report.info ~= nil then
             ok, err = valid_report_text(report.info, "info", MAX_REPORT_INFO_LENGTH)
-            if not ok then return false, err end
+            if not ok then
+                return false, err
+            end
         end
         if report.ttl ~= nil then
-            if type(report.ttl) ~= "number" or report.ttl ~= report.ttl
-                or report.ttl == math.huge or report.ttl == -math.huge
-                or report.ttl <= 0 or report.ttl >= MAX_REPORT_TTL
+            if
+                type(report.ttl) ~= "number"
+                or report.ttl ~= report.ttl
+                or report.ttl == math.huge
+                or report.ttl == -math.huge
+                or report.ttl <= 0
+                or report.ttl >= MAX_REPORT_TTL
             then
                 return false, "ttl must be a finite positive number below the maximum"
             end
@@ -679,25 +932,36 @@ end
 
 local function target_available(agent)
     local bufnr = agent and agent.target and agent.target.bufnr
-    if not valid_buffer_target(bufnr) then return false end
+    if not valid_buffer_target(bufnr) then
+        return false
+    end
     return not terminal_buffer(bufnr) or terminal_job_alive(bufnr, false)
 end
 
 function M.report(target, agent_id, report)
-    if scope.is_busy() then return false, "session transition already in progress" end
+    if scope.is_busy() then
+        return false, "session transition already in progress"
+    end
     local item, err, _, diagnostics = resolve(target)
     if not item then
         return false, err, nil, diagnostics
     end
     local agent = state.get_agents(item.id)[agent_id]
-    if not agent then return false, "agent not found: " .. tostring(agent_id), nil, diagnostics end
+    if not agent then
+        return false, "agent not found: " .. tostring(agent_id), nil, diagnostics
+    end
     if not target_available(agent) then
-        return false, "agent target is unavailable", nil, vim.list_extend(diagnostics or {}, {
-            "integration report rejected because its target is unavailable",
-        })
+        return false,
+            "agent target is unavailable",
+            nil,
+            vim.list_extend(diagnostics or {}, {
+                "integration report rejected because its target is unavailable",
+            })
     end
     local valid, validation_error = validate_report(report, false)
-    if not valid then return false, validation_error, nil, diagnostics end
+    if not valid then
+        return false, validation_error, nil, diagnostics
+    end
     local incarnation = target_incarnation(agent)
     state.prune_agent_reports(item.id, agent_id, incarnation)
     local reports = state.get_agent_reports(item.id, agent_id)
@@ -714,7 +978,9 @@ function M.report(target, agent_id, report)
             nil,
             vim.list_extend(diagnostics or {}, { "integration report rejected as stale" })
     end
-    if not previous and report_source_count(reports, incarnation) >= MAX_REPORT_SOURCES
+    if
+        not previous
+        and report_source_count(reports, incarnation) >= MAX_REPORT_SOURCES
         and reports[report.source] == nil
     then
         return false, "integration report source limit exceeded", nil, diagnostics
@@ -743,20 +1009,29 @@ function M.report(target, agent_id, report)
 end
 
 function M.release(target, agent_id, release)
-    if scope.is_busy() then return false, "session transition already in progress" end
+    if scope.is_busy() then
+        return false, "session transition already in progress"
+    end
     local item, err, _, diagnostics = resolve(target)
     if not item then
         return false, err, nil, diagnostics
     end
     local agent = state.get_agents(item.id)[agent_id]
-    if not agent then return false, "agent not found: " .. tostring(agent_id), nil, diagnostics end
+    if not agent then
+        return false, "agent not found: " .. tostring(agent_id), nil, diagnostics
+    end
     if not target_available(agent) then
-        return false, "agent target is unavailable", nil, vim.list_extend(diagnostics or {}, {
-            "integration release target is unavailable",
-        })
+        return false,
+            "agent target is unavailable",
+            nil,
+            vim.list_extend(diagnostics or {}, {
+                "integration release target is unavailable",
+            })
     end
     local valid, validation_error = validate_report(release, true)
-    if not valid then return false, validation_error, nil, diagnostics end
+    if not valid then
+        return false, validation_error, nil, diagnostics
+    end
     local incarnation = target_incarnation(agent)
     state.prune_agent_reports(item.id, agent_id, incarnation)
     local reports = state.get_agent_reports(item.id, agent_id)
@@ -773,7 +1048,9 @@ function M.release(target, agent_id, release)
             nil,
             vim.list_extend(diagnostics or {}, { "integration release rejected as stale" })
     end
-    if not previous and report_source_count(reports, incarnation) >= MAX_REPORT_SOURCES
+    if
+        not previous
+        and report_source_count(reports, incarnation) >= MAX_REPORT_SOURCES
         and reports[release.source] == nil
     then
         return false, "integration report source limit exceeded", nil, diagnostics
@@ -804,12 +1081,18 @@ function M.release(target, agent_id, release)
 end
 
 function M.unregister(target, agent_id)
-    if scope.is_busy() then return false, "session transition already in progress" end
+    if scope.is_busy() then
+        return false, "session transition already in progress"
+    end
     local item, err, _, diagnostics = resolve(target)
-    if not item then return false, err, nil, diagnostics end
+    if not item then
+        return false, err, nil, diagnostics
+    end
 
     local removed = state.remove_agent(item.id, agent_id)
-    if not removed then return false, "agent not found: " .. tostring(agent_id), nil, diagnostics end
+    if not removed then
+        return false, "agent not found: " .. tostring(agent_id), nil, diagnostics
+    end
     return true, nil, removed, diagnostics
 end
 
@@ -818,10 +1101,14 @@ function M.list(target)
     return ok, err, result, diagnostics
 end
 
-local function focus(target, agent_id, preferred_win, reveal)
-    if scope.is_busy() then return false, "session transition already in progress" end
+local function focus(target, agent_id, preferred_win, reveal, identity)
+    if scope.is_busy() then
+        return false, "session transition already in progress"
+    end
     local item, err, _, diagnostics = resolve(target)
-    if not item then return false, err, nil, diagnostics end
+    if not item then
+        return false, err, nil, diagnostics
+    end
 
     local current = state.get_current_session()
     if not current or current.id ~= item.id then
@@ -836,7 +1123,10 @@ local function focus(target, agent_id, preferred_win, reveal)
         end
     end
     if not agent then
-        return false, "agent not found: " .. tostring(agent_id), nil, diagnostics
+        return false,
+            identity and LIVE_CHANGED or "agent not found: " .. tostring(agent_id),
+            nil,
+            diagnostics
     end
 
     if
@@ -849,7 +1139,10 @@ local function focus(target, agent_id, preferred_win, reveal)
     then
         return false, "agent window is no longer available", nil, diagnostics
     end
-    if reveal and not target_available(agent) then
+    if identity and not selected_live(agent, identity) then
+        return false, LIVE_CHANGED, nil, diagnostics
+    end
+    if reveal and not identity and not target_available(agent) then
         return false, "agent target is unavailable", nil, diagnostics
     end
     local focused, win_or_err =
@@ -858,7 +1151,10 @@ local function focus(target, agent_id, preferred_win, reveal)
         if reveal then
             return false, win_or_err or "agent target is unavailable", nil, diagnostics
         end
-        return true, nil, agent, vim.list_extend(diagnostics or {}, { win_or_err or "agent target is unavailable" })
+        return true,
+            nil,
+            agent,
+            vim.list_extend(diagnostics or {}, { win_or_err or "agent target is unavailable" })
     end
 
     agent.target.winid = win_or_err
@@ -878,14 +1174,6 @@ end
 
 function M.focus(target, agent_id)
     return focus(target, agent_id)
-end
-
-local function live_identity(agent)
-    local buf = agent.target and agent.target.bufnr
-    if not valid_terminal_target(buf) then
-        return nil
-    end
-    return target_incarnation(agent)
 end
 
 function M.list_live()
@@ -915,33 +1203,33 @@ function M.live_available(entry)
         return false, err or "agent session no longer exists"
     end
     for _, agent in ipairs(all_agents(item.id)) do
-        if
-            agent.id == entry.agent.id and same_incarnation(entry.identity, live_identity(agent))
-        then
-            return true
+        if agent.id == entry.agent.id then
+            if entry.identity and selected_live(agent, entry.identity) then
+                return true
+            end
         end
     end
-    return false, "agent terminal changed or is no longer running"
+    return false, LIVE_CHANGED
 end
 
 function M.focus_live(entry)
-    local ok, err = M.live_available(entry)
-    if not ok then
-        return false, err
+    if not entry.identity then
+        return false, LIVE_CHANGED
     end
     local diagnostics = {}
     if not state.is_current_session(entry.session.id) then
+        local ok, err = M.live_available(entry)
+        if not ok then
+            return false, err
+        end
         local loaded, load_err, _, warnings = require("sess.api.session").load(entry.session.id)
         vim.list_extend(diagnostics, warnings or {})
         if not loaded then
             return false, load_err, nil, diagnostics
         end
-        ok, err = M.live_available(entry)
-        if not ok then
-            return false, err, nil, diagnostics
-        end
     end
-    local focused, focus_err, agent, warnings = focus(entry.session.id, entry.agent.id, nil, true)
+    local focused, focus_err, agent, warnings =
+        focus(entry.session.id, entry.agent.id, nil, true, entry.identity)
     return focused, focus_err, agent, vim.list_extend(diagnostics, warnings or {})
 end
 
@@ -968,16 +1256,18 @@ function M.acknowledge(target, agent_id)
     return false, "agent not found: " .. tostring(agent_id), nil, diagnostics
 end
 
-function M._focus_in_window(target, agent_id, win)
-    return focus(target, agent_id, win)
+function M._focus_in_window(target, agent_id, win, identity)
+    return focus(target, agent_id, win, false, identity)
 end
 
-function M._reveal(target, agent_id)
-    return focus(target, agent_id, nil, true)
+function M._reveal(target, agent_id, identity)
+    return focus(target, agent_id, nil, true, identity)
 end
 
 local function bounded_text(value, limit)
-    if value == nil then return nil end
+    if value == nil then
+        return nil
+    end
     value = tostring(value):gsub("\r", "")
     value = value:gsub("\27%][^\7]*\7", "")
     value = value:gsub("\27%][^\27]*\27\\", "")
@@ -987,11 +1277,17 @@ end
 
 local function bounded_list(values, limit, max_items)
     local result = {}
-    if type(values) ~= "table" then return result end
+    if type(values) ~= "table" then
+        return result
+    end
     for index, value in ipairs(values) do
-        if index > max_items then break end
+        if index > max_items then
+            break
+        end
         local item = bounded_text(value, limit)
-        if item and item ~= "" then result[#result + 1] = item end
+        if item and item ~= "" then
+            result[#result + 1] = item
+        end
     end
     return result
 end
@@ -1011,7 +1307,9 @@ local function screen_details(value)
     end
     return {
         changedtick = type(value.changedtick) == "number" and value.changedtick or nil,
-        line_count = type(value.line_count) == "number" and math.max(0, math.min(value.line_count, 200)) or 0,
+        line_count = type(value.line_count) == "number"
+                and math.max(0, math.min(value.line_count, 200))
+            or 0,
         complete = value.complete == true,
         error = bounded_text(value.error, 240),
     }
@@ -1023,9 +1321,13 @@ local function cache_details(value)
 end
 
 local function rule_details(observation)
-    if type(observation) ~= "table" or type(observation.rule_id) ~= "string" then return nil end
+    if type(observation) ~= "table" or type(observation.rule_id) ~= "string" then
+        return nil
+    end
     local manifest = manifests[observation.manifest_id]
-    if type(manifest) ~= "table" then return { id = observation.rule_id } end
+    if type(manifest) ~= "table" then
+        return { id = observation.rule_id }
+    end
     for _, rule in ipairs(manifest.rules or {}) do
         if rule.id == observation.rule_id then
             return { id = rule.id, priority = rule.priority }
@@ -1036,9 +1338,11 @@ end
 
 -- Explain is deliberately separate from list rows: screen evidence and probe
 -- metadata are bounded diagnostics, not part of the compact public record.
-function M.explain(target, agent_id)
+function M.explain(target, agent_id, identity)
     local item, err, _, resolution_diagnostics = resolve(target)
-    if not item then return false, err, nil, resolution_diagnostics end
+    if not item then
+        return false, err, nil, resolution_diagnostics
+    end
     if type(agent_id) ~= "string" or vim.trim(agent_id) == "" then
         return false, "agent id must be a non-empty string", nil, resolution_diagnostics
     end
@@ -1051,72 +1355,103 @@ function M.explain(target, agent_id)
         end
     end
     if not agent then
-        return false, "agent not found: " .. agent_id, nil, resolution_diagnostics
+        return false,
+            identity and LIVE_CHANGED or "agent not found: " .. agent_id,
+            nil,
+            resolution_diagnostics
+    end
+    if identity and not vim.deep_equal(agent.live_identity, identity) then
+        return false, LIVE_CHANGED, nil, resolution_diagnostics
     end
 
     local registered = state.get_agents(item.id)[agent.id]
     local observed_target = registered or agent
-    local registered_target_available = target_available(observed_target)
-    local selected_report, latest_report, integration_diagnostics = integration_details(
-        item.id,
-        agent.id,
-        observed_target
-    )
+    local bufnr = agent.target and agent.target.bufnr
+    local is_terminal = terminal_buffer(bufnr)
+    local registered_target_available = agent.verified ~= false
+        and (
+            (is_terminal and terminal_display_identity(bufnr) ~= nil)
+            or (not is_terminal and target_available(observed_target))
+        )
+    local selected_report, latest_report, integration_diagnostics =
+        integration_details(item.id, agent.id, observed_target)
     -- A deleted buffer or exited job is an unavailable target, regardless of
     -- what a runtime report said before that transition.
     local target_unavailable = not registered_target_available
-    if target_unavailable then selected_report = nil end
+    if target_unavailable then
+        selected_report = nil
+    end
     local explicit_status = registered_target_available and registered and registered.status or nil
     local integration_status = selected_report or explicit_status
-    local integration_option = selected_report or (explicit_status and {
-        state = explicit_status,
-        status = explicit_status,
-        manual = true,
-    } or nil)
+    local integration_authority = selected_report and "lifecycle"
+        or (explicit_status and "manual" or "none")
+    local integration_option = selected_report
+        or (
+            explicit_status
+                and {
+                    state = explicit_status,
+                    status = explicit_status,
+                    manual = true,
+                }
+            or nil
+        )
     local probe_result, probe_diagnostics
-    if not target_unavailable
-        and valid_terminal_target(agent.target and agent.target.bufnr, false)
-        and type(detector.explain) == "function"
-    then
-        local probe_ok, result, diagnostics = pcall(detector.explain, agent.target.bufnr, agent.name, integration_option and {
-            integration = integration_option,
-        } or {})
+    if not target_unavailable and is_terminal and type(detector.explain) == "function" then
+        local probe_ok, result, diagnostics =
+            pcall(detector.explain, agent.target.bufnr, agent.name, integration_option and {
+                integration = integration_option,
+            } or {})
         if probe_ok then
             probe_result, probe_diagnostics = result, diagnostics
         else
             probe_diagnostics = { "agent explanation probe failed: " .. tostring(result) }
         end
     end
-    if type(probe_diagnostics) ~= "table" then probe_diagnostics = {} end
+    if type(probe_diagnostics) ~= "table" then
+        probe_diagnostics = {}
+    end
     if type(probe_result) ~= "table" and #probe_diagnostics == 0 and not integration_status then
         probe_diagnostics[1] = "agent observation unavailable"
     end
 
     local probe = type(probe_result) == "table" and probe_result or {}
-    local observation = type(probe.observation) == "table" and probe.observation or {
-        state = (not target_unavailable and selected_report and selected_report.status) or explicit_status or "unknown",
-        source = (not target_unavailable and integration_status) and "integration" or "unknown",
-        authority = (not target_unavailable and integration_status) and "lifecycle" or "none",
-        manifest_id = agent.name,
-        manifest_version = manifests[agent.name] and manifests[agent.name].version or nil,
-        evidence = {},
-        diagnostics = {},
-    }
+    local observation = type(probe.observation) == "table" and probe.observation
+        or {
+            state = (not target_unavailable and selected_report and selected_report.status)
+                or explicit_status
+                or "unknown",
+            source = (not target_unavailable and integration_status) and "integration" or "unknown",
+            authority = integration_authority,
+            manifest_id = agent.name,
+            manifest_version = manifests[agent.name] and manifests[agent.name].version or nil,
+            evidence = {},
+            diagnostics = {},
+        }
     local diagnostics = {}
-    for _, message in ipairs(resolution_diagnostics or {}) do diagnostics[#diagnostics + 1] = bounded_text(message, 240) end
-    for _, message in ipairs(probe_diagnostics or {}) do diagnostics[#diagnostics + 1] = bounded_text(message, 240) end
-    for _, message in ipairs(integration_diagnostics or {}) do diagnostics[#diagnostics + 1] = bounded_text(message, 240) end
+    for _, message in ipairs(resolution_diagnostics or {}) do
+        diagnostics[#diagnostics + 1] = bounded_text(message, 240)
+    end
+    for _, message in ipairs(probe_diagnostics or {}) do
+        diagnostics[#diagnostics + 1] = bounded_text(message, 240)
+    end
+    for _, message in ipairs(integration_diagnostics or {}) do
+        diagnostics[#diagnostics + 1] = bounded_text(message, 240)
+    end
     if type(observation.diagnostics) == "table" then
         for _, message in ipairs(observation.diagnostics) do
             local bounded = bounded_text(message, 240)
-            if bounded then diagnostics[#diagnostics + 1] = bounded end
+            if bounded then
+                diagnostics[#diagnostics + 1] = bounded
+            end
         end
     end
 
     local manifest_id = observation.manifest_id or agent.name
     local manifest_version = observation.manifest_version
     local manifest = manifests[manifest_id]
-    if manifest_version == nil and manifest then manifest_version = manifest.version end
+    if manifest_version == nil and manifest then
+        manifest_version = manifest.version
+    end
     -- Keep the selected report, or the newest report as stale diagnostic data.
     local latest_integration = selected_report or latest_report
     if not latest_integration then
@@ -1125,39 +1460,46 @@ function M.explain(target, agent_id)
     local explanation = {
         id = agent.id,
         name = agent.name,
-        status = target_unavailable and "unknown" or (observation.state or explicit_status or "unknown"),
-        source = target_unavailable and "unknown" or (observation.source or (integration_status and "integration" or "unknown")),
-        authority = target_unavailable and "none" or (observation.authority or (integration_status and "lifecycle" or "none")),
+        status = target_unavailable and "unknown"
+            or (observation.state or explicit_status or "unknown"),
+        source = target_unavailable and "unknown"
+            or (observation.source or (integration_status and "integration" or "unknown")),
+        authority = target_unavailable and "none"
+            or (observation.authority or integration_authority),
         target = vim.deepcopy(agent.target),
-        identity = identity_details(
-            probe.identity or {
-                source = explicit_status and "registered" or "unknown",
-                command = agent.name,
-            },
-            agent.name
-        ),
+        identity = identity_details(probe.identity or {
+            source = explicit_status and "registered" or "unknown",
+            command = agent.name,
+        }, agent.name),
         manifest = { id = manifest_id, version = manifest_version },
         matched_rule = rule_details(observation),
         evidence = bounded_list(observation.evidence, 240, 3),
         screen = screen_details(probe.screen),
         cache = cache_details(probe.cache),
-        integration = latest_integration and {
-            source = bounded_text(latest_integration.source, MAX_REPORT_SOURCE_LENGTH),
-            seq = latest_integration.seq,
-            accepted_at = latest_integration.accepted_at,
-            expires_at = latest_integration.expires_at,
-            fresh = selected_report ~= nil,
-            released = latest_integration.released == true,
-            info = bounded_text(latest_integration.info, MAX_REPORT_INFO_LENGTH),
-        } or nil,
+        integration = latest_integration
+                and {
+                    source = bounded_text(latest_integration.source, MAX_REPORT_SOURCE_LENGTH),
+                    seq = latest_integration.seq,
+                    accepted_at = latest_integration.accepted_at,
+                    expires_at = latest_integration.expires_at,
+                    fresh = selected_report ~= nil,
+                    released = latest_integration.released == true,
+                    info = bounded_text(latest_integration.info, MAX_REPORT_INFO_LENGTH),
+                }
+            or nil,
         diagnostics = diagnostics,
     }
+    if identity and not selected_live(agent, identity) then
+        return false, LIVE_CHANGED, nil, resolution_diagnostics
+    end
     return true, nil, vim.deepcopy(explanation), diagnostics
 end
 
 function M.focused(target)
     local item, err, _, diagnostics = resolve(target)
-    if not item then return false, err, nil, diagnostics end
+    if not item then
+        return false, err, nil, diagnostics
+    end
 
     local id = state.get_focused_agent_id(item.id)
     if not id then

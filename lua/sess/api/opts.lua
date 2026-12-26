@@ -29,7 +29,7 @@ local defaults = {
     terminal_icons = true,
     terminal_follow_cwd = false,
     agent_programs = {},
-    tabline = { enabled = true, show_agent_status = true },
+    tabline = { enabled = true, show_agent_status = true, status_style = "full" },
     notifications = { enabled = true, done = true, blocked = true, refresh_interval = 1000 },
     sidebar = {
         enabled = true,
@@ -53,6 +53,7 @@ local defaults = {
             toggle_pin = "p",
             copy_path = "yp",
             focus_agent = "<C-o>",
+            inspect = "i",
             help = "?",
             close = "q",
             close_alt = "<Esc>",
@@ -181,6 +182,10 @@ local function validate_tabline(tabline)
         if type(tabline[name]) ~= "boolean" then
             return false, "tabline." .. name .. " must be boolean"
         end
+    end
+    local style = tabline.status_style
+    if style ~= "full" and style ~= "compact" and style ~= "attention" and style ~= "auto" then
+        return false, "tabline.status_style must be full, compact, attention, or auto"
     end
     return true
 end
@@ -508,7 +513,12 @@ function M.terminal_follow_cwd_enabled()
 end
 
 function M.tabline_agent_status_enabled()
-    return (configured or defaults).tabline.show_agent_status
+    local tabline = (configured or defaults).tabline
+    return tabline.enabled and tabline.show_agent_status
+end
+
+function M.tabline_status_style()
+    return (configured or defaults).tabline.status_style
 end
 
 return M

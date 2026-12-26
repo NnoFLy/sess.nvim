@@ -84,8 +84,8 @@ local sidebar_highlights = {
     SessSidebarFocused = "IncSearch",
     SessSidebarWorking = "Identifier",
     SessSidebarIdle = "Comment",
-    SessSidebarBlocked = "DiagnosticWarn",
     SessSidebarDone = "DiagnosticOk",
+    SessSidebarDoneSeen = "Comment",
     SessSidebarUnknown = "DiagnosticInfo",
     SessSidebarTitle = "Title",
     SessSidebarGitBranch = "Identifier",
@@ -112,6 +112,13 @@ local function setup_highlights()
     for group, link in pairs(sidebar_highlights) do
         vim.api.nvim_set_hl(0, group, { default = true, link = link })
     end
+
+    local blocked = vim.api.nvim_get_hl(0, { name = "DiagnosticWarn", link = false })
+    blocked.bold, blocked.default = true, true
+    if blocked.cterm then
+        blocked.cterm.bold = true
+    end
+    vim.api.nvim_set_hl(0, "SessSidebarBlocked", blocked)
 
     local normal = vim.api.nvim_get_hl(0, { name = "Normal", link = false })
     local dark = vim.o.background == "dark"
@@ -351,12 +358,13 @@ local function row_options(width)
             idle = "SessSidebarIdle",
             blocked = "SessSidebarBlocked",
             done = "SessSidebarDone",
+            done_seen = "SessSidebarDoneSeen",
+            loading = "SessSidebarMetadata",
             unknown = "SessSidebarUnknown",
         },
         show_metadata = false,
         show_pinned = true,
         show_previous = true,
-        show_agent_summary = false,
         path_on_second_line = true,
     }
 end
@@ -713,20 +721,22 @@ local function render(candidate, selected, force_selection, scroll_row, new_wind
     return true
 end
 
+local function terminal_directory(buf, owner)
+    if require("sess.terminal.views").is_managed(buf) then
+        return require("sess.terminal.views").tab_directory(buf, owner)
+    end
+    return require("sess.terminal.direct_directory").get(buf)
+end
+
 local function session_tabs(session, current)
     local terminal_views = require("sess.terminal.views")
-    local direct_directory = require("sess.terminal.direct_directory")
     local tabs = {}
     local root = session.metadata and session.metadata.cwd
     local function add_tab(tab, buf)
         local live_buf = terminal_views.live_buffer(buf)
         tab.filename, tab.filename_directory = tab_name.for_buffer(buf, root)
         tab.bufnr = live_buf
-        if live_buf and terminal_views.is_managed(live_buf) then
-            tab.terminal_directory = terminal_views.tab_directory(live_buf, session.id)
-        elseif live_buf then
-            tab.terminal_directory = direct_directory.get(live_buf)
-        end
+        tab.terminal_directory = live_buf and terminal_directory(live_buf, session.id)
         tabs[tab.number] = tab
     end
     if current then
@@ -1432,6 +1442,12 @@ local function open_tab(tab)
     return pcall(vim.api.nvim_set_current_win, win)
 end
 
+local function unverified_agent_row(row)
+    if row.agent_terminal_target and not row.agent_live_identity then
+        return "selected agent terminal has no verified live identity"
+    end
+end
+
 local function accept()
     return session_action(function(session, row)
         if row.kind == "tab" then
@@ -1439,6 +1455,22 @@ local function accept()
                 return open_tab(live_tab(row))
             end
             return api().session._load_tab(session.id, row.view_tab_id)
+        end
+        local unverified = unverified_agent_row(row)
+        if unverified then
+            return false, unverified
+        end
+        local identity = row.agent_live_identity
+        local current = api().state.current()
+        if identity and (not current or current.id ~= session.id) then
+            local available, err = api().agent.live_available({
+                session = session,
+                agent = { id = row.agent_id },
+                identity = identity,
+            })
+            if not available then
+                return false, err
+            end
         end
         local diagnostics = {}
         local agent_id = row.agent_id
@@ -1457,7 +1489,7 @@ local function accept()
         end
         if agent_id then
             local show_agent = row.kind == "agent" and api().agent._reveal or api().agent.focus
-            local focused, focus_err, _, focus_values = show_agent(session.id, agent_id)
+            local focused, focus_err, _, focus_values = show_agent(session.id, agent_id, identity)
             vim.list_extend(diagnostics, focus_values or {})
             -- Loading may already have committed; a focus failure is feedback,
             -- not a failed/rolled-back session switch.
@@ -1476,16 +1508,55 @@ local function focus_agent()
         return false
     end
     return session_action(function(session)
+        local unverified = unverified_agent_row(row)
+        if unverified then
+            return false, unverified
+        end
+        local identity = row.agent_live_identity
         if row.kind == "tab" then
             local tab = live_tab(row)
             local win = tab and editor.editing_window(tab)
             if not win then
                 return false, "selected tab is no longer available"
             end
-            return api().agent._focus_in_window(session.id, row.agent_id, win)
+            return api().agent._focus_in_window(session.id, row.agent_id, win, identity)
         end
-        return api().agent._reveal(session.id, row.agent_id)
+        return api().agent._reveal(session.id, row.agent_id, identity)
     end)
+end
+
+local function inspect_agent()
+    local row = selected_row()
+    if busy() or not row or not row.agent_id then
+        return false
+    end
+    local session = live_session(row.session_id)
+    if not session then
+        return false
+    end
+    local unverified = unverified_agent_row(row)
+    if unverified then
+        report_error(unverified)
+        return false
+    end
+    local identity = row.agent_live_identity
+    local called, ok, err, explanation =
+        pcall(api().agent.explain, session.id, row.agent_id, identity)
+    if not called or not ok then
+        if identity then
+            report_error(called and err or ok)
+            return false
+        end
+        explanation = nil
+    end
+    local buf = explanation and explanation.target and explanation.target.bufnr
+    local live_terminal = valid_buffer(buf) and vim.bo[buf].buftype == "terminal"
+    local lines = require("sess.ui.agent_status").details(explanation, {
+        session = session.metadata.name,
+        terminal = live_terminal and ("buffer " .. buf) or nil,
+        directory = live_terminal and terminal_directory(buf, session.id) or row.terminal_directory,
+    })
+    return help.inspect(lines)
 end
 
 local function prompt_session_rename(row)
@@ -1835,6 +1906,7 @@ local function install_mappings()
         end)
     end)
     map("focus_agent", focus_agent)
+    map("inspect", inspect_agent)
     map("help", function()
         local row = selected_row()
         local current = api().state.current()
@@ -1852,6 +1924,7 @@ local function install_mappings()
                 or (not row.agent_id and "select an agent row")
                 or (not current or current.id ~= row.session_id) and "agent session is not current"
                 or nil,
+            inspect_reason = reason or (not row.agent_id and "select an agent row") or nil,
             busy = state.pending_action ~= nil or state.refreshing,
             keymaps = keymaps,
             mode = state.options.mode,

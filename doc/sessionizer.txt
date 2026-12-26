@@ -64,7 +64,7 @@ use the defaults below. Unknown options are rejected.
         },
         terminal_icons = true,
         terminal_follow_cwd = false,
-        tabline = { enabled = true, show_agent_status = true },
+        tabline = { enabled = true, show_agent_status = true, status_style = "full" },
         notifications = {
             enabled = true,
             done = true,
@@ -392,6 +392,12 @@ Commands                                                     *sess-commands*
     Remove an assignment. A mark for a deleted session stays assigned until
     you remove or replace it. Restore the session to use the mark again.
 
+:Sess agent-info                                         *:Sess-agent-info*
+    Show status details for the agent you last focused in the current
+    session. Takes no arguments and does not require Telescope. Reports an
+    error if there is no current session or remembered agent. Inspection
+    does not focus the agent or acknowledge its completion. See |sess-agents|.
+
 :Sess [context:] [query]                                     *:Sess-picker*
     Open the Telescope picker with an optional context and initial query.
     Without a prefix, start in Sessions. Exact direct subcommands take
@@ -635,6 +641,9 @@ the former copy shortcut: >lua
       <C-o>         focus_agent
                       Reveal the selected agent in the current session. On
                       a tab row, focus the agent in that tab's editing window.
+      i             inspect
+                      Show status details for an agent row or associated tab
+                      without focusing it or acknowledging a completion.
       ?             help
                       Open scrollable help. Available actions come first;
                       unavailable ones are dimmed and grouped by reason
@@ -695,11 +704,23 @@ Built-in labels ~
 Each tab shows its number and escaped name, with a native click target and
 a highlight on the selected tab. A custom name wins over the buffer or
 agent name but keeps the agent status. Set tabline.show_agent_status = false
-to hide that status without hiding the names. The tabline and sidebar use
-the same agent name and status for a tab, including when you're browsing a
-live terminal's scrollback. Sess updates visible tabline labels even before
-a session attaches. It spreads terminal checks across refreshes, so background
-labels can take longer to update with many terminals open.
+to hide that status without hiding the names. tabline.status_style controls
+how the built-in tabline shows status:
+
+  full        Show the symbol and label (default).
+  compact     Show only the symbol.
+  attention   Show blockers and displayed completions with labels. Omit
+              working, idle and unknown states.
+  auto        Try full labels, then symbols. If those do not fit with the
+              names, keep attention markers and shorten the displayed tab
+              names to fit. Saved names do not change.
+
+These options do not change another provider's labels or apply the built-in
+width rules to it. The built-in tabline and sidebar use the same agent
+name and status for a tab, including when you're browsing a live terminal's
+scrollback. Sess updates visible tabline labels even before a session
+attaches. It spreads terminal checks across refreshes, so background labels
+can take longer to update with many terminals open.
 
 For files, the label is the basename. A regular terminal uses a descriptive
 shell or program title when available. A live persistent terminal uses the
@@ -1288,6 +1309,28 @@ Agents                                                           *sess-agents*
 Sess finds agents in live terminal jobs or accepts registrations through
 api.agent. Both belong to active sessions only. Completed terminal history
 is excluded. Discovery is best-effort; it never starts or stops workloads.
+
+Labels and inspection ~
+
+  State       Label
+  blocked     ! needs input
+  done        ◇ finished
+  working     ● working
+  unknown     ? unknown
+  idle        ○ idle
+
+The API and status= filters still use the state names. Finished means work
+ended, not that it succeeded, and idle does not imply readiness for input.
+Session summaries in the sidebar and Telescope show nonzero counts for
+blocked, done and working, in that order. The sidebar puts the summary on
+its second header line, beside Git information or the directory. A summary
+can show loading or stale data separately from a session with no counts.
+Narrow lists can use symbols without labels.
+
+Use |:Sess-agent-info| to inspect the remembered agent or look for Inspect
+in the sidebar or Telescope key help. The details show the status and the
+kind of evidence available. They omit raw terminal output and report text.
+Inspection neither focuses the agent nor acknowledges a completion.
 
 How Sess finds an agent ~
 

@@ -9,8 +9,19 @@ assert(created, err)
 local original_tab = vim.api.nvim_get_current_tabpage()
 local original_win = vim.api.nvim_get_current_win()
 local agent = vim.api.nvim_get_current_buf()
-assert(vim.fn.jobstart({ "/bin/sh", "-c", "read -r" }, { term = true }) > 0)
-vim.api.nvim_buf_set_name(agent, "term:///project//123:codex")
+-- Run a harmless stand-in whose executable name is visible to the real process probe.
+local codex = fixture.directory("bin") .. "/codex"
+local uv = vim.uv or vim.loop
+assert(uv.fs_copyfile(vim.fn.exepath("sleep"), codex))
+assert(uv.fs_chmod(codex, 493)) -- 0755
+local job = vim.fn.jobstart({ codex, "60" }, { term = true })
+assert(job > 0)
+assert(
+    vim.wait(1000, function()
+        return require("sess.agent.process_probe").foreground_agent(vim.fn.jobpid(job)) == "codex"
+    end),
+    "fixture process did not verify as codex"
+)
 
 vim.cmd.tabnew()
 local other_tab = vim.api.nvim_get_current_tabpage()
@@ -78,3 +89,34 @@ fixture.equal(agent_tab, vim.api.nvim_get_current_tabpage())
 fixture.equal(agent_win, vim.api.nvim_get_current_win())
 fixture.equal(3, #vim.api.nvim_list_tabpages())
 wait_row(agent_prefix .. "codex")
+
+-- A title-only fallback can appear in the sidebar, but accepting it must not reveal it.
+local unverified = vim.api.nvim_create_buf(true, false)
+vim.api.nvim_win_set_buf(agent_win, unverified)
+assert(vim.fn.jobstart({ "/bin/sh", "-c", "read -r" }, { term = true }) > 0)
+vim.api.nvim_buf_set_name(unverified, "term:///project//123:claude")
+vim.api.nvim_win_set_buf(agent_win, agent)
+vim.api.nvim_set_current_tabpage(other_tab)
+assert(sidebar.refresh())
+local fallback_row = wait_row("claude")
+local notify = vim.notify
+local rejected = false
+vim.notify = function(message, ...)
+    if message:find("selected agent terminal has no verified live identity", 1, true) then
+        rejected = true
+    else
+        notify(message, ...)
+    end
+end
+accept(fallback_row)
+assert(
+    vim.wait(1000, function()
+        return rejected
+    end),
+    "expected the title-only row to be rejected"
+)
+vim.notify = notify
+fixture.equal(other_tab, vim.api.nvim_get_current_tabpage())
+fixture.equal(sidebar_buf, vim.api.nvim_get_current_buf())
+fixture.equal(3, #vim.api.nvim_list_tabpages())
+fixture.equal(-1, vim.fn.bufwinid(unverified))

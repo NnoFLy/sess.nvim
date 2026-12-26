@@ -7,6 +7,7 @@ local state = require("sess.state")
 local worktree = require("sess.worktree")
 local search = require("sess.ui.search")
 local rows = require("sess.ui.rows")
+local agent_status = require("sess.ui.agent_status")
 
 local function label(session)
     return session.metadata.name .. " · " .. session.metadata.cwd
@@ -28,12 +29,56 @@ local function terminal_name(entry)
     return entry.terminal and (entry.terminal.command or entry.terminal.id) or entry.name
 end
 
+local function persistent_identity(owner, terminal, include_pid)
+    if not terminal or terminal.owner ~= owner then
+        return nil
+    end
+    local parts = { "persistent" }
+    for _, key in ipairs({ "owner", "id", "session", "window", "pane" }) do
+        local value = terminal[key]
+        if type(value) ~= "string" or value == "" then
+            return nil
+        end
+        parts[#parts + 1] = value
+    end
+    if type(terminal.server) ~= "number" or terminal.server <= 0 then
+        return nil
+    end
+    parts[#parts + 1] = terminal.server
+    if include_pid then
+        if type(terminal.pid) ~= "number" or terminal.pid <= 0 then
+            return nil
+        end
+        parts[#parts + 1] = terminal.pid
+    end
+    return vim.inspect(parts)
+end
+
+local function builtin_identity(owner, buf, job)
+    if type(buf) == "number" and type(job) == "number" then
+        return vim.inspect({ "builtin", owner, buf, job })
+    end
+end
+
+local function terminal_identity(entry)
+    if entry.kind == "persistent" then
+        return persistent_identity(entry.session.id, entry.terminal, true)
+    elseif entry.kind == "builtin" then
+        return builtin_identity(entry.session.id, entry.buf, entry.job)
+    end
+end
+
 local function terminal_id(entry)
-    local terminal = entry.terminal
-    return vim.inspect(
-        terminal and { entry.session.id, terminal.id, terminal.generation, terminal.pane }
-            or { entry.session.id, entry.buf, entry.job }
-    )
+    -- Selection follows the same pane, but associations must follow the
+    -- exact workload incarnation, including its PID.
+    return (entry.kind == "persistent" and persistent_identity(entry.session.id, entry.terminal))
+        or (entry.kind == "builtin" and terminal_identity(entry))
+        or vim.inspect({
+            entry.session.id,
+            entry.terminal and entry.terminal.id,
+            entry.buf,
+            entry.job,
+        })
 end
 
 local function terminal_details(entry, directory)
@@ -57,17 +102,18 @@ end
 
 local providers = {
     term = {
-        filters = { "command", "session", "path" },
+        filters = { "command", "session", "path", "status" },
         action = "Attach to terminal",
         list = api.terminal.list,
-        entry = function(entry, directory)
+        entry = function(entry, directory, association)
             local name, owner = terminal_name(entry), entry.session
             return row(
                 terminal_id(entry),
                 name,
-                label(owner),
+                label(owner) .. (association and " " .. agent_status.label(association.agent) or ""),
                 {
                     command = name,
+                    status = association and association.agent.status or "",
                     session = owner.metadata.name,
                     cwd = owner.metadata.cwd,
                 },
@@ -76,12 +122,16 @@ local providers = {
                     name = entry.kind == "builtin" and name:match("^term://.*//%d+:(.+)$") or name,
                     owner = owner.metadata.name,
                     reported_directory = directory,
+                    agent = association and association.agent,
                 }
             )
         end,
         details = terminal_details,
-        preview_async = function(entry, callback, directory)
+        preview_async = function(entry, callback, directory, association)
             local lines = terminal_details(entry, directory)
+            if association then
+                lines[#lines + 1] = "Agent status: " .. agent_status.label(association.agent)
+            end
             vim.list_extend(lines, { "", "Terminal output" })
             return require("sess.terminal.inventory").preview_async(entry, function(output, err)
                 callback(
@@ -199,9 +249,9 @@ local providers = {
         entry = function(entry)
             local agent, owner = entry.agent, entry.session
             return row(
-                vim.inspect({ owner.id, agent.id, entry.identity }),
+                vim.inspect({ owner.id, agent.id, entry.identity.workload_id or entry.identity }),
                 agent.name,
-                agent.status .. " · " .. label(owner),
+                agent.status .. " " .. agent_status.label(agent) .. " · " .. label(owner),
                 {
                     tool = agent.name .. " " .. agent.id,
                     status = agent.status,
@@ -214,18 +264,9 @@ local providers = {
                     name = agent.name,
                     owner = owner.metadata.name,
                     path = owner.metadata.cwd,
-                    detail = agent.status,
+                    agent = agent,
                 }
             )
-        end,
-        preview = function(entry)
-            return {
-                entry.agent.name,
-                "Status: " .. entry.agent.status,
-                "Session: " .. label(entry.session),
-                "Terminal: " .. (entry.identity.terminal_name or "(unnamed)"),
-                entry.agent.info or "",
-            }
         end,
         available = api.agent.live_available,
         enter = api.agent.focus_live,
@@ -289,6 +330,13 @@ local providers = {
 }
 
 local M = { by_key = providers }
+
+local function can_inspect(value)
+    return require("telescope._extensions.sess.preview").can_inspect(value)
+end
+
+providers.agent.can_inspect = can_inspect
+providers.term.can_inspect = can_inspect
 
 local worktree_fields = { branch = true, cwd = true, status = true }
 
@@ -362,6 +410,33 @@ local function list(provider)
     }
 end
 
+function M.agent_listing()
+    return list(providers.agent)
+end
+
+-- Index verified incarnations once per listing, never by display fields. An
+-- ambiguous association is worse than no association.
+function M.associate_terminals(listing, agents)
+    local by_identity = {}
+    for _, entry in ipairs(agents.entries) do
+        local identity = entry.identity
+        local id
+        if identity and identity.persistent then
+            id = persistent_identity(entry.session.id, identity.persistent, true)
+        elseif identity then
+            id = builtin_identity(entry.session.id, identity.bufnr, identity.job_id)
+        end
+        if id then
+            by_identity[id] = by_identity[id] == nil and entry or false
+        end
+    end
+    listing.associations = {}
+    for _, entry in ipairs(listing.entries) do
+        local id = terminal_identity(entry)
+        listing.associations[entry] = id and by_identity[id] or nil
+    end
+end
+
 function M.update_builtin_directories(listing, buf)
     local directories = listing.directories
     local changed = false
@@ -432,14 +507,19 @@ end
 function M.finder(key, display_options, search_options, listing)
     local provider = providers[key]
     listing = listing or list(provider)
-    local entries, directories = listing.entries, listing.directories
+    local entries, directories, associations =
+        listing.entries, listing.directories, listing.associations
     local fields = {}
     for _, field in ipairs(provider.filters) do
         fields[field == "path" and "cwd" or field] = true
     end
     local items, columns, ordered = {}, {}, {}
     for _, entry in ipairs(entries) do
-        local item = provider.entry(entry, directories and directories[entry])
+        local item = provider.entry(
+            entry,
+            directories and directories[entry],
+            associations and associations[entry]
+        )
         if item then
             items[entry], columns[entry] = item, item.columns
             ordered[#ordered + 1] = item
@@ -472,6 +552,7 @@ function M.finder(key, display_options, search_options, listing)
                     id = item.id,
                     data = item.data,
                     reported_directory = item.columns.reported_directory,
+                    agent_entry = key == "agent" and entry or associations and associations[entry],
                 },
                 display = display(entry),
                 ordinal = item.ordinal,

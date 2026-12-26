@@ -187,10 +187,12 @@ local function make_picker(opts)
     local help_options = { action_help = action_help }
 
     local picker
-    local finder_generation = 0
+    local finder_generation, finder_layout_revision = 0, 0
     local finder_cancel
     local previous_finder_snapshot
     local terminal_listing, terminal_cancel, terminal_redraw_pending
+    local agent_listing, agent_refresh_pending
+    local agent_refresh_timer, cancel_session_agent_refresh
     local hydration_close_autocmds = {}
     local context_generation = 0
     local worktree_origin = worktree.origin()
@@ -236,6 +238,7 @@ local function make_picker(opts)
     end
 
     local path_mode = is_directory_query(initial)
+    local directory_prompt = path_mode and initial or nil
     local initial_directory_context = path_mode and finders.directory_context(context_key()) or nil
 
     local function invalidate_terminal_listing()
@@ -248,6 +251,11 @@ local function make_picker(opts)
 
     local function invalidate_hydration()
         invalidate_terminal_listing()
+        agent_listing, agent_refresh_pending = nil, nil
+        if cancel_session_agent_refresh then
+            cancel_session_agent_refresh()
+            cancel_session_agent_refresh = nil
+        end
         finder_generation = finder_generation + 1
         if finder_cancel then
             pcall(finder_cancel)
@@ -330,9 +338,13 @@ local function make_picker(opts)
         end)
     end
 
-    local function hydrate_finder(generator, preferred_key)
+    local function hydrate_finder(generator, fit_latest_layout)
+        if cancel_session_agent_refresh then
+            cancel_session_agent_refresh()
+            cancel_session_agent_refresh = nil
+        end
         finder_generation = finder_generation + 1
-        local generation = finder_generation
+        local generation, revision = finder_generation, finder_layout_revision
         if finder_cancel then
             pcall(finder_cancel)
             finder_cancel = nil
@@ -341,13 +353,17 @@ local function make_picker(opts)
             if generation ~= finder_generation then
                 return
             end
+            finder_cancel = nil
             local previous_snapshot = previous_finder_snapshot
             previous_finder_snapshot = snapshot or previous_finder_snapshot
             if not picker_is_alive() or type(picker.refresh) ~= "function" then
                 return
             end
             local ok, refreshed = pcall(function()
-                return refresh_preserving_selection(finder, preferred_key)
+                if finder_layout_revision ~= revision and fit_latest_layout then
+                    finder = fit_latest_layout(previous_finder_snapshot)
+                end
+                return refresh_preserving_selection(finder)
             end)
             if not ok or refreshed == false then
                 -- The candidate snapshot belongs to the candidate rows. Keep
@@ -362,6 +378,11 @@ local function make_picker(opts)
 
     local function stop_hydration()
         invalidate_hydration()
+        if agent_refresh_timer then
+            agent_refresh_timer:stop()
+            agent_refresh_timer:close()
+            agent_refresh_timer = nil
+        end
         for _, autocmd in ipairs(hydration_close_autocmds) do
             pcall(vim.api.nvim_del_autocmd, autocmd)
         end
@@ -381,9 +402,9 @@ local function make_picker(opts)
     local function directory_finder(prompt, display_opts)
         return finders.generate_directory_finder(
             prompt,
-            display_opts,
+            vim.tbl_deep_extend("force", display_config, display_opts),
             nil,
-            nil,
+            previous_finder_snapshot,
             search_options,
             directory_context()
         )
@@ -396,6 +417,96 @@ local function make_picker(opts)
             worktree_cancel = nil
         end
         worktree_repo, worktree_status, pending_worktree = nil, nil, nil
+    end
+
+    local finder_for
+
+    local function agent_view()
+        return is_session() or context_key() == "agent" or context_key() == "term"
+    end
+
+    local function refresh_session_agents()
+        if cancel_session_agent_refresh then
+            return
+        end
+        -- Supersede an earlier hydration so it cannot overwrite newer status.
+        if finder_cancel then
+            finder_generation = finder_generation + 1
+            pcall(finder_cancel)
+            finder_cancel = nil
+        end
+        local generation = finder_generation
+        cancel_session_agent_refresh = api.active.snapshot_async(function(snapshot)
+            cancel_session_agent_refresh = nil
+            if
+                generation ~= finder_generation
+                or not picker_is_alive()
+                or picker._sess_picker_closed
+                or not is_session()
+                or vim.deep_equal(snapshot, previous_finder_snapshot)
+            then
+                return
+            end
+            local previous = previous_finder_snapshot
+            previous_finder_snapshot = snapshot
+            local ok, refreshed = pcall(function()
+                return refresh_preserving_selection(finder_for(current_line(), display_options()))
+            end)
+            if not ok or not refreshed then
+                previous_finder_snapshot = previous
+            end
+        end, {
+            marks = false,
+            previous_snapshot = previous_finder_snapshot,
+            on_error = function()
+                cancel_session_agent_refresh = nil
+            end,
+        })
+    end
+
+    local function schedule_agent_refresh(refresh_terminals)
+        if not agent_view() or not picker_is_alive() or picker._sess_picker_closed then
+            return
+        end
+        if agent_refresh_pending then
+            agent_refresh_pending.refresh_terminals = agent_refresh_pending.refresh_terminals
+                or refresh_terminals
+            return
+        end
+        local token = { refresh_terminals = refresh_terminals }
+        agent_refresh_pending = token
+        vim.schedule(function()
+            if agent_refresh_pending ~= token then
+                return
+            end
+            agent_refresh_pending = nil
+            if not agent_view() or not picker_is_alive() or picker._sess_picker_closed then
+                return
+            end
+            if is_session() then
+                refresh_session_agents()
+                return
+            end
+            if token.refresh_terminals and context_key() == "term" then
+                -- A pane can keep its row identity while its workload PID changes.
+                -- Refresh the inventory before joining verified identities.
+                invalidate_terminal_listing()
+                preview.invalidate(picker)
+            end
+            local latest = providers.agent_listing()
+            if vim.deep_equal(agent_listing, latest) and not token.refresh_terminals then
+                return
+            end
+            agent_listing = latest
+            if terminal_listing then
+                providers.associate_terminals(terminal_listing, agent_listing)
+            end
+            if not refresh_preserving_selection(finder_for(current_line(), display_options())) then
+                -- The transaction kept the old rows. Retry publishing on the
+                -- next poll even if the underlying agent snapshot is unchanged.
+                agent_listing = nil
+            end
+        end)
     end
 
     local function install_hydration_close_hooks()
@@ -431,6 +542,29 @@ local function make_picker(opts)
                     end
                 end,
             })
+        hydration_close_autocmds[#hydration_close_autocmds + 1] =
+            vim.api.nvim_create_autocmd("User", {
+                pattern = {
+                    "SessAgentProgramStatusChanged",
+                    "SessAgentCompletionSeen",
+                    "SessTerminalViewChanged",
+                },
+                callback = function(event)
+                    schedule_agent_refresh(event.match == "SessTerminalViewChanged")
+                end,
+            })
+        -- Manual/integration reports, screen changes and expiration do not all
+        -- emit events. Poll only while a status-bearing picker view is open.
+        agent_refresh_timer = vim.uv.new_timer()
+        if agent_refresh_timer then
+            agent_refresh_timer:start(
+                1000,
+                1000,
+                vim.schedule_wrap(function()
+                    schedule_agent_refresh(false)
+                end)
+            )
+        end
         for _, win in ipairs({ picker.prompt_win, picker.results_win }) do
             if type(win) == "number" then
                 hydration_close_autocmds[#hydration_close_autocmds + 1] =
@@ -451,6 +585,7 @@ local function make_picker(opts)
     end
 
     local function session_finder(display_opts, hydrate)
+        display_opts = vim.tbl_deep_extend("force", display_config, display_opts)
         if hydrate then
             return hydrate_finder(function(callback, previous)
                 return finders.generate_new_finder(
@@ -459,17 +594,24 @@ local function make_picker(opts)
                     previous,
                     picker._sess_search_options
                 )
+            end, function(snapshot)
+                return finders.generate_new_finder(
+                    vim.tbl_deep_extend("force", display_config, display_options()),
+                    nil,
+                    snapshot,
+                    picker._sess_search_options
+                )
             end)
         end
         return finders.generate_new_finder(
             display_opts,
             nil,
-            nil,
+            previous_finder_snapshot,
             picker and picker._sess_search_options or search_options
         )
     end
 
-    local function finder_for(prompt, display_opts, hydrate)
+    finder_for = function(prompt, display_opts, hydrate)
         if context_key() == "wt" then
             return providers.worktree_finder(
                 worktree_repo,
@@ -486,14 +628,23 @@ local function make_picker(opts)
             return session_finder(display_opts, hydrate)
         end
         if context_key() == "term" then
-            invalidate_terminal_listing()
-            terminal_listing, terminal_cancel = providers.terminal_listing(schedule_terminal_redraw)
+            if not terminal_listing then
+                terminal_listing, terminal_cancel =
+                    providers.terminal_listing(schedule_terminal_redraw)
+                agent_listing = agent_listing or providers.agent_listing()
+                providers.associate_terminals(terminal_listing, agent_listing)
+            end
             return provider_finder(display_opts, terminal_listing)
+        elseif context_key() == "agent" then
+            agent_listing = agent_listing or providers.agent_listing()
+            return provider_finder(display_opts, agent_listing)
         end
         return provider_finder(display_opts)
     end
 
     local function refresh_view(prompt)
+        invalidate_terminal_listing()
+        agent_listing = nil
         local finder = finder_for(prompt, display_options(), true)
         return refresh_preserving_selection(finder)
     end
@@ -620,6 +771,7 @@ local function make_picker(opts)
         picker._sess_context = context_key()
         picker._sess_context_generation = context_generation
         path_mode = is_directory_query(prompt)
+        directory_prompt = path_mode and prompt or nil
         picker._sess_path_mode = path_mode
         picker._sess_directory_context = nil
         clear_view()
@@ -714,6 +866,10 @@ local function make_picker(opts)
             return { prompt = prompt, updated_finder = finder_for(prompt, display_options()) }
         end
         if is_directory_query(prompt) then
+            if path_mode and directory_prompt == prompt then
+                return { prompt = prompt }
+            end
+            directory_prompt = prompt
             invalidate_hydration()
             local updated_finder = directory_finder(prompt, display_options())
             selection.queue(picker, updated_finder, path_selection_key(prompt, picker))
@@ -723,6 +879,7 @@ local function make_picker(opts)
         end
         if path_mode then
             path_mode = false
+            directory_prompt = nil
             picker._sess_path_mode = false
             picker._sess_directory_context = nil
             local updated_finder = finder_for(prompt, display_options(), true)
@@ -928,6 +1085,20 @@ local function make_picker(opts)
                     return session_action(mode, "<CR>", buf)
                 end,
             }
+            local inspect_key = help.inspect_key
+            if key ~= inspect_key and mode_mappings[inspect_key] == nil then
+                common[inspect_key] = function(buf)
+                    local provider = providers.by_key[context_key()]
+                    if provider and provider.can_inspect then
+                        local value = not action_blocked() and selected_value()
+                        if provider.can_inspect(value) then
+                            help.show_inspect(buf, preview.inspect(value))
+                        end
+                    else
+                        vim.api.nvim_feedkeys(vim.keycode(inspect_key), "in", false)
+                    end
+                end
+            end
             common["<C-r>"] = function(buf)
                 if context_key() == "wt" then
                     clear_view()
@@ -1134,7 +1305,10 @@ local function make_picker(opts)
             width, result_width = nil, nil
         end
         local prompt = action_state.get_current_line and current_line() or initial
-        refresh_preserving_selection(finder_for(prompt, display_options(width, result_width), true))
+        finder_layout_revision = finder_layout_revision + 1
+        refresh_preserving_selection(
+            finder_for(prompt, display_options(width, result_width), false)
+        )
     end)
 end
 

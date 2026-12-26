@@ -1,4 +1,4 @@
--- Temporary native help only; action targeting and pending state stay in sidebar.
+-- Temporary native sidebar popups; action targeting and pending state stay in sidebar.
 local M = {}
 local popup
 local help_ns = vim.api.nvim_create_namespace("sess_sidebar_help")
@@ -17,6 +17,7 @@ local actions = {
     { "toggle_pin", "Toggle pin", "row" },
     { "copy_path", "Copy full session cwd to + register", "row" },
     { "focus_agent", "Focus agent without switching sessions", "focus" },
+    { "inspect", "Inspect agent status and evidence", "inspect" },
     { "help", "Open this help" },
     { "close", "Close sidebar", nil, "close_alt" },
 }
@@ -60,12 +61,9 @@ function M.close()
     return true
 end
 
+local open_popup
+
 function M.show(context)
-    if not M.close() then
-        return false
-    end
-    local origin = vim.api.nvim_get_current_win()
-    local origin_tab = vim.api.nvim_get_current_tabpage()
     local lines = {
         "SESS SIDEBAR ACTIONS",
         context.mode == "tabs" and "Session actions on tab or agent rows target their parent."
@@ -92,6 +90,7 @@ function M.show(context)
         row = context.row_reason,
         rename = context.row_reason or context.rename_reason,
         focus = context.focus_reason,
+        inspect = context.inspect_reason,
     }
     for _, action in ipairs(actions) do
         local name, description, condition, alias = unpack(action, 1, 4)
@@ -136,6 +135,15 @@ function M.show(context)
             end
         end
     end
+    return open_popup(lines, available_title, unavailable_title)
+end
+
+function open_popup(lines, title, muted_from)
+    if not M.close() then
+        return false
+    end
+    local origin = vim.api.nvim_get_current_win()
+    local origin_tab = vim.api.nvim_get_current_tabpage()
     local buf = vim.api.nvim_create_buf(false, true)
     local initialized, init_err = pcall(function()
         vim.b[buf].sess_transient_ui = true
@@ -143,10 +151,10 @@ function M.show(context)
         vim.bo[buf].bufhidden = "wipe"
         vim.bo[buf].swapfile = false
         vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-        vim.api.nvim_buf_add_highlight(buf, help_ns, "Title", available_title, 0, -1)
-        if unavailable_title then
-            vim.api.nvim_buf_add_highlight(buf, help_ns, "Title", unavailable_title, 0, -1)
-            for row = unavailable_title + 1, #lines - 1 do
+        vim.api.nvim_buf_add_highlight(buf, help_ns, "Title", title, 0, -1)
+        if muted_from then
+            vim.api.nvim_buf_add_highlight(buf, help_ns, "Title", muted_from, 0, -1)
+            for row = muted_from + 1, #lines - 1 do
                 vim.api.nvim_buf_add_highlight(buf, help_ns, "Comment", row, 0, -1)
             end
         end
@@ -154,7 +162,7 @@ function M.show(context)
     end)
     if not initialized then
         pcall(vim.api.nvim_buf_delete, buf, { force = true })
-        require("sess.log").error("sidebar help: " .. tostring(init_err))
+        require("sess.log").error("sidebar popup: " .. tostring(init_err))
         return false
     end
     local width = math.max(1, math.min(78, vim.o.columns - 4))
@@ -170,7 +178,7 @@ function M.show(context)
     })
     if not ok then
         pcall(vim.api.nvim_buf_delete, buf, { force = true })
-        require("sess.log").error("sidebar help: " .. tostring(win))
+        require("sess.log").error("sidebar popup: " .. tostring(win))
         return false
     end
     popup = { win = win, buf = buf, origin = origin, origin_tab = origin_tab }
@@ -196,10 +204,14 @@ function M.show(context)
     end)
     if not installed then
         M.close()
-        require("sess.log").error("sidebar help: " .. tostring(install_err))
+        require("sess.log").error("sidebar popup: " .. tostring(install_err))
         return false
     end
     return true
+end
+
+function M.inspect(details)
+    return open_popup(vim.list_extend({ "SESS AGENT DETAILS", "q/<Esc> dismiss.", "" }, details), 0)
 end
 
 return M

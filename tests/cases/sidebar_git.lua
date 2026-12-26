@@ -63,8 +63,14 @@ assert(require("sess").setup({
     auto_save = false,
 }))
 sidebar.configure({ width = 60, mode = "agents", refresh_interval = 60000 })
+local repo_agents
 api.active.snapshot_async = function(done)
-    done(api.active.initial_snapshot())
+    local snapshot = api.active.initial_snapshot()
+    if repo_agents then
+        snapshot.agents_by_id = { repo = repo_agents }
+        snapshot.agents_loaded_by_id = { repo = true }
+    end
+    done(snapshot)
 end
 local probes = {}
 git.read = function(cwd, done)
@@ -109,12 +115,21 @@ assert(probes[2].cancelled)
 probes[2].done({ branch = "stale-second" })
 probes[4].done(nil)
 assert(not find("stale-"))
+repo_agents = { { id = "agent", name = "worker", status = "blocked" } }
+assert(sidebar.refresh())
+assert(vim.wait(1000, function()
+    return find("! 1") ~= nil
+end))
+fixture.equal(find("last-seen ↑1"), find("! 1"))
 probes[3].done({ branch = "feature/topic", ahead = 2, staged = 1, unstaged = 3, untracked = 4 })
 local label = "feature/topic ↑2 +1 ~3 ?4"
 assert(vim.wait(1000, function()
     return find(label) ~= nil
 end))
 local detail = assert(find(label))
+fixture.equal(detail, find("! 1"))
+fixture.equal(find("Plain") + 1, find("agents: loading"))
+fixture.equal(find("Plain") + 1, find(plain))
 fixture.equal(detail - 1, find("Repo"))
 fixture.equal(detail - 1, find("subdir"))
 local namespace = vim.api.nvim_get_namespaces()["sess-sidebar"]
@@ -137,7 +152,16 @@ fixture.equal({
     "SessSidebarGitStaged",
     "SessSidebarGitUnstaged",
     "SessSidebarGitUntracked",
+    "SessSidebarBlocked",
 }, text_highlights)
+repo_agents = { { id = "agent", name = "worker", status = "done" } }
+assert(sidebar.refresh())
+assert(vim.wait(1000, function()
+    return find("◇ 1") ~= nil
+end))
+fixture.equal(detail, find(label))
+fixture.equal(detail, find("◇ 1"))
+assert(not find("! 1"))
 
 local win = vim.fn.bufwinid(buf)
 vim.api.nvim_set_current_win(win)
@@ -168,8 +192,30 @@ vim.api.nvim_win_set_width(vim.fn.bufwinid(buf), 14)
 assert(sidebar.refresh())
 assert(vim.wait(1000, function()
     local text = vim.api.nvim_buf_get_lines(buf, detail - 1, detail, false)[1]
-    return text and vim.fn.strdisplaywidth(text) <= 14 and text:find("↑2", 1, true) ~= nil
+    return text
+        and vim.fn.strdisplaywidth(text) <= 14
+        and text:find("↑2", 1, true) ~= nil
+        and text:find("◇ 1", 1, true) ~= nil
 end))
+
+assert(sidebar.close())
+sidebar.configure({ mode = "tabs" })
+assert(sidebar.open())
+buf = vim.api.nvim_get_current_buf()
+win = vim.fn.bufwinid(buf)
+vim.api.nvim_win_set_width(win, 60)
+assert(sidebar.refresh())
+assert(vim.wait(1000, function()
+    return find(label) and find("◇ 1") and find("worker")
+end))
+detail = assert(find(label))
+fixture.equal(find("Repo") + 1, detail)
+fixture.equal(detail, find("◇ 1"))
+vim.api.nvim_win_set_cursor(win, { detail, 0 })
+vim.fn.maparg("<Tab>", "n", false, true).callback()
+assert(not find("worker"))
+fixture.equal(find("Repo") + 1, find(label))
+fixture.equal(find(label), find("◇ 1"))
 
 fixture.startup([[
 check(function()

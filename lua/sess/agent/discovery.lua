@@ -15,7 +15,7 @@ local function is_focused(bufnr)
     return editor_focused and not scope.is_busy() and vim.api.nvim_get_current_buf() == bufnr
 end
 
-local function session_buffers(session_id)
+local function session_buffers(session_id, registered_buffers)
     local result, seen = {}, {}
     local function add(bufnr)
         bufnr = terminal_views.live_buffer(bufnr)
@@ -35,17 +35,32 @@ local function session_buffers(session_id)
         end
         for _, win in ipairs(vim.api.nvim_list_wins()) do
             local ok, bufnr = pcall(vim.api.nvim_win_get_buf, win)
-            if ok then add(bufnr) end
+            if ok then
+                add(bufnr)
+            end
         end
     end
-    for _, bufnr in ipairs(state.get_view_buffers(session_id)) do add(bufnr) end
+    for _, bufnr in ipairs(state.get_view_buffers(session_id)) do
+        add(bufnr)
+    end
+    local registered_only = {}
+    for bufnr in pairs(registered_buffers or {}) do
+        if not seen[bufnr] then
+            -- Explicit registrations may target unlisted terminals that are
+            -- not otherwise part of automatic discovery for this session.
+            registered_only[bufnr] = true
+            result[#result + 1] = bufnr
+        end
+    end
     table.sort(result)
-    return result
+    return result, registered_only
 end
 
 local function now_ms()
     local uv = vim.uv or vim.loop
-    if uv and uv.hrtime then return uv.hrtime() / 1000000 end
+    if uv and uv.hrtime then
+        return uv.hrtime() / 1000000
+    end
     return os.clock() * 1000
 end
 
@@ -65,7 +80,9 @@ local MAX_IDENTITY_LENGTH = 4096
 
 local function diagnostic(value)
     value = tostring(value or "unknown probe failure")
-    if #value > MAX_DIAGNOSTIC_LENGTH then value = value:sub(1, MAX_DIAGNOSTIC_LENGTH) end
+    if #value > MAX_DIAGNOSTIC_LENGTH then
+        value = value:sub(1, MAX_DIAGNOSTIC_LENGTH)
+    end
     return value
 end
 
@@ -91,7 +108,9 @@ local function call(probe, name, ...)
         return false, name .. " probe is unavailable"
     end
     local ok, value, extra, detail = pcall(probe[name], ...)
-    if not ok then return false, value end
+    if not ok then
+        return false, value
+    end
     return true, value, extra, detail
 end
 
@@ -135,12 +154,15 @@ local snapshot_fields = {
 }
 
 local function validate_snapshot(value)
-    if type(value) ~= "table" then return false, "terminal snapshot probe returned an invalid result" end
+    if type(value) ~= "table" then
+        return false, "terminal snapshot probe returned an invalid result"
+    end
     for field, expected in pairs(snapshot_fields) do
         if value[field] ~= nil and type(value[field]) ~= expected then
             return false, "terminal snapshot " .. field .. " must be a " .. expected
         end
-        if (field == "osc_title" or field == "error")
+        if
+            (field == "osc_title" or field == "error")
             and type(value[field]) == "string"
             and #value[field] > MAX_SNAPSHOT_LINE_LENGTH
         then
@@ -165,11 +187,17 @@ local function validate_snapshot(value)
                 if count > MAX_SNAPSHOT_LINES then
                     return false, "terminal snapshot " .. field .. " has too many lines"
                 end
-                if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > MAX_SNAPSHOT_LINES then
+                if
+                    type(index) ~= "number"
+                    or index % 1 ~= 0
+                    or index < 1
+                    or index > MAX_SNAPSHOT_LINES
+                then
                     return false, "terminal snapshot " .. field .. " has an invalid line index"
                 end
                 if type(line) ~= "string" then
-                    return false, "terminal snapshot " .. field .. "[" .. index .. "] must be a string"
+                    return false,
+                        "terminal snapshot " .. field .. "[" .. index .. "] must be a string"
                 end
                 if #line > MAX_SNAPSHOT_LINE_LENGTH then
                     return false, "terminal snapshot " .. field .. "[" .. index .. "] is too long"
@@ -214,7 +242,8 @@ local function validate_observation(value)
         end
     end
     local valid_sources = { screen = true, fallback = true, unknown = true }
-    local valid_authorities = { lifecycle = true, derived = true, retained = true, manual = true, none = true }
+    local valid_authorities =
+        { lifecycle = true, derived = true, retained = true, manual = true, none = true }
     for _, field in ipairs({ "source", "authority", "rule_id", "rule_region", "manifest_id" }) do
         if value[field] ~= nil then
             if type(value[field]) ~= "string" then
@@ -246,24 +275,33 @@ local function validate_observation(value)
         local field, limit, length = specification[1], specification[2], specification[3]
         local values = value[field]
         if values ~= nil then
-            if type(values) ~= "table" then return false, "status observation " .. field .. " must be a table" end
+            if type(values) ~= "table" then
+                return false, "status observation " .. field .. " must be a table"
+            end
             local count, total_bytes = 0, 0
             for index, item in pairs(values) do
                 count = count + 1
-                if count > limit then return false, "status observation " .. field .. " is too large" end
+                if count > limit then
+                    return false, "status observation " .. field .. " is too large"
+                end
                 if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > limit then
                     return false, "status observation " .. field .. " has an invalid index"
                 end
                 if type(item) ~= "string" then
                     return false, "status observation " .. field .. " must contain strings"
                 end
-                if #item > length then return false, "status observation " .. field .. " contains a value that is too long" end
+                if #item > length then
+                    return false,
+                        "status observation " .. field .. " contains a value that is too long"
+                end
                 total_bytes = total_bytes + #item
                 if total_bytes > limit * length then
                     return false, "status observation " .. field .. " is too large"
                 end
             end
-            if count ~= #values then return false, "status observation " .. field .. " has an invalid list" end
+            if count ~= #values then
+                return false, "status observation " .. field .. " has an invalid list"
+            end
         end
     end
     if value.skip_state_update ~= nil and type(value.skip_state_update) ~= "boolean" then
@@ -282,7 +320,9 @@ local function validate_observation(value)
 end
 
 local function copy_observation(value)
-    if type(value) ~= "table" then return nil end
+    if type(value) ~= "table" then
+        return nil
+    end
     local result = {}
     for key in pairs(observation_fields) do
         local item = value[key]
@@ -309,9 +349,15 @@ local function is_screen_observation(value)
 end
 
 local function fresh_integration(value, now)
-    if type(value) ~= "table" then return nil, false end
+    if type(value) ~= "table" then
+        return nil, false
+    end
     local state_value = value.state or value.status
-    if type(state_value) ~= "string" or state_value == "" or #state_value > MAX_OBSERVATION_FIELD_LENGTH then
+    if
+        type(state_value) ~= "string"
+        or state_value == ""
+        or #state_value > MAX_OBSERVATION_FIELD_LENGTH
+    then
         return nil, false
     end
     -- `unknown` is useful as an identity/status diagnostic but cannot claim
@@ -321,11 +367,14 @@ local function fresh_integration(value, now)
     end
 
     if value.diagnostics ~= nil then
-        if type(value.diagnostics) ~= "table" then return nil, false end
+        if type(value.diagnostics) ~= "table" then
+            return nil, false
+        end
         local count = 0
         for index, message in pairs(value.diagnostics) do
             count = count + 1
-            if count > MAX_OBSERVATION_DIAGNOSTICS
+            if
+                count > MAX_OBSERVATION_DIAGNOSTICS
                 or type(index) ~= "number"
                 or index % 1 ~= 0
                 or index < 1
@@ -336,13 +385,21 @@ local function fresh_integration(value, now)
                 return nil, false
             end
         end
-        if count ~= #value.diagnostics then return nil, false end
+        if count ~= #value.diagnostics then
+            return nil, false
+        end
     end
 
-    if value.released == true then return value, false end
+    if value.released == true then
+        return value, false
+    end
     local deadline = value.expires_at or value.fresh_until or value.deadline
-    if deadline ~= nil and type(deadline) ~= "number" then return nil, false end
-    if deadline and deadline <= now then return value, false end
+    if deadline ~= nil and type(deadline) ~= "number" then
+        return nil, false
+    end
+    if deadline and deadline <= now then
+        return value, false
+    end
     local result = copy_observation(value) or {}
     result.state = state_value
     result.source = "integration"
@@ -350,7 +407,9 @@ local function fresh_integration(value, now)
     -- source/sequence metadata are lifecycle-owned integration observations.
     local sequenced = type(value.source) == "string" and type(value.seq) == "number"
     result.authority = "lifecycle"
-    if value.manual == true or not sequenced then result.authority = "manual" end
+    if value.manual == true or not sequenced then
+        result.authority = "manual"
+    end
     result.stale = false
     result.diagnostics = result.diagnostics or {}
     return result, true
@@ -381,6 +440,7 @@ function M.new(probes)
                 and #agent <= MAX_OBSERVATION_FIELD_LENGTH
                 and type(run) == "string"
                 and run ~= ""
+                and #run <= MAX_IDENTITY_LENGTH
             then
                 return agent, run
             end
@@ -418,7 +478,10 @@ function M.new(probes)
             local job_error = job_id
             job_id = nil
             identity_probe_failed = true
-            add_diagnostic(identity_diagnostics, "terminal job probe failed: " .. diagnostic(job_error))
+            add_diagnostic(
+                identity_diagnostics,
+                "terminal job probe failed: " .. diagnostic(job_error)
+            )
         end
         local name_ok, terminal_name = call(terminal, "name", bufnr)
         if not name_ok then
@@ -427,7 +490,9 @@ function M.new(probes)
             add_diagnostic(identity_diagnostics, "terminal name probe failed")
         end
 
-        if job_ok and job_id ~= nil
+        if
+            job_ok
+            and job_id ~= nil
             and (type(job_id) ~= "number" or job_id % 1 ~= 0 or job_id < 1)
         then
             job_ok = false
@@ -435,12 +500,21 @@ function M.new(probes)
             add_diagnostic(identity_diagnostics, "terminal job probe returned an invalid job id")
             job_id = nil
         end
-        if name_ok and terminal_name ~= nil
-            and (type(terminal_name) ~= "string" or #terminal_name == 0 or #terminal_name > MAX_IDENTITY_LENGTH)
+        if
+            name_ok
+            and terminal_name ~= nil
+            and (
+                type(terminal_name) ~= "string"
+                or #terminal_name == 0
+                or #terminal_name > MAX_IDENTITY_LENGTH
+            )
         then
             name_ok = false
             identity_probe_failed = true
-            add_diagnostic(identity_diagnostics, "terminal name probe returned an invalid command identity")
+            add_diagnostic(
+                identity_diagnostics,
+                "terminal name probe returned an invalid command identity"
+            )
             terminal_name = nil
         end
 
@@ -503,6 +577,7 @@ function M.new(probes)
                     cached.pane = workload
                 end
                 cached.run = run
+                cached.had_run = run ~= nil or cached.had_run
                 return cached.agent, cached, true
             end
         end
@@ -581,7 +656,10 @@ function M.new(probes)
                 )
             end
         end
-        if agent ~= nil and (type(agent) ~= "string" or agent == "" or #agent > MAX_OBSERVATION_FIELD_LENGTH) then
+        if
+            agent ~= nil
+            and (type(agent) ~= "string" or agent == "" or #agent > MAX_OBSERVATION_FIELD_LENGTH)
+        then
             add_diagnostic(identity_diagnostics, "agent identity probe returned an invalid name")
             agent = nil
             identity_probe_failed = true
@@ -590,7 +668,8 @@ function M.new(probes)
         -- A transient identity failure must not make a known live terminal
         -- disappear. Do not retain an identity across an explicit job/name
         -- change, but keep the prior agent when the same target is still live.
-        if not agent
+        if
+            not agent
             and identity_probe_failed
             and cached
             and cached.agent
@@ -601,7 +680,10 @@ function M.new(probes)
         then
             agent = cached.agent
             identity_source = cached.identity and cached.identity.source or "unknown"
-            add_diagnostic(identity_diagnostics, "retained previous agent identity after probe failure")
+            add_diagnostic(
+                identity_diagnostics,
+                "retained previous agent identity after probe failure"
+            )
         end
 
         local current_pane_key = pane_key(pane)
@@ -618,6 +700,13 @@ function M.new(probes)
             agent = agent,
             foreground = foreground,
             run = run,
+            had_run = run ~= nil
+                or (
+                    cached
+                    and cached.job_id == job_id
+                    and cached.pane_key == current_pane_key
+                    and cached.had_run == true
+                ),
             identity = {
                 source = identity_source,
                 command = pane and (pane.command or agent) or terminal_name or agent,
@@ -651,8 +740,12 @@ function M.new(probes)
         -- Keep compatibility with injected probes implementing only the old
         -- flat-lines API. The built-in probe always supplies snapshot().
         local ok, lines = call(terminal, "lines", bufnr)
-        if not ok then return nil, { "terminal lines probe failed: " .. diagnostic(lines) } end
-        if type(lines) ~= "table" then return nil, { "terminal lines probe returned an invalid result" } end
+        if not ok then
+            return nil, { "terminal lines probe failed: " .. diagnostic(lines) }
+        end
+        if type(lines) ~= "table" then
+            return nil, { "terminal lines probe returned an invalid result" }
+        end
         local total_bytes = 0
         local count = 0
         for index, line in pairs(lines) do
@@ -660,7 +753,12 @@ function M.new(probes)
             if count > MAX_SNAPSHOT_LINES then
                 return nil, { "terminal lines probe returned too many lines" }
             end
-            if type(index) ~= "number" or index % 1 ~= 0 or index < 1 or index > MAX_SNAPSHOT_LINES then
+            if
+                type(index) ~= "number"
+                or index % 1 ~= 0
+                or index < 1
+                or index > MAX_SNAPSHOT_LINES
+            then
                 return nil, { "terminal lines probe returned an invalid line index" }
             end
             if type(line) ~= "string" then
@@ -719,7 +817,11 @@ function M.new(probes)
         if not ok or type(result) ~= "string" then
             return nil, { "status classifier failed: " .. diagnostic(result) }
         end
-        return { state = result, source = result == "unknown" and "unknown" or "screen", diagnostics = {} }, {}
+        return {
+            state = result,
+            source = result == "unknown" and "unknown" or "screen",
+            diagnostics = {},
+        }, {}
     end
 
     local function arbitrate(screen_result, probe_diagnostics, options, current, revision, native)
@@ -737,14 +839,20 @@ function M.new(probes)
         end
         local previous = current.last_screen
         local result = screen_result and copy_observation(screen_result) or nil
-        local observation_failed = #probe_diagnostics > 0 or (result and result.probe_failed == true) or false
+        local observation_failed = #probe_diagnostics > 0
+            or (result and result.probe_failed == true)
+            or false
         local diagnostics = {}
-        for _, message in ipairs(probe_diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
+        for _, message in ipairs(probe_diagnostics or {}) do
+            diagnostics[#diagnostics + 1] = message
+        end
         if result and result.source == "unknown" and #(result.diagnostics or {}) > 0 then
             observation_failed = true
         end
         if result then
-            for _, message in ipairs(result.diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
+            for _, message in ipairs(result.diagnostics or {}) do
+                diagnostics[#diagnostics + 1] = message
+            end
         end
         local authoritative
         if integration_fresh then
@@ -809,12 +917,16 @@ function M.new(probes)
                 retained.stale = true
                 retained.probe_failed = true
                 retained.diagnostics = diagnostics
-                retained.diagnostics[#retained.diagnostics + 1] = "screen observation skipped state update"
+                retained.diagnostics[#retained.diagnostics + 1] =
+                    "screen observation skipped state update"
                 return retained
             end
             return {
-                state = "unknown", source = "unknown", authority = "none",
-                stale = true, probe_failed = true,
+                state = "unknown",
+                source = "unknown",
+                authority = "none",
+                stale = true,
+                probe_failed = true,
                 diagnostics = { "screen observation skipped state update; no prior status" },
             }
         end
@@ -865,7 +977,8 @@ function M.new(probes)
             result.authority = result.authority or "derived"
             result.diagnostics = diagnostics
             if integration then
-                result.diagnostics[#result.diagnostics + 1] = "integration status is stale; screen observation used"
+                result.diagnostics[#result.diagnostics + 1] =
+                    "integration status is stale; screen observation used"
             end
             return result
         end
@@ -890,7 +1003,8 @@ function M.new(probes)
             retained.stale = true
             retained.probe_failed = true
             retained.diagnostics = diagnostics
-            retained.diagnostics[#retained.diagnostics + 1] = "retained previous status after probe failure"
+            retained.diagnostics[#retained.diagnostics + 1] =
+                "retained previous status after probe failure"
             return retained
         end
 
@@ -914,9 +1028,13 @@ function M.new(probes)
     end
 
     local function changedtick(bufnr)
-        if type(terminal.changedtick) ~= "function" then return nil, {} end
+        if type(terminal.changedtick) ~= "function" then
+            return nil, {}
+        end
         local ok, value, title = call(terminal, "changedtick", bufnr)
-        if not ok then return nil, { "terminal changedtick probe failed: " .. diagnostic(value) } end
+        if not ok then
+            return nil, { "terminal changedtick probe failed: " .. diagnostic(value) }
+        end
         if type(value) ~= "number" or value ~= value or value % 1 ~= 0 or value < 0 then
             return nil, { "terminal changedtick probe returned an invalid revision" }
         end
@@ -1032,7 +1150,8 @@ function M.new(probes)
             current.work = nil
         end
         local cached = status_cache[bufnr]
-        if use_cache
+        if
+            use_cache
             and not (options and options.integration)
             and tick ~= nil
             and cached
@@ -1109,18 +1228,31 @@ function M.new(probes)
         -- stale screen data.
         if is_screen_observation(value) and not value.stale and not value.skip_state_update then
             current.last_screen = copy_observation(value)
-        elseif screen_result and not screen_result.skip_state_update and not value.probe_failed
-            and value.source ~= "integration" then
+        elseif
+            screen_result
+            and not screen_result.skip_state_update
+            and not value.probe_failed
+            and value.source ~= "integration"
+        then
             current.last_screen = nil
         end
         local screen_summary = {
             changedtick = type(screen) == "table" and screen.changedtick or tick,
-            line_count = type(screen) == "table" and type(screen.recent_lines) == "table" and #screen.recent_lines or 0,
-            complete = type(screen) == "table" and screen.complete == true and #snapshot_diagnostics == 0,
+            line_count = type(screen) == "table"
+                    and type(screen.recent_lines) == "table"
+                    and #screen.recent_lines
+                or 0,
+            complete = type(screen) == "table"
+                and screen.complete == true
+                and #snapshot_diagnostics == 0,
             error = type(screen) == "table" and screen.error or nil,
         }
         local effective_tick = screen and screen.changedtick or tick
-        if tick ~= nil and not value.stale and not value.probe_failed and value.source ~= "integration"
+        if
+            tick ~= nil
+            and not value.stale
+            and not value.probe_failed
+            and value.source ~= "integration"
             and not (options and options.integration)
         then
             status_cache[bufnr] = {
@@ -1138,7 +1270,8 @@ function M.new(probes)
     end
 
     local function row(bufnr, agent, identity, options)
-        local observation = classify(bufnr, agent, identity, options and options.cache == true, options)
+        local observation =
+            classify(bufnr, agent, identity, options and options.cache == true, options)
         local result = {
             id = "terminal:" .. bufnr,
             name = agent,
@@ -1149,10 +1282,18 @@ function M.new(probes)
             target = { bufnr = bufnr },
         }
         local diagnostics = {}
-        for _, message in ipairs(identity.diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
-        for _, message in ipairs(observation.diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
-        if observation.probe_failed or identity.probe_failed then result.probe_failed = true end
-        if #diagnostics > 0 then result.diagnostics = diagnostics end
+        for _, message in ipairs(identity.diagnostics or {}) do
+            diagnostics[#diagnostics + 1] = message
+        end
+        for _, message in ipairs(observation.diagnostics or {}) do
+            diagnostics[#diagnostics + 1] = message
+        end
+        if observation.probe_failed or identity.probe_failed then
+            result.probe_failed = true
+        end
+        if #diagnostics > 0 then
+            result.diagnostics = diagnostics
+        end
         return result
     end
 
@@ -1161,18 +1302,19 @@ function M.new(probes)
         if not valid_terminal(bufnr) then
             return nil, { "terminal target is unavailable or its job is no longer running" }
         end
-        local agent, identity, identity_cached = discover(
-            bufnr,
-            true,
-            options.target_validated == true
-        )
+        local agent, identity, identity_cached =
+            discover(bufnr, true, options.target_validated == true)
         if not agent then
             local diagnostics = vim.deepcopy(identity and identity.diagnostics or {})
-            if #diagnostics == 0 then diagnostics[1] = "agent identity unavailable" end
+            if #diagnostics == 0 then
+                diagnostics[1] = "agent identity unavailable"
+            end
             -- Registered agents already provide a trusted bounded manifest
             -- name. A transient process-identity failure must not prevent
             -- screen classification for that live target.
-            if type(name) ~= "string" or name == "" then return nil, diagnostics end
+            if type(name) ~= "string" or name == "" then
+                return nil, diagnostics
+            end
             agent = name
             identity = identity or { job_id = nil, terminal_name = nil }
             identity.identity = identity.identity or { source = "registered", command = name }
@@ -1211,8 +1353,12 @@ function M.new(probes)
             end
         end
         local diagnostics = {}
-        for _, message in ipairs(identity.diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
-        for _, message in ipairs(observation.diagnostics or {}) do diagnostics[#diagnostics + 1] = message end
+        for _, message in ipairs(identity.diagnostics or {}) do
+            diagnostics[#diagnostics + 1] = message
+        end
+        for _, message in ipairs(observation.diagnostics or {}) do
+            diagnostics[#diagnostics + 1] = message
+        end
         return {
             agent = agent,
             observation = observation,
@@ -1226,10 +1372,51 @@ function M.new(probes)
         }
     end
 
+    local function selection_evidence(identity)
+        if not identity or identity.unavailable then
+            return nil
+        end
+        local pane, generation = identity.pane
+        if pane and type(process.generation) == "function" then
+            -- These are cheap process start tokens, not a pane capture. Do
+            -- not treat a socket, pane id or recycled PID as a generation.
+            local server_ok, server = call(process, "generation", pane.server)
+            local process_ok, owner = call(process, "generation", pane.pid)
+            if
+                server_ok
+                and type(server) == "string"
+                and server ~= ""
+                and #server <= MAX_IDENTITY_LENGTH
+                and process_ok
+                and type(owner) == "string"
+                and owner ~= ""
+                and #owner <= MAX_IDENTITY_LENGTH
+            then
+                generation = { server = server, owner = owner }
+            end
+        end
+        return {
+            job_id = identity.job_id,
+            run = identity.run,
+            foreground = identity.foreground,
+            had_run = identity.had_run == true,
+            pane = pane and { server = pane.server, pid = pane.pid, id = pane.pane } or nil,
+            pane_generation = generation,
+        }
+    end
+
     return {
         acknowledge = acknowledge,
         identify = process.identify,
         explain = explain,
+        current_selection = function(bufnr)
+            if valid_terminal(bufnr) then
+                -- The action guard checks job liveness separately. Resolve
+                -- only this buffer, without status or cached identity.
+                local _, identity = discover(bufnr, false, true)
+                return selection_evidence(identity)
+            end
+        end,
         terminal_agent = function(bufnr)
             if valid_terminal(bufnr) then
                 local name = discover(bufnr, true, false)
@@ -1238,12 +1425,16 @@ function M.new(probes)
         end,
         list = function(_, session_id, options)
             options = options or {}
-            local result, diagnostics = {}, {}
-            for _, bufnr in ipairs(session_buffers(session_id)) do
+            local result, diagnostics, selection = {}, {}, {}
+            local buffers, registered_only = session_buffers(session_id, options.registered_buffers)
+            for _, bufnr in ipairs(buffers) do
                 if valid_terminal(bufnr) then
                     local agent, identity =
                         discover(bufnr, options.cache == true, options.target_validated == true)
-                    if agent then
+                    if options.identity_only then
+                        selection[bufnr] = selection_evidence(identity)
+                    end
+                    if not registered_only[bufnr] and agent then
                         result[#result + 1] = options.identity_only
                                 and {
                                     id = "terminal:" .. bufnr,
@@ -1252,7 +1443,7 @@ function M.new(probes)
                                     probe_failed = identity.probe_failed or nil,
                                 }
                             or row(bufnr, agent, identity, options)
-                    elseif identity and identity.probe_failed then
+                    elseif not registered_only[bufnr] and identity and identity.probe_failed then
                         for _, message in ipairs(identity.diagnostics) do
                             if #diagnostics >= MAX_OBSERVATION_DIAGNOSTICS then
                                 diagnostics[MAX_OBSERVATION_DIAGNOSTICS] = "diagnostics truncated"
@@ -1266,13 +1457,17 @@ function M.new(probes)
                     forget_status(bufnr)
                 end
             end
-            return result, diagnostics
+            return result, diagnostics, selection
         end,
         status = function(_, bufnr, name, options)
-            if not valid_terminal(bufnr) then return nil end
+            if not valid_terminal(bufnr) then
+                return nil
+            end
             options = options or {}
             local _, identity = discover(bufnr, options.cache == true, false)
-            if identity and identity.unavailable then return "unknown" end
+            if identity and identity.unavailable then
+                return "unknown"
+            end
             local observation = classify(bufnr, name, identity, options.cache == true, options)
             return observation.state
         end,
@@ -1297,9 +1492,16 @@ function M.acknowledge(bufnr, explicit)
 end
 M.identify = default.identify
 M.terminal_agent = default.terminal_agent
-M.list = function(session_id, options) return default:list(session_id, options) end
-M.status = function(bufnr, name, options) return default:status(bufnr, name, options) end
-M.explain = function(bufnr, name, options) return default.explain(bufnr, name, options) end
+M.current_selection = default.current_selection
+M.list = function(session_id, options)
+    return default:list(session_id, options)
+end
+M.status = function(bufnr, name, options)
+    return default:status(bufnr, name, options)
+end
+M.explain = function(bufnr, name, options)
+    return default.explain(bufnr, name, options)
+end
 
 vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter", "FocusGained", "FocusLost" }, {
     group = vim.api.nvim_create_augroup("sess-agent-focus", { clear = true }),

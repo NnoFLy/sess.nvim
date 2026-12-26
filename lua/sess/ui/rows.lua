@@ -6,6 +6,7 @@ local path = require("sess.path")
 local display = require("sess.ui.display")
 local icons = require("sess.ui.icons")
 local search = require("sess.ui.search")
+local agent_status = require("sess.ui.agent_status")
 
 local M = {}
 
@@ -79,9 +80,6 @@ local function display_options(options)
     options.symbols = options.symbols or icons.for_display(options)
     options.highlights = options.highlights or {}
     options.ellipsis = options.ellipsis or options.symbols.ellipsis
-    if options.mode == "compact" then
-        options.show_agent_summary = false
-    end
     return options
 end
 
@@ -290,6 +288,61 @@ local function row_base(kind, value, options)
     return row
 end
 
+local function session_detail(left, agents, options, loaded, stale)
+    local width = options.available_width
+    local fitted = display.fit_parts(left, width)
+    if options.show_agent_summary == false then
+        return fitted
+    end
+    local summary_options = {
+        loaded = loaded,
+        stale = stale,
+        symbols = options.symbols,
+        highlights = options.highlights,
+    }
+    local summary = agent_status.summary(agents, summary_options)
+    if #summary == 0 then
+        return fitted
+    end
+    local gap = 2
+    if
+        width
+        and display.display_width(parts_text(left))
+                + gap
+                + display.display_width(parts_text(summary))
+            > width
+    then
+        local minimum_left = 0
+        for _, piece in ipairs(left) do
+            if piece.shrink_priority then
+                minimum_left = minimum_left
+                    + math.min(piece.min_width or 0, display.display_width(piece.text))
+            elseif not piece.text:match("^%s*$") then
+                minimum_left = minimum_left + display.display_width(piece.text)
+            end
+        end
+        -- Give Git counts priority over the lower agent counts, but keep the first
+        -- agent indicator even when Git no longer fits beside it.
+        local first_width = display.display_width(summary[1].text)
+        gap = math.min(gap, math.max(1, width - minimum_left - first_width))
+        local summary_width = math.max(first_width, width - minimum_left - gap)
+        summary = agent_status.summary(agents, summary_options, math.min(width, summary_width))
+        if #summary == 0 then
+            return fitted
+        end
+    end
+    if width then
+        local remaining = width - display.display_width(parts_text(summary))
+        fitted = display.fit_parts(left, math.max(0, remaining - gap))
+        gap = remaining - display.display_width(parts_text(fitted))
+    end
+    if gap > 0 then
+        fitted[#fitted + 1] = { text = string.rep(" ", gap) }
+    end
+    vim.list_extend(fitted, summary)
+    return fitted
+end
+
 local function active_session_row(session, view, options, widths)
     local agents = type(view.agents_by_id) == "table" and view.agents_by_id[session.id] or {}
     if type(agents) ~= "table" then
@@ -310,11 +363,15 @@ local function active_session_row(session, view, options, widths)
         previous = view.previous_id == session.id,
         agents = agents,
     })
+    local detail_parts = options.details_by_id and options.details_by_id[session.id]
     local summary
-    if options.show_agent_summary ~= false then
+    if
+        not options.path_on_second_line
+        and not detail_parts
+        and options.show_agent_summary ~= false
+    then
         summary = agent_summary(agents, loaded, stale, options.symbols.separator)
     end
-    local detail_parts = options.details_by_id and options.details_by_id[session.id]
     local parts = session_parts(session, {
         expandable = true,
         expanded = options.expanded,
@@ -351,15 +408,15 @@ local function active_session_row(session, view, options, widths)
     row.display_parts = parts
     row.display = parts_text(parts)
     if detail_parts then
-        row.detail_parts = display.fit_parts(detail_parts, options.available_width)
+        row.detail_parts = session_detail(detail_parts, agents, options, loaded, stale)
     elseif options.path_on_second_line then
         local width = options.available_width
         -- Leave room for both ends of a truncated path before adding indent.
         local indent = (not width or width > 4) and "  " or ""
-        row.detail_parts = display.fit_parts({
-            { text = indent },
+        row.detail_parts = session_detail({
+            { text = indent, omit_priority = 4 },
             session_path_part(session, options),
-        }, width)
+        }, agents, options, loaded, stale)
     end
     row.detail = row.detail_parts and parts_text(row.detail_parts) or nil
     row.search_fields = fields
@@ -367,50 +424,19 @@ local function active_session_row(session, view, options, widths)
     return row, agents, mark
 end
 
-local function active_agent_row(session, agent, index, count, parent, view, options, widths, mark)
-    agent = type(agent) == "table" and agent or {}
-    local state = status(agent.status)
+local function active_agent_row(session, agent, index, count, parent, view, options, mark)
     local branch = index == count and options.symbols.tree.last_branch
         or options.symbols.tree.branch
     local focused = type(view.focused_by_id) == "table"
         and view.focused_by_id[session.id] == agent.id
     local focus_marker = focused and options.symbols.focus or " "
     local indent = options.available_width and options.available_width < 40 and "" or "  "
-    local info = agent.info and text(agent.info) ~= "" and "  " .. text(agent.info) or ""
-    local parts = display.fit_parts({
-        {
-            text = indent
-                .. branch
-                .. " "
-                .. focus_marker
-                .. " "
-                .. options.symbols.status[state]
-                .. " ",
-            highlight = focused and (options.highlights.focused or options.highlights.agent)
-                or options.highlights.agent,
-        },
-        {
-            text = pad(agent.name, widths.agent_name),
-            highlight = options.highlights.agent,
-            shrink_priority = 3,
-            min_width = 1,
-        },
-        { text = "  " },
-        {
-            text = pad(state, widths.status),
-            highlight = options.highlights[state] or options.highlights.agent,
-        },
-        {
-            text = info,
-            highlight = options.highlights.agent,
-            truncate = "end",
-            ellipsis = options.symbols.ellipsis,
-            shrink_priority = 1,
-            min_width = 0,
-            expendable = true,
-            omit_priority = 4,
-        },
-    }, options.available_width)
+    local prefix = {
+        text = indent .. branch .. " " .. focus_marker .. " ",
+        highlight = focused and (options.highlights.focused or options.highlights.agent)
+            or options.highlights.agent,
+    }
+    local name = { text = text(agent.name), highlight = options.highlights.agent }
     local fields = safe_fields(session, {
         mark = mark,
         current = view.current_id == session.id,
@@ -422,61 +448,42 @@ local function active_agent_row(session, agent, index, count, parent, view, opti
         key = M.agent_key(session.id, agent.id or index),
         parent_key = parent.key,
         depth = 1,
-        actions = { focus = true },
+        actions = { focus = true, inspect = agent.id ~= nil },
     })
     row.session_id = session.id
     row.current = view.current_id == session.id
     row.agent_id = agent.id
+    row.agent_live_identity = agent.live_identity
+    row.agent_terminal_target = agent.terminal_target
     row.agent = agent
     row.value.session_id = session.id
     row.value.agent_id = agent.id
     row.focused = focused
-    row.display_parts = parts
-    row.display = parts_text(parts)
     row.search_fields = fields
     row.ordinal = search.ordinal(fields)
-    return row
+    return row, { prefix = prefix, name = name, agent = agent }
 end
 
 local function active_tab_row(tab, agent, parent, options, last)
     local branch = last and options.symbols.tree.last_branch or options.symbols.tree.branch
     local preferred_name = tab.name or (agent and agent.name)
     local name = preferred_name or tab.filename
-    local agent_status = agent and status(agent.status)
     local highlight = tab.selected and options.highlights.focused or options.highlights.name
-    local parts = {
-        {
-            text = branch .. " " .. (tab.selected and options.symbols.focus or " ") .. " ",
-            highlight = highlight,
-        },
-        {
-            text = ("%d: %s"):format(tab.number, name),
-            highlight = highlight,
-            shrink_priority = 1,
-            min_width = 1,
-        },
+    local prefix = {
+        text = branch .. " " .. (tab.selected and options.symbols.focus or " ") .. " ",
+        highlight = highlight,
     }
-    if agent then
-        parts[#parts + 1] = {
-            text = "  " .. options.symbols.status[agent_status] .. " " .. agent_status,
-            highlight = options.highlights[agent_status] or options.highlights.agent,
-        }
-        if agent.info and agent.info ~= "" then
-            parts[#parts + 1] = {
-                text = "  " .. text(agent.info),
-                highlight = options.highlights.agent,
-                omit_priority = 1,
-            }
-        end
-    end
+    local name_part = { text = ("%d: %s"):format(tab.number, name), highlight = highlight }
     local directory = tab.terminal_directory
+    local directory_part
     if directory and (preferred_name or directory ~= tab.filename_directory) then
         local directory_label = vim.fn.strtrans(path.display(directory))
         if directory_label ~= name then
-            parts[#parts + 1] = {
-                text = "  " .. display.truncate_middle(directory_label, 28),
+            directory_part = {
+                text = "  "
+                    .. display.truncate_middle(directory_label, 28, options.symbols.ellipsis),
                 highlight = options.highlights.agent,
-                omit_priority = 2,
+                omit_priority = 1,
             }
         end
     end
@@ -487,15 +494,100 @@ local function active_tab_row(tab, agent, parent, options, last)
         ),
         parent_key = parent.key,
         depth = 1,
-        actions = { focus = true },
+        actions = { focus = true, inspect = agent and agent.id ~= nil },
     })
     row.session_id = parent.session_id
     row.agent_id = agent and agent.id
+    row.agent_live_identity = agent and agent.live_identity
+    row.agent_terminal_target = agent and agent.terminal_target
     row.agent_name = agent and agent.name
-    row.agent_status = agent_status
-    row.display_parts = display.fit_parts(parts, options.available_width)
-    row.display = parts_text(row.display_parts)
-    return row
+    row.agent_status = agent and status(agent.status)
+    return row,
+        {
+            prefix = prefix,
+            name = name_part,
+            agent = agent,
+            directory = directory_part,
+            name_prefix_width = display.display_width(("%d: "):format(tab.number)),
+        }
+end
+
+local function layout_children(rows, children, options)
+    local identity_width, identity_min, status_width, marker_width = 0, 0, 0, 0
+    local compact =
+        { symbols = options.symbols, highlights = options.highlights, style = "compact" }
+    for _, child in ipairs(children) do
+        if child.agent then
+            local prefix_width = display.display_width(child.prefix.text)
+            local name_width = display.display_width(child.name.text)
+            local status = agent_status.parts(child.agent, options)[1]
+            local marker = agent_status.parts(child.agent, compact)[1]
+            identity_width = math.max(identity_width, prefix_width + name_width)
+            identity_min = math.max(
+                identity_min,
+                prefix_width + math.min(name_width, (child.name_prefix_width or 0) + 2)
+            )
+            status_width =
+                math.max(status_width, status and display.display_width(status.text) or 0)
+            marker_width =
+                math.max(marker_width, marker and display.display_width(marker.text) or 0)
+        end
+    end
+    local width, gap = options.available_width, 2
+    if width then
+        gap = math.min(gap, math.max(0, width - marker_width - math.min(1, identity_min)))
+        identity_width = math.min(
+            identity_width,
+            math.max(identity_min, width - status_width - gap),
+            math.max(0, width - marker_width - gap)
+        )
+    end
+    for index, child in ipairs(children) do
+        local row = rows[#rows - #children + index]
+        local parts = { child.prefix, child.name }
+        if child.agent then
+            local status =
+                agent_status.parts(child.agent, options, width and width - identity_width - gap)
+            if #status > 0 then
+                local name_width = display.display_width(child.name.text)
+                local budget = identity_width - display.display_width(child.prefix.text)
+                if budget < math.min(name_width, (child.name_prefix_width or 0) + 2) then
+                    -- At extreme widths, keep some identity rather than only tree decoration.
+                    parts, budget = { child.name }, identity_width
+                end
+                local first = vim.fn.strcharpart(child.name.text, 0, 1)
+                child.name.text = budget == 1 and display.display_width(first) == 1 and first
+                    or display.truncate_end(child.name.text, budget, options.symbols.ellipsis)
+                parts[#parts + 1] = {
+                    text = string.rep(
+                        " ",
+                        identity_width - display.display_width(parts_text(parts)) + gap
+                    ),
+                }
+                for part_index, piece in ipairs(status) do
+                    if part_index > 1 then
+                        piece.omit_priority = 3 -- elapsed time yields before other optional info
+                    end
+                    parts[#parts + 1] = piece
+                end
+            end
+            if child.agent.info and text(child.agent.info) ~= "" then
+                parts[#parts + 1] = {
+                    text = "  " .. text(child.agent.info),
+                    highlight = options.highlights.agent,
+                    omit_priority = 2,
+                }
+            end
+        end
+        if child.directory then
+            parts[#parts + 1] = child.directory
+        end
+        child.name.shrink_priority = 1
+        child.name.min_width = 1
+        child.name.ellipsis = options.symbols.ellipsis
+        row.display_parts = display.fit_parts(parts, width)
+        row.display = parts_text(row.display_parts)
+    end
 end
 
 --- Build active session headers and conditional tab and agent children.
@@ -505,6 +597,9 @@ end
 function M.build_active(view, options)
     view = type(view) == "table" and view or {}
     options = display_options(options)
+    if options.mode == "compact" then
+        options.style = "compact"
+    end
     local sessions = type(view.sessions) == "table" and view.sessions or {}
     local agents_by_id = type(view.agents_by_id) == "table" and view.agents_by_id or {}
     local marks = type(view.marks_by_id) == "table" and view.marks_by_id or {}
@@ -522,7 +617,7 @@ function M.build_active(view, options)
         end)
     end
 
-    local widths = { mark = 2, session_name = 0, agent_name = 0, status = 0 }
+    local widths = { mark = 2, session_name = 0 }
     for _, mark in pairs(marks) do
         widths.mark = math.max(widths.mark, display.display_width(text(mark)))
     end
@@ -530,16 +625,6 @@ function M.build_active(view, options)
         local metadata = type(session.metadata) == "table" and session.metadata or {}
         widths.session_name =
             math.max(widths.session_name, display.display_width(text(metadata.name)))
-        local session_agents = type(agents_by_id[session.id]) == "table"
-                and agents_by_id[session.id]
-            or {}
-        for _, agent in ipairs(session_agents) do
-            if type(agent) == "table" then
-                widths.agent_name =
-                    math.max(widths.agent_name, display.display_width(text(agent.name)))
-                widths.status = math.max(widths.status, display.display_width(status(agent.status)))
-            end
-        end
     end
 
     local rows = {}
@@ -572,11 +657,15 @@ function M.build_active(view, options)
                 end
             end
             local tab_agents, buffer_agents, standalone_agents = {}, {}, {}
+            local seen_agents = {}
             for _, agent in ipairs(agents) do
-                if type(agent) == "table" then
+                if type(agent) == "table" and not seen_agents[agent.id] then
+                    if agent.id then
+                        seen_agents[agent.id] = true
+                    end
                     local target = agent.target
                     local index
-                    if type(target) == "table" then
+                    if agent.verified ~= false and type(target) == "table" then
                         if target.winid then
                             local exact = tab_by_window[target.winid]
                             if exact and tabs[exact].bufnr == target.bufnr then
@@ -600,17 +689,19 @@ function M.build_active(view, options)
                     end
                 end
             end
+            local children = {}
             for index, tab in ipairs(tabs) do
-                rows[#rows + 1] = active_tab_row(
+                local row, child = active_tab_row(
                     tab,
                     tab_agents[index] or buffer_agents[tab.bufnr],
                     header,
                     options,
                     index == #tabs and #standalone_agents == 0
                 )
+                rows[#rows + 1], children[#children + 1] = row, child
             end
             for index, agent in ipairs(standalone_agents) do
-                rows[#rows + 1] = active_agent_row(
+                local row, child = active_agent_row(
                     session,
                     agent,
                     index,
@@ -618,10 +709,11 @@ function M.build_active(view, options)
                     header,
                     view,
                     options,
-                    widths,
                     mark
                 )
+                rows[#rows + 1], children[#children + 1] = row, child
             end
+            layout_children(rows, children, options)
         end
     end
     return rows,
@@ -683,9 +775,6 @@ function M.build(view, options, expansion)
     view = type(view) == "table" and view or {}
     options = display_options(options)
     options.mode = options.mode or view.mode or "regular"
-    if options.mode == "compact" then
-        options.show_agent_summary = false
-    end
     options.expanded = expansion or options.expanded or view.expanded or {}
     if options.mode == "active" then
         return M.build_active(view, options)

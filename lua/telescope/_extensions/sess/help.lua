@@ -222,6 +222,21 @@ local function shared(label, ...)
     return { label = label, i = keys, n = keys }
 end
 
+M.inspect_key = "<C-o>"
+
+local function inspect_row(mappings, options, provider, value)
+    local available = provider.can_inspect and provider.can_inspect(value)
+    local row = shared(available and "Inspect agent status" or "Inspect agent status (unavailable)")
+    if available and help_key(options) ~= M.inspect_key then
+        for _, mode in ipairs({ "i", "n" }) do
+            if not mappings or not mappings[mode] or mappings[mode][M.inspect_key] == nil then
+                row[mode] = { M.inspect_key }
+            end
+        end
+    end
+    return row
+end
+
 local function action_rows(kind, mappings, options, value, context, provider)
     local rows = {}
     if provider and context ~= "ws" then
@@ -238,6 +253,9 @@ local function action_rows(kind, mappings, options, value, context, provider)
         elseif context == "wt" then
             rows[2] = shared("Remove selected worktree (confirm)", "<C-d>")
             rows[3] = shared("Refresh Git worktrees and branches", "<C-r>")
+        end
+        if provider.can_inspect then
+            rows[#rows + 1] = inspect_row(mappings, options, provider, value)
         end
         return rows
     end
@@ -477,21 +495,8 @@ local function close_popup(prompt_bufnr, resume_insert)
     end
 end
 
-function M.show(prompt_bufnr, kind, mappings, options, context, provider, value)
+local function show_popup(prompt_bufnr, title, lines, section_headings, max_width)
     close_popup(prompt_bufnr)
-    if not context then
-        value = selected_value()
-    end
-    local max_width = math.min(68, math.max(1, vim.o.columns - 4))
-    local lines, section_headings =
-        M.lines(kind, mappings, options, value, max_width, context, provider)
-    local title = "Sessions help"
-    for _, item in ipairs(query.contexts) do
-        if item.key == context then
-            title = item.label .. " help"
-            break
-        end
-    end
     local width = 24
     for _, line in ipairs(lines) do
         width = math.max(width, display_width(line))
@@ -528,7 +533,7 @@ function M.show(prompt_bufnr, kind, mappings, options, context, provider, value)
         width = width,
         height = height,
         border = "rounded",
-        title = width >= #title + 2 and (" " .. title .. " ") or " Help ",
+        title = width >= #title + 2 and (" " .. title .. " ") or " Sess ",
         footer = width >= 24 and " q / Esc back to picker " or " q/Esc ",
         style = "minimal",
     })
@@ -544,6 +549,33 @@ function M.show(prompt_bufnr, kind, mappings, options, context, provider, value)
     for _, key in ipairs({ "q", "<Esc>" }) do
         vim.keymap.set({ "n", "i" }, key, dismiss, { buffer = buf, silent = true, nowait = true })
     end
+end
+
+function M.show(prompt_bufnr, kind, mappings, options, context, provider, value)
+    if not context then
+        value = selected_value()
+    end
+    local max_width = math.min(68, math.max(1, vim.o.columns - 4))
+    local lines, section_headings =
+        M.lines(kind, mappings, options, value, max_width, context, provider)
+    local title = "Sessions help"
+    for _, item in ipairs(query.contexts) do
+        if item.key == context then
+            title = item.label .. " help"
+            break
+        end
+    end
+    show_popup(prompt_bufnr, title, lines, section_headings, max_width)
+end
+
+function M.show_inspect(prompt_bufnr, lines)
+    show_popup(
+        prompt_bufnr,
+        "Inspect agent status",
+        lines,
+        {},
+        math.min(68, math.max(1, vim.o.columns - 4))
+    )
 end
 
 function M.help_key(options)

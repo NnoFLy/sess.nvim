@@ -78,16 +78,20 @@ local ok, err = xpcall(function()
     local sidebar_buf = vim.api.nvim_get_current_buf()
     -- Require terminal events to update the existing sidebar.
     sidebar.stop()
-    local function sidebar_has(text)
-        local lines = vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false)
-        return table.concat(lines, "\n"):find(text, 1, true) ~= nil
+    local function sidebar_has(label)
+        for _, line in ipairs(vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false)) do
+            if line:find("codex", 1, true) and (not label or line:find(label, 1, true)) then
+                return true
+            end
+        end
+        return false
     end
-    local function wait_for_sidebar(text)
+    local function wait_for_sidebar(label)
         assert(
             vim.wait(2000, function()
-                return sidebar_has(text)
+                return sidebar_has(label)
             end, 20),
-            "the sidebar did not show " .. text
+            "the sidebar did not show codex" .. (label and " with " .. label or "")
         )
     end
     require("sess.ui.command").setup()
@@ -99,7 +103,7 @@ local ok, err = xpcall(function()
     local agent_tab = vim.api.nvim_get_current_tabpage()
     local agent_number = vim.api.nvim_tabpage_get_number(agent_tab)
     local managed = assert(tmux.discover(session.id))[1]
-    wait_for_sidebar("codex")
+    wait_for_sidebar()
     vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true })
     assert(
         vim.wait(2500, function()
@@ -122,14 +126,14 @@ local ok, err = xpcall(function()
     end
     wait_for_status("idle")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
-    wait_for_sidebar("working")
+    wait_for_sidebar("● working")
     local working_labels = vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true }).str
     assert(working_labels:find(agent_number .. ": codex ● working", 1, true), working_labels)
     wait_for_status("working")
     vim.api.nvim_set_current_tabpage(background_tab)
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     -- A quiet wait keeps the composer visible even when the view is hidden.
-    wait_for_sidebar("unknown")
+    wait_for_sidebar("? unknown")
     wait_for_status("unknown")
     vim.api.nvim_set_current_tabpage(agent_tab)
     wait_for_status("unknown")
@@ -137,7 +141,7 @@ local ok, err = xpcall(function()
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     wait_for_status("working")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
-    wait_for_sidebar("blocked")
+    wait_for_sidebar("! needs input")
     wait_for_status("blocked")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     wait_for_status("unknown")
@@ -156,8 +160,7 @@ local ok, err = xpcall(function()
     wait_for_agent(first, managed.pid, "tmux-pane-process-tree")
     assert(sidebar.open())
     sidebar_buf = vim.api.nvim_get_current_buf()
-    wait_for_sidebar("codex")
-    wait_for_sidebar("unknown")
+    wait_for_sidebar("? unknown")
     local labels = vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true }).str
     assert(labels:find(agent_number .. ": codex ? unknown", 1, true), labels)
     fixture.equal("codex", tabline.tab_name(agent_tab))
@@ -222,14 +225,14 @@ local ok, err = xpcall(function()
     wait_for_pane_output(reattached)
 
     assert(sidebar.open())
-    wait_for_sidebar("codex")
+    wait_for_sidebar()
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "C-c" })
     assert(vim.wait(2000, function()
         return views.agent_workload(reattached, probe.job_id(reattached)) == false
     end, 20))
     assert(
         vim.wait(2000, function()
-            return not sidebar_has("codex")
+            return not sidebar_has()
         end, 20),
         "the sidebar kept the agent after its workload exited"
     )

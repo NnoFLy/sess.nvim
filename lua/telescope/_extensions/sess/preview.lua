@@ -1,6 +1,8 @@
 local icons = require("telescope._extensions.sess.icons")
 local path = require("sess.path")
 local state = require("sess.state")
+local agent_status = require("sess.ui.agent_status")
+local selection = require("telescope._extensions.sess.selection")
 
 local M = {}
 
@@ -73,16 +75,31 @@ local function add_agents(lines, value, context)
     lines[#lines + 1] = ""
     lines[#lines + 1] = "Agents"
 
-    local agents = type(context.agents) == "table" and context.agents or nil
+    local snapshot = context.agent_context or {}
+    if snapshot.stale then
+        lines[#lines + 1] = "  stale (last available snapshot)"
+    elseif snapshot.loaded == false then
+        lines[#lines + 1] = "  loading"
+        return
+    end
+    local agents = type(snapshot.agents) == "table" and snapshot.agents or context.agents
     if agents == nil then
         lines[#lines + 1] = "  unavailable"
         return
     end
     if #agents == 0 then
-        lines[#lines + 1] = "  none"
+        lines[#lines + 1] = snapshot.stale and "  unavailable" or "  none"
         return
     end
 
+    local counts = agent_status.counts(agents)
+    lines[#lines + 1] = ("  %d needs input · %d finished · %d working · %d unknown · %d idle"):format(
+        counts.blocked,
+        counts.done,
+        counts.working,
+        counts.unknown,
+        counts.idle
+    )
     local max_agents = context.max_agents
     if type(max_agents) ~= "number" or max_agents < 1 then
         max_agents = DEFAULT_MAX_AGENTS
@@ -93,10 +110,7 @@ local function add_agents(lines, value, context)
         local agent = agents[index]
         if type(agent) == "table" then
             local name = type(agent.name) == "string" and agent.name or "unknown"
-            local status = type(agent.status) == "string" and agent.status or "unknown"
-            local info = type(agent.info) == "string" and agent.info ~= "" and "  " .. agent.info
-                or ""
-            lines[#lines + 1] = string.format("  %s  %-8s%s", name, status, info)
+            lines[#lines + 1] = "  " .. vim.fn.strtrans(name) .. "  " .. agent_status.label(agent)
         else
             add_warning(context, "ignored malformed agent data")
         end
@@ -379,26 +393,54 @@ local function selected_context(picker, value, options)
     local result = vim.deepcopy(cache.rows[value.id])
     add_marks(result, cache, value.id)
 
-    -- Agent status can change without a picker mutation.
-    if result.active then
-        local called_agents, listed, list_err, agents, diagnostics = pcall(function()
-            return require("sess.api").agent.list(value.id)
-        end)
-        if called_agents and listed then
-            result.agents = agents
-            if type(diagnostics) == "table" then
-                for _, warning in ipairs(diagnostics) do
-                    add_warning(result, warning)
-                end
-            end
-        elseif not called_agents then
-            add_warning(result, listed)
-        elseif list_err then
-            add_warning(result, list_err)
-        end
-    end
+    result.agent_context = value.agent_context
 
     return vim.tbl_extend("force", context, result)
+end
+
+local function agent_entry(value)
+    return value and (value.agent_entry or (value.provider == "agent" and value.data))
+end
+
+function M.can_inspect(value)
+    return type(agent_entry(value)) == "table"
+end
+
+local function agent_details(value, explanation)
+    local entry = agent_entry(value)
+    local identity = entry.identity or {}
+    local terminal = identity.persistent and identity.persistent.id or identity.terminal_name
+    local directory = value.reported_directory
+    if not identity.persistent and identity.bufnr and vim.api.nvim_buf_is_valid(identity.bufnr) then
+        terminal = terminal or vim.api.nvim_buf_get_name(identity.bufnr)
+        directory = directory
+            or require("sess.terminal.inventory").builtin_directory({
+                kind = "builtin",
+                buf = identity.bufnr,
+                job = identity.job_id,
+            })
+    end
+    return agent_status.details(explanation, {
+        session = entry.session.metadata.name,
+        terminal = terminal,
+        directory = directory,
+    })
+end
+
+function M.inspect(value)
+    local entry = agent_entry(value)
+    local api = require("sess.api")
+    if entry then
+        local called, ok, _, explanation
+        if entry.identity then
+            called, ok, _, explanation =
+                pcall(api.agent.explain, entry.session.id, entry.agent.id, entry.identity)
+        end
+        if called and ok and type(explanation) == "table" then
+            return agent_details(value, explanation)
+        end
+    end
+    return agent_status.details(nil)
 end
 
 local function write_preview(bufnr, lines)
@@ -446,9 +488,22 @@ function M.new(options)
                 local bufnr = self.state.bufnr
                 local generation = picker and picker._sess_context_generation
                 local active_generation
+                local identity = selection.key(value)
+                local function selection_changed()
+                    if not picker or type(picker.get_selection) ~= "function" then
+                        return false
+                    end
+                    local selected = picker:get_selection()
+                    local current = selected and selected.value
+                    return not current
+                        or (current.provider or "ss") ~= context
+                        or (identity and not vim.deep_equal(selection.key(current), identity))
+                        or (not identity and current ~= value)
+                end
                 local function render(lines)
                     if
                         owner._sess_preview_request ~= request
+                        or selection_changed()
                         or not self.state
                         or self.state.bufnr ~= bufnr
                         or picker
@@ -465,6 +520,9 @@ function M.new(options)
                             "",
                             "Enter switches to this workspace",
                         }
+                    end
+                    if context == "agent" then
+                        return agent_details(value, value.data.agent)
                     end
                     if context ~= "ss" then
                         local provider =
@@ -483,7 +541,7 @@ function M.new(options)
                                 else
                                     render(output)
                                 end
-                            end, value.reported_directory)
+                            end, value.reported_directory, value.agent_entry)
                             if not delivered then
                                 render({ "Loading preview..." })
                             end

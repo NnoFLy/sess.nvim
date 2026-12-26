@@ -2,6 +2,7 @@ local display = require("sess.ui.display")
 local icons = require("sess.ui.icons")
 local layout = require("telescope._extensions.sess.layout")
 local rows = require("sess.ui.rows")
+local agent_status = require("sess.ui.agent_status")
 
 local M = {}
 
@@ -52,6 +53,7 @@ function M.columns(items, options, prefix)
     local ellipsis = vim.o.ambiwidth == "double" and "." or symbols.ellipsis
     local max_name, max_context, max_detail, marker_width = 0, 0, 0, 0
     local max_metadata, pin_width = 0, 0
+    local max_status, compact_status, max_owner = 0, 0, 0
     local formatted = {}
     local width = math.max(0, options.available_width or vim.o.columns)
     local prefix_width = display.display_width(prefix or "")
@@ -64,6 +66,18 @@ function M.columns(items, options, prefix)
     local now = os.time()
     for key, item in pairs(items) do
         local name = vim.fn.strtrans(item.name)
+        local owner = item.owner and vim.fn.strtrans(item.owner) or ""
+        local status, compact
+        if item.agent then
+            status = agent_status.parts(item.agent, options)
+            compact = agent_status.parts(
+                item.agent,
+                vim.tbl_extend("force", options, { style = "compact" })
+            )
+            max_status = math.max(max_status, display.display_width(status[1].text))
+            compact_status = math.max(compact_status, display.display_width(compact[1].text))
+        end
+        max_owner = math.max(max_owner, display.display_width(owner))
         local context = display.format_path(item.path, options.path_style)
         if item.owner then
             context = context ~= "" and (item.owner .. " " .. symbols.separator .. " " .. context)
@@ -89,6 +103,9 @@ function M.columns(items, options, prefix)
             name = name,
             context = context,
             detail = detail,
+            owner = owner,
+            status = status,
+            compact = compact,
             metadata = metadata,
             marker = marker,
         }
@@ -103,8 +120,22 @@ function M.columns(items, options, prefix)
     else
         pin_width = 0
     end
+    local status_width, use_compact = 0, false
+    if max_status > 0 then
+        local min_identity = math.min(max_name, 4)
+            + (max_owner > 0 and math.min(max_owner, 4) + 2 or 0)
+        use_compact = content_width < min_identity + 2 + max_status
+        local wanted = use_compact and compact_status or max_status
+        if content_width >= wanted + 2 + math.min(max_name, 1) then
+            status_width = wanted
+            content_width = content_width - status_width - 2
+        end
+    end
     local name_width =
         math.min(max_name, math.max(16, math.floor(content_width / 2)), content_width)
+    if max_status > 0 and max_owner > 0 then
+        name_width = math.min(name_width, math.max(1, content_width - math.min(4, max_owner) - 2))
+    end
     local width_after_name = content_width - name_width
     local detail_width = max_detail + 2 > width_after_name and 0 or max_detail
     local trailing_width = detail_width > 0 and detail_width + 2 or 0
@@ -120,7 +151,7 @@ function M.columns(items, options, prefix)
         trailing_width = trailing_width + max_metadata + 2
     end
     local context_width = math.min(max_context, width_after_name - trailing_width - 2)
-    if context_width < math.min(8, max_context) then
+    if context_width < math.min(max_status > 0 and 4 or 8, max_context) then
         context_width = 0
     end
     if context_width <= 0 then
@@ -149,11 +180,35 @@ function M.columns(items, options, prefix)
         local name = display.truncate_middle(value.name, name_width, ellipsis)
         local show_context = context_width > 0 and value.context ~= ""
         local show_detail = detail_width > 0 and value.detail ~= ""
-        add((show_context or show_detail) and pad(name, name_width) or name, highlights.name)
-        if show_context or show_detail and context_width > 0 then
-            local context = display.truncate_middle(value.context, context_width, ellipsis)
+        local show_status = status_width > 0 and value.status ~= nil
+        add(
+            (show_context or show_detail or show_status) and pad(name, name_width) or name,
+            highlights.name
+        )
+        if show_context or (show_detail or show_status) and context_width > 0 then
+            local context = value.context
+            if
+                max_status > 0
+                and display.display_width(context) > context_width
+                and value.owner ~= ""
+            then
+                local prefix = value.owner .. " " .. symbols.separator .. " "
+                local path_width = context_width - display.display_width(prefix)
+                context = path_width >= 4
+                        and vim.startswith(context, prefix)
+                        and prefix .. display.truncate_middle(
+                            context:sub(#prefix + 1),
+                            path_width,
+                            ellipsis
+                        )
+                    or value.owner
+            end
+            context = display.truncate_middle(context, context_width, ellipsis)
             add("  ")
-            add(show_detail and pad(context, context_width) or context, highlights.cwd)
+            add(
+                (show_detail or show_status) and pad(context, context_width) or context,
+                highlights.cwd
+            )
         end
         if show_detail then
             add("  ")
@@ -166,6 +221,21 @@ function M.columns(items, options, prefix)
             end
             add(string.rep(" ", gap))
             add(value.metadata, highlights.metadata)
+        end
+        if show_status then
+            local status = use_compact and value.compact[1] or value.status[1]
+            add("  ")
+            add(status.text, status.highlight)
+            local elapsed = not use_compact and value.status[2]
+            if elapsed then
+                local remaining = width + prefix_width
+                for _, part in ipairs(parts) do
+                    remaining = remaining - display.display_width(part.text)
+                end
+                if display.display_width(elapsed.text) <= remaining then
+                    add(elapsed.text, elapsed.highlight)
+                end
+            end
         end
         if item.reported_directory then
             local directory = vim.fn.strtrans(display.format_path(item.reported_directory))

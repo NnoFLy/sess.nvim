@@ -16,8 +16,8 @@ local session = {
 
 local lines = preview.format(session, {
     agents = {
-        { name = "pi", status = "working", info = "reviewing UI" },
-        { name = "claude", status = "idle" },
+        { id = "pi", name = "pi", status = "blocked", info = "reviewing UI" },
+        { id = "claude", name = "claude", status = "done" },
     },
     snapshot_available = true,
 })
@@ -25,7 +25,37 @@ local rendered = table.concat(lines, "\n")
 assert(rendered:find("Session:%s+frontend"))
 assert(rendered:find("State:%s+current · pinned"))
 assert(rendered:find("Mark:%s+@a"))
-assert(rendered:find("pi%s+working%s+reviewing UI"))
+assert(rendered:find("pi%s+needs input"))
+assert(rendered:find("claude%s+finished"))
+assert(rendered:find("1 needs input · 1 finished", 1, true))
+assert(not rendered:find("reviewing UI", 1, true))
+
+-- Integration acceptance is on a monotonic clock, not a calendar timestamp.
+local original_explain = api.agent.explain
+local selected_identity = { bufnr = 19, job_id = 20 }
+api.agent.explain = function(target, id, identity)
+    assert(target == session.id and id == "pi" and identity == selected_identity)
+    return true,
+        nil,
+        {
+            id = "pi",
+            name = "Pi",
+            status = "blocked",
+            source = "integration",
+            integration = { fresh = true, accepted_at = 3600000 },
+        }
+end
+local inspected_agent = table.concat(
+    preview.inspect({
+        agent_entry = { session = session, agent = { id = "pi" }, identity = selected_identity },
+    }),
+    "\n"
+)
+assert(inspected_agent:find("Status: needs input", 1, true))
+assert(inspected_agent:find("Evidence: verified integration report", 1, true))
+assert(not inspected_agent:find("Last observation", 1, true))
+api.agent.explain = original_explain
+
 assert(rendered:find("Snapshot:%s+available"))
 assert(rendered:find("Details:%s+not inspected"))
 assert(rendered:find("Pin:%s+pinned"))
@@ -56,7 +86,7 @@ local bounded_text = table.concat(bounded, "\n")
 assert(bounded_text:find("one%s+idle"))
 assert(bounded_text:find("two%s+working"))
 assert(bounded_text:find("and 1 more agents", 1, true))
-assert(not bounded_text:find("three%s+blocked"))
+assert(not bounded_text:find("three%s+needs input"))
 
 local malformed_agents = preview.format(session, {
     agents = {
@@ -196,11 +226,12 @@ end
 api.state.active = function()
     return { session }
 end
-local agent_status = "working"
-api.agent.list = function(id)
-    assert(id == session.id)
-    return true, nil, { { id = "pi", name = "pi", status = agent_status, info = "reviewing UI" } }
+local agent_probes = 0
+api.agent.list = function()
+    agent_probes = agent_probes + 1
+    error("preview must use the row's agent snapshot")
 end
+session.agent_context = { loaded = false }
 local original_preview = api.session.preview
 local original_active_inspect = storage.inspect_snapshot
 local active_preview_calls = 0
@@ -250,11 +281,17 @@ api.session.list_marks = function()
 end
 local cached_picker = {}
 preview_definition.define_preview(preview_self, session_entry, { picker = cached_picker })
+assert(preview_text():find("Agents\n  loading", 1, true))
+session.agent_context = {
+    loaded = true,
+    agents = { { id = "pi", name = "pi", status = "working", info = "reviewing UI" } },
+}
 preview_definition.define_preview(preview_self, session_entry, { picker = cached_picker })
 assert(active_preview_calls == 1)
 local active_text = table.concat(vim.api.nvim_buf_get_lines(preview_buffer, 0, -1, false), "\n")
 assert(active_text:find("Session:%s+frontend"))
-assert(active_text:find("pi%s+working%s+reviewing UI"))
+assert(active_text:find("pi%s+working"))
+assert(not active_text:find("reviewing UI", 1, true))
 assert(not active_text:find("No session selected", 1, true))
 
 preview_definition.define_preview(
@@ -264,9 +301,14 @@ preview_definition.define_preview(
 )
 assert(preview_text():find("Mark:%s+@b"))
 assert(preview_text():find("mark diagnostic"))
-agent_status = "idle"
+session.agent_context.stale = true
+session.agent_context.agents[1].status = "idle"
 preview_definition.define_preview(preview_self, session_entry, { picker = cached_picker })
+assert(preview_text():find("stale (last available snapshot)", 1, true))
 assert(preview_text():find("pi%s+idle"))
+assert(not preview_text():find("reviewing UI", 1, true))
+assert(agent_probes == 0)
+session.agent_context = nil
 assert(preview_text():find("Mark:%s+@a"))
 assert(mark_calls == 1 and active_preview_calls == 1)
 

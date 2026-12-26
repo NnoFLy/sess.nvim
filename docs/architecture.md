@@ -200,7 +200,16 @@ status and screen fallback. A visible high-confidence blocker can override
 a non-blocking native or lifecycle status. Run replacement, source changes,
 and root clears reset transition history. The sidebar, tabline, pickers,
 and notification poller consume the same status decision as the explanation
-API. The poller requests an internal completion record in its uncached
+API. `ui/agent_status.lua` translates existing snapshots into display labels,
+status parts, and session counts without probing or mutating state. The sidebar
+and Telescope own row layout, selection, and snapshot refresh; filtering keeps
+canonical status values separate from the display labels. Inspect actions and
+`:Sess agent-info` request `api.agent.explain()` explicitly and pass the result
+to the shared details formatter. That formatter selects safe fields rather than
+printing raw evidence or diagnostics. The command uses the remembered focus
+for the current session without focusing or acknowledging the agent.
+
+The poller requests an internal completion record in its uncached
 snapshot, so it can set the baseline even when a dialog hides a prior
 completion. It uses the verified run identity and native revision to avoid
 duplicate notices across views. Passive focus dismisses only screen-derived
@@ -399,13 +408,17 @@ events and identity changes retire stale names. With the sidebar open, the
 tabline can reuse a label from the shared agent probe only if its observed
 buffer and terminal identity still match. This display state is not used for
 decisions about discarding terminal jobs.
-The sidebar opts into pins and the previous-session marker and displays each
-session's directory on its own line. Both lines resolve to the same session row.
-Setup installs `ui/tabline.lua`'s
-native tabline integration by default (`tabline.enabled=true`), without changing
-visibility preferences. It decorates a nonempty existing format or top-level
-expression, or supplies its built-in clickable UI when the option is empty.
-Disabling integration leaves both native options untouched. A native
+The sidebar opts into pins and the previous-session marker. Its two-line
+session header places agent counts on the second line, beside Git information
+or the directory. Both lines resolve to the same session row.
+Setup installs `ui/tabline.lua`'s native tabline integration by default
+(`tabline.enabled=true`), without changing visibility preferences. When the
+option is empty, the built-in clickable UI applies `tabline.status_style` to
+cached status. In `auto`, it tries full labels, then symbols, then reserves
+space for attention markers before shortening displayed names. For an existing
+format or top-level expression, Sess can add the sidebar heading without
+applying styles or rewriting the provider's labels. Disabling integration
+leaves both native options untouched. A native
 expression trampoline evaluates the original provider once and wraps its FORMAT
 result without flattening click targets, highlights or nested expressions. Partial
 native option edits retain Neovim's hidden insecure-option flag; a script-local

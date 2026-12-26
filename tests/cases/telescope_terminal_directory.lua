@@ -38,9 +38,24 @@ package.loaded["telescope.pickers"] = {
                     self.prompt_prefix .. options.default_text,
                 })
             end,
-            refresh = function(self, finder)
+            refresh = function(self, finder, options)
+                assert(options.reset_prompt == false)
                 self.finder = finder
             end,
+            get_selection = function()
+                return selected
+            end,
+            set_selection = function(self, index)
+                selected = self.finder.entry_maker(self.finder.results[index])
+            end,
+            manager = {
+                num_results = function()
+                    return #picker.finder.results
+                end,
+                get_entry = function(_, index)
+                    return picker.finder.entry_maker(picker.finder.results[index])
+                end,
+            },
         }
         return picker
     end,
@@ -60,7 +75,17 @@ local builtin = {
 }
 local persistent = {
     kind = "persistent",
-    terminal = { id = "terminal", running = true, pane = "%3", command = "manual label" },
+    terminal = {
+        id = "terminal",
+        owner = session.id,
+        running = true,
+        session = "$1",
+        window = "@2",
+        pane = "%3",
+        server = 101,
+        pid = 201,
+        command = "manual label",
+    },
     session = session,
 }
 local providers = require("telescope._extensions.sess.providers")
@@ -185,16 +210,86 @@ wait_for(function()
 end)
 assert(details():find("Reported directory unavailable", 1, true))
 
--- A newly rebuilt listing starts unverified and closing cancels its query.
+-- Resizing reuses the listing. An agent-only refresh must also reuse it.
 vim.api.nvim_exec_autocmds("VimResized", {})
-fixture.equal(5, #queries)
+fixture.equal(4, #queries)
+fixture.equal(1, listings)
 refresh_selected()
-fixture.equal(6, #queries)
+fixture.equal(5, #queries)
+local old_pid = persistent.terminal.pid
+local identities = { vim.deepcopy(persistent.terminal) }
+local agent_scans = 0
+providers.by_key.agent.list = function()
+    agent_scans = agent_scans + 1
+    return true,
+        nil,
+        vim.tbl_map(function(identity)
+            return {
+                session = session,
+                agent = { id = "agent", name = "manual label", status = "blocked" },
+                identity = { persistent = identity },
+            }
+        end, identities)
+end
+local function event(name)
+    vim.api.nvim_exec_autocmds("User", { pattern = name })
+end
+local row_id = row(2).value.id
+local prompt = vim.api.nvim_buf_get_lines(picker.prompt_bufnr, 0, 1, false)[1]
+event("SessAgentProgramStatusChanged")
+wait_for(function()
+    return row(2).search_fields.status == "blocked"
+end)
+fixture.equal(1, listings)
+fixture.equal(1, agent_scans)
+assert(row_text(2):find("needs input", 1, true))
+
+-- A workload event coalesced behind an agent-status event must still relist.
+-- The old agent must not attach to the same pane with a new PID.
+local old_terminal = persistent.terminal
+persistent = vim.deepcopy(persistent)
+persistent.terminal.pid = old_pid + 1
+event("SessAgentProgramStatusChanged")
+event("SessTerminalViewChanged")
+wait_for(function()
+    return row(2).value.data.terminal.pid == old_pid + 1
+end)
+fixture.equal(2, listings)
+fixture.equal(2, agent_scans)
 assert(queries[5].cancelled)
+queries[5].finish("/old workload")
+fixture.equal(nil, row(2).value.reported_directory)
+fixture.equal("", row(2).search_fields.status)
+fixture.equal(row_id, row(2).value.id)
+fixture.equal(row_id, selected.value.id)
+fixture.equal(old_pid + 1, selected.value.data.terminal.pid)
+fixture.equal(prompt, vim.api.nvim_buf_get_lines(picker.prompt_bufnr, 0, 1, false)[1])
+
+-- Match the replacement exactly (not an otherwise identical PID on another
+-- server), and reject ambiguous claims to the same workload.
+identities = { vim.deepcopy(persistent.terminal), vim.deepcopy(persistent.terminal) }
+identities[2].server = old_terminal.server + 1
+event("SessAgentProgramStatusChanged")
+wait_for(function()
+    return row(2).search_fields.status == "blocked"
+end)
+identities[2] = vim.deepcopy(identities[1])
+event("SessAgentProgramStatusChanged")
+wait_for(function()
+    return row(2).search_fields.status == ""
+end)
+fixture.equal(2, listings)
+fixture.equal(6, #queries)
+
+-- Closing cancels both the outstanding directory request and queued relisting.
+event("SessTerminalViewChanged")
+local scans_before_close = agent_scans
 vim.api.nvim_exec_autocmds("BufHidden", { buffer = picker.prompt_bufnr })
 assert(queries[6].cancelled)
 queries[6].finish("/after close")
 flush()
+fixture.equal(2, listings)
+fixture.equal(scans_before_close, agent_scans)
 fixture.equal(nil, row(2).value.reported_directory)
 fixture.equal(cwd, vim.fn.getcwd())
 fixture.equal(session.metadata.cwd, require("sess.state").get_current_session().metadata.cwd)

@@ -92,10 +92,11 @@ From an editing window, `:Sess next` and `:Sess prev` switch sessions in sidebar
 order, even with the sidebar closed. With the sidebar focused, they move the
 selection instead. Use `:Sess move up` and `:Sess move down` to change the order.
 
-The native tabline shows tab names and agent status. Press `rr` on a tab in the
-current session to name it. Sess can also add status to an existing native
-tabline without replacing its content. Set `terminal_icons = false` for text
-labels instead of Nerd Font glyphs in the sidebar and built-in tabline. See `:help :Sess-sidebar` and
+The built-in tabline shows tab names and agent status. Press `rr` on one of
+the current session's tab rows in the sidebar to name it. If you already have
+a native tabline, Sess can add the sidebar heading to it without changing your
+tab labels. Set `terminal_icons = false` for text labels instead of Nerd Font
+glyphs in the sidebar and built-in tabline. See `:help :Sess-sidebar` and
 `:help sess-tabline`.
 
 <details>
@@ -103,7 +104,17 @@ labels instead of Nerd Font glyphs in the sidebar and built-in tabline. See `:he
 
 ### Native tabline
 
-Hide agent status in the built-in tabline:
+Choose `tabline.status_style` for the built-in tabline:
+
+| Value | Agent status |
+| --- | --- |
+| `full` (default) | Symbol and label, such as `! needs input` |
+| `compact` | Symbols only |
+| `attention` | Blockers and displayed completions only |
+| `auto` | Try full labels, then symbols. In less space, keep attention markers before shortening tab names. |
+
+These styles do not change an existing tabline provider. Hide agent status in
+the built-in tabline:
 
 ```lua
 require("sess").setup({ tabline = { show_agent_status = false } })
@@ -176,7 +187,19 @@ from the live pane, even for hidden Sess terminals. If Pi's working indicator
 vanishes but the same editor remains, Sess shows `idle` without sending a
 completion notice: a quiet wait and a finished turn can look the same. Where
 tmux exposes native program status, Sess uses Pi's verified report instead.
-A native `done` means work ended, not that the turn succeeded.
+
+The sidebar, picker and built-in tabline label `blocked` as **needs input**
+and `done` as **finished**. Finished means work ended, not that it succeeded.
+The other labels are **working**, **unknown** and **idle**. Session summaries
+show nonzero counts for needs input, finished, and working, in that order. Idle
+does not imply readiness for input. Filters still use API state names such as
+`status=blocked` and `status=done`.
+
+Run `:Sess agent-info` to inspect the agent you last focused in the current
+session. To inspect an agent in the sidebar or Telescope, look for **Inspect**
+in that view's key help. Inspection shows the status and the kind of evidence
+available, without showing raw terminal output, moving focus to the agent, or
+acknowledging a completion.
 
 Sess sends at most one notice for a reported completion, even if several
 terminal views show the same tmux pane. Set `notifications.enabled = false`
@@ -213,7 +236,7 @@ require("sess").setup({
     marks = { enabled = true, keymaps = { prefix = "<C-q>", set_prefix = "<C-q><C-b>" } },
     terminal_icons = true,
     terminal_follow_cwd = false,
-    tabline = { enabled = true, show_agent_status = true },
+    tabline = { enabled = true, show_agent_status = true, status_style = "full" },
     notifications = {
         enabled = true,
         done = true,

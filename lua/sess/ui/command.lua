@@ -1,6 +1,7 @@
 local M = {}
 
 local specs = {
+    ["agent-info"] = { max_args = 0 },
     cleanup = { max_args = 0, reports_failure = true },
     create = {
         max_args = 1,

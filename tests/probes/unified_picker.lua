@@ -34,7 +34,6 @@ assert(api.agent.register(session, {
     name = "Pi",
     status = "working",
     bufnr = builtin,
-    winid = vim.api.nvim_get_current_win(),
 }))
 local other_ok, _, other_session = api.session.create(other)
 assert(other_ok)
@@ -42,6 +41,13 @@ assert(api.session.delete(trash_target.id))
 assert(storage.write_workspace(other, { version = 1, anchor = other, active_ids = {} }))
 
 local state = require("telescope.actions.state")
+local terminal_provider = require("telescope._extensions.sess.providers").by_key.term
+local list_terminals = terminal_provider.list
+local terminal_listings = 0
+terminal_provider.list = function()
+    terminal_listings = terminal_listings + 1
+    return list_terminals()
+end
 local labels = { "Sessions", "Terminals", "Workspaces", "Trash", "Agents", "Marks", "Worktrees" }
 local prefix = { "ss", "term", "ws", "trash", "agent", "mark", "wt" }
 local prompt
@@ -138,6 +144,12 @@ local steps = coroutine.create(function()
     press("<M-p>")
     local found, _, pinned = api.session.get(session.id)
     assert(found and pinned.metadata.pinned, "<M-p> did not pin the selected session")
+    preview_contains("Pi  working")
+    assert(api.agent.update(session, "pi", { status = "done" }))
+    preview_contains("Pi  finished")
+    expect(1, "frntend")
+    assert(picker():get_selection().value.id == session.id)
+    assert(api.agent.update(session, "pi", { status = "working" }))
     for i = 2, #labels do
         press("<Tab>")
         expect(i, "frntend")
@@ -169,6 +181,14 @@ local steps = coroutine.create(function()
         return row and row.value.provider == "term"
     end, "expected a terminal on frontend")
     preview_contains("picker-probe")
+    preview_contains("Agent status: working")
+    local terminal_id = picker():get_selection().value.id
+    local listings_before_update = terminal_listings
+    assert(api.agent.update(session, "pi", { status = "blocked" }))
+    preview_contains("Agent status: needs input")
+    expect(2, "frontend")
+    assert(picker():get_selection().value.id == terminal_id)
+    assert(terminal_listings == listings_before_update, "status-only refresh relisted terminals")
     if vim.fn.exists("##TermRequest") == 1 then
         vim.fn.chansend(job, "reported%20path\n")
         preview_contains("Last reported directory: /reported path")
@@ -177,6 +197,7 @@ local steps = coroutine.create(function()
             local lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
             return lines:find("Last reported directory: /reported path", 1, true)
                 and lines:find("Refresh selected terminal directory", 1, true)
+                and lines:find("Inspect agent status", 1, true)
         end, "terminal help did not show the selected terminal details")
         press("q")
         expect(2, "frontend")
@@ -189,7 +210,23 @@ local steps = coroutine.create(function()
     press("pi")
     expect(5, "pi")
     select_provider("agent")
+    preview_contains("Status: needs input")
+    local selection_id = picker():get_selection().value.id
+    assert(api.agent.update(session, "pi", { status = "working" }))
     preview_contains("Status: working")
+    expect(5, "pi")
+    assert(picker():get_selection().value.id == selection_id)
+    local current_id = api.state.current().id
+    press("<C-o>")
+    wait_for(function()
+        local lines = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+        return lines:find("Agent: Pi", 1, true) and lines:find("Explicit status", 1, true)
+            or lines:find("Agent: Pi", 1, true) and lines:find("Evidence:", 1, true)
+    end, "Inspect did not show the selected agent's safe details")
+    press("q")
+    expect(5, "pi")
+    assert(picker():get_selection().value.id == selection_id)
+    assert(api.state.current().id == current_id)
     press("<BS>")
     expect(5, "p")
     press("<C-u>")
@@ -200,6 +237,9 @@ local steps = coroutine.create(function()
         local row = picker():get_selection()
         return row and row.value.directory and row.value.path == frontend
     end, "no matching directory selected")
+    preview_contains("Pi  working")
+    expect(1, path_query)
+    assert(picker():get_selection().value.path == frontend)
     press("<Tab>")
     expect(1, frontend .. "/")
     press("<C-u>")

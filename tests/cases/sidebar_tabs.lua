@@ -162,6 +162,27 @@ if supports_directory then
     assert(vim.endswith(terminal_row, "  /hint dir") and vim.endswith(duplicate_row, "  /hint dir"))
 end
 vim.api.nvim_set_current_tabpage(terminal_tab)
+local original_explain, original_focus = api.agent.explain, api.agent._focus_in_window
+local checked = {}
+local function reject(target, id, identity)
+    checked[#checked + 1] = { target = target, id = id, identity = identity }
+    return false, "agent terminal or foreground run changed"
+end
+api.agent.explain = reject
+api.agent._focus_in_window = function(target, id, win, identity)
+    fixture.equal(editor.editing_window(duplicate_tab), win)
+    return reject(target, id, identity)
+end
+assert(not act("i", "4: build-agent"))
+assert(act("<C-o>", "4: build-agent"))
+fixture.equal(terminal_tab, vim.api.nvim_get_current_tabpage())
+fixture.equal(2, #checked)
+for _, entry in ipairs(checked) do
+    fixture.equal(one.id, entry.target)
+    fixture.equal("build-agent", entry.id)
+    fixture.equal(terminal_job, entry.identity.job_id)
+end
+api.agent.explain, api.agent._focus_in_window = original_explain, original_focus
 assert(vim.wait(1000, function()
     return act("<C-o>", "4: build-agent")
 end))

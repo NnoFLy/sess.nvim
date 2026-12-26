@@ -7,9 +7,12 @@ assert(require("sess").setup({
     store_path = fixture.root .. "/store",
     auto_resume = false,
     auto_save = false,
-    tabline = { enabled = true },
+    tabline = { enabled = true, status_style = "auto" },
 }))
-fixture.equal({ enabled = true, show_agent_status = true }, require("sess.api.opts").get().tabline)
+fixture.equal(
+    { enabled = true, show_agent_status = true, status_style = "auto" },
+    require("sess.api.opts").get().tabline
+)
 local sidebar = require("sess.ui.sidebar")
 local tabline = require("sess.ui.tabline")
 local installed = vim.o.tabline

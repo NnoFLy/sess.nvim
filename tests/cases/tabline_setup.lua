@@ -11,6 +11,8 @@ local invalid = {
     { { enabled = "true" }, "tabline.enabled must be boolean" },
     { { enabled = 1 }, "tabline.enabled must be boolean" },
     { { show_agent_status = "false" }, "tabline.show_agent_status must be boolean" },
+    { { status_style = "wide" }, "tabline.status_style must be full, compact, attention, or auto" },
+    { { status_style = false }, "tabline.status_style must be full, compact, attention, or auto" },
     { { ui = true }, "unknown tabline option: ui" },
     { { enabled = false, ui = false }, "unknown tabline option: ui" },
 }
@@ -27,7 +29,10 @@ end
 
 vim.o.tabline = ""
 fixture.setup()
-fixture.equal({ enabled = true, show_agent_status = true }, opts.get().tabline)
+fixture.equal(
+    { enabled = true, show_agent_status = true, status_style = "full" },
+    opts.get().tabline
+)
 assert(vim.o.tabline ~= "")
 fixture.equal(0, vim.o.showtabline)
 local rendered = vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true }).str

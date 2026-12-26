@@ -16,6 +16,17 @@ local display_modes = {
     auto = true,
 }
 
+local status_highlights = {
+    blocked = true,
+    done = true,
+    done_seen = true,
+    working = true,
+    unknown = true,
+    idle = true,
+    stale = true,
+    loading = true,
+}
+
 local default_highlights = {
     current = "TelescopeResultsIdentifier",
     active = "TelescopeResultsIdentifier",
@@ -227,7 +238,10 @@ config.setup = function(ext_config)
                 error("sess.nvim: display.highlights must be a table")
             end
             for name, group in pairs(display.highlights) do
-                if type(name) ~= "string" or not default_highlights[name] then
+                if
+                    type(name) ~= "string"
+                    or not (default_highlights[name] or status_highlights[name])
+                then
                     error("sess.nvim: unknown display highlight field: " .. tostring(name))
                 end
                 if type(group) ~= "string" or group == "" then

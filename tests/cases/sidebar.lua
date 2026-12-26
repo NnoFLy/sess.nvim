@@ -6,6 +6,7 @@ assert(default_sidebar.position == "left")
 assert(default_sidebar.active_expand == "all")
 assert(default_sidebar.mode == "tabs")
 assert(default_sidebar.keymaps.copy_path == "yp")
+assert(default_sidebar.keymaps.inspect == "i")
 
 local sess = require("sess")
 local valid, config_err = sess.setup({ sidebar = { mode = "all" } })
@@ -19,6 +20,8 @@ for _, keymaps in ipairs({
     { unknown = "Y" },
     { copy_path = "" },
     { copy_path = "<cr>" },
+    { inspect = "?" },
+    { inspect = "" },
     { accept_mouse = "A" },
     { accept = "<2-LeftMouse>" },
 }) do
@@ -37,12 +40,24 @@ local ok, err = sess.setup({
         min_width = 20,
         max_width = 30,
         refresh_interval = 50,
-        keymaps = { copy_path = "Y", rename = "YY", refresh_alt = false, help = "gh" },
+        keymaps = {
+            copy_path = "Y",
+            rename = "YY",
+            refresh_alt = false,
+            help = "gh",
+            inspect = "zi",
+        },
     },
 })
 assert(ok, err)
 
 local sidebar = require("sess.ui.sidebar")
+local warning = vim.api.nvim_get_hl(0, { name = "DiagnosticWarn", link = false })
+local blocked = vim.api.nvim_get_hl(0, { name = "SessSidebarBlocked", link = false })
+assert(blocked.bold and blocked.cterm.bold)
+for _, property in ipairs({ "fg", "bg", "sp", "ctermfg", "ctermbg" }) do
+    fixture.equal(warning[property], blocked[property])
+end
 local sidebar_highlights = {
     SessSidebarCurrent = "Identifier",
     SessSidebarActive = "Identifier",
@@ -55,7 +70,6 @@ local sidebar_highlights = {
     SessSidebarFocused = "IncSearch",
     SessSidebarWorking = "Identifier",
     SessSidebarIdle = "Comment",
-    SessSidebarBlocked = "DiagnosticWarn",
     SessSidebarDone = "DiagnosticOk",
     SessSidebarUnknown = "DiagnosticInfo",
     SessSidebarTitle = "Title",
@@ -81,6 +95,8 @@ assert(vim.fn.maparg("yp", "n") == "")
 assert(vim.fn.maparg("rr", "n") == "")
 assert(vim.fn.maparg("<C-r>", "n") == "")
 assert(vim.fn.maparg("?", "n") == "")
+assert(vim.fn.maparg("i", "n") == "")
+assert(vim.fn.maparg("zi", "n", false, true).buffer == 1)
 local copy = vim.fn.maparg("Y", "n", false, true)
 assert(copy.buffer == 1 and copy.nowait == 0)
 assert(vim.fn.maparg("YY", "n", false, true).nowait == 1)
@@ -89,6 +105,7 @@ local help_text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n"
 assert(help_text:match("Y +Copy full session cwd"))
 assert(help_text:match("YY +Rename selected tab or session"))
 assert(help_text:match("gh +Open this help"))
+assert(help_text:match("zi +Inspect agent status and evidence"))
 assert(help_text:find("Accept clicked row", 1, true))
 assert(not help_text:find("<C-r>", 1, true))
 vim.fn.maparg("q", "n", false, true).callback()
