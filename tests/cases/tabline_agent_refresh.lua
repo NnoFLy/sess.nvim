@@ -51,7 +51,7 @@ fixture.equal(buffers, probed_buffers)
 fixture.equal(0, status_calls)
 for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
     if tab ~= file_tab then
-        fixture.equal("codex", tabline.tab_name(tab))
+        fixture.equal("󰚩 codex", tabline.tab_name(tab))
     end
 end
 
@@ -107,9 +107,9 @@ assert(vim.wait(1000, function()
     return lines:find("claude", 1, true) and lines:find("pi", 1, true)
 end, 10))
 local labels = rendered()
-assert(labels:find("2: claude ○ idle", 1, true), labels)
-assert(labels:find("3: pi ● working", 1, true), labels)
-assert(labels:find("10: claude ○ idle", 1, true), labels)
+assert(labels:find("2: 󰚩 claude ○ idle", 1, true), labels)
+assert(labels:find("3: 󰚩 pi ● working", 1, true), labels)
+assert(labels:find("10: 󰚩 claude ○ idle", 1, true), labels)
 
 local snapshot_async = api.active.snapshot_async
 local first_tab = vim.api.nvim_list_tabpages()[2]
@@ -122,9 +122,9 @@ local function expect_sidebar_fallback()
     fixture.equal(nil, sidebar.tabline_agent(session.id, first_tab, first_win, first_buf))
     fixture.equal(tab_name.for_buffer(first_buf, session.metadata.cwd), tabline.tab_name(first_tab))
     labels = rendered()
-    assert(not labels:find("2: claude", 1, true), labels)
-    assert(not labels:find("10: claude", 1, true), labels)
-    assert(labels:find("3: pi ● working", 1, true), labels)
+    assert(not labels:find("2: 󰚩 claude", 1, true), labels)
+    assert(not labels:find("10: 󰚩 claude", 1, true), labels)
+    assert(labels:find("3: 󰚩 pi ● working", 1, true), labels)
 end
 
 -- Delay an actual sampled snapshot until the buffer has changed identity.
@@ -187,7 +187,7 @@ fixture.equal("custom label", tabline.tab_name(first_tab))
 tab_name.set(first_tab, nil)
 
 vim.api.nvim_buf_set_name(first_buf, original_name)
-fixture.equal("claude", tabline.tab_name(first_tab))
+fixture.equal("󰚩 claude", tabline.tab_name(first_tab))
 -- Drop the tabline's own target so only the sidebar could reintroduce the old name.
 vim.o.showtabline = 0
 tabline.provider()
@@ -210,9 +210,9 @@ assert(api.agent.register(session.id, {
     status = "blocked",
 }))
 assert(vim.wait(4000, function()
-    return rendered():find("3: pi ! needs input", 1, true)
+    return rendered():find("3: 󰚩 pi ! needs input", 1, true)
 end, 20))
 assert(api.agent.report(session.id, "registered", { source = "test", seq = 1, status = "done" }))
 assert(vim.wait(4000, function()
-    return rendered():find("3: pi ◇ finished", 1, true)
+    return rendered():find("3: 󰚩 pi ◇ finished", 1, true)
 end, 20))

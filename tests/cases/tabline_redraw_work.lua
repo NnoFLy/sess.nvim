@@ -108,12 +108,12 @@ end
 redraw_batch()
 -- Both views share one refresh and still show a discovered name with statuses disabled.
 tick(scheduled(1, 1, 1, 0))
-assert(not expect_label("codex"):find("working", 1, true))
+assert(not expect_label("󰚩 codex"):find("working", 1, true))
 redraw_batch()
 show_status = true
 redraw_batch()
 tick(scheduled(1, 1, 1, 1))
-assert(expect_label("codex"):find("working", 1, true))
+assert(expect_label("󰚩 codex"):find("working", 1, true))
 redraw_batch()
 
 -- An inconclusive liveness query drops the label but must not park a live job.
@@ -125,19 +125,19 @@ tick(scheduled(1, 0, 0, 0))
 expect_label(require("sess.tab_name").for_buffer(terminal))
 probe.job_alive = job_alive
 tick(scheduled(1, 1, 1, 1))
-expect_label("codex")
+expect_label("󰚩 codex")
 
 -- Foreground programs can change without replacing the shell or its job.
 detected = "claude"
 tick(scheduled(1, 1, 1, 1))
-expect_label("claude")
+expect_label("󰚩 claude")
 local fallback = require("sess.tab_name").for_buffer
 vim.api.nvim_buf_set_name(terminal, fixture.root .. "/renamed-terminal")
 fixture.equal(fallback(terminal), tabline.label(terminal_tab))
 expect_label(fallback(terminal))
 detected = "pi"
 tick(scheduled(1, 1, 1, 1))
-expect_label("pi")
+expect_label("󰚩 pi")
 
 -- A session rollover cannot reuse the previous session's observation.
 state.get_current_session = function()
@@ -149,7 +149,7 @@ end
 fixture.equal(fallback(terminal), tabline.label(terminal_tab))
 expect_label(fallback(terminal))
 tick(scheduled(1, 1, 1, 1))
-expect_label("pi")
+expect_label("󰚩 pi")
 
 -- A managed terminal without a workload stops polling, but the normal view
 -- change event can rearm it for the same shell and job.
@@ -161,7 +161,7 @@ available = true
 vim.api.nvim_exec_autocmds("User", { pattern = "SessTerminalViewChanged" })
 expect_label(fallback(terminal))
 tick(scheduled(1, 1, 1, 1))
-expect_label("pi")
+expect_label("󰚩 pi")
 
 vim.api.nvim_exec_autocmds("TermClose", { group = "sess-tabline", buffer = terminal })
 fixture.equal(fallback(terminal), tabline.label(terminal_tab))
@@ -181,7 +181,7 @@ assert(not rendered:find("pi", 1, true), rendered)
 detected = "replacement"
 tick(scheduled(1, 1, 1, 1))
 rendered = render()
-assert(rendered:find("3: replacement", 1, true), rendered)
+assert(rendered:find("3: 󰚩 replacement", 1, true), rendered)
 assert(rendered:find("2: " .. fallback(terminal), 1, true), rendered)
 
 -- No redraw needs to happen for a queued refresh to notice a displaced view.

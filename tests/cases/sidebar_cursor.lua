@@ -113,7 +113,7 @@ previous = snapshot.sessions[2]
 assert(sidebar.refresh())
 assert(vim.api.nvim_buf_get_lines(buf, 4, 5, false)[1]:find("●", 1, true))
 
--- Shrinking the sidebar before a highlight failure must preserve its view.
+-- A render failure after shrinking the sidebar must preserve its view.
 win = vim.api.nvim_get_current_win()
 vim.api.nvim_win_set_cursor(win, bottom_separator)
 local view = vim.fn.winsaveview()
@@ -131,17 +131,17 @@ end
 fixture.equal({ 3, 4, 5, 6 }, shaded_lines())
 local initial_sessions = snapshot.sessions
 snapshot.sessions, snapshot.current_id, previous = {}, nil, nil
-local add_highlight = vim.api.nvim_buf_add_highlight
+local set_lines = vim.api.nvim_buf_set_lines
 local failed = false
-vim.api.nvim_buf_add_highlight = function(target, ...)
+vim.api.nvim_buf_set_lines = function(target, ...)
+    set_lines(target, ...)
     if target == buf and not failed then
         failed = true
-        error("injected highlight failure")
+        error("injected buffer update failure")
     end
-    return add_highlight(target, ...)
 end
 assert(sidebar.refresh())
-vim.api.nvim_buf_add_highlight = add_highlight
+vim.api.nvim_buf_set_lines = set_lines
 assert(failed)
 fixture.equal(previous_lines, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
 fixture.equal({ 3, 4, 5, 6 }, shaded_lines())

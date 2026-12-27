@@ -38,7 +38,7 @@ end
 
 rendered()
 assert(vim.wait(1000, function()
-    return tabline.tab_name(tab) == native_name
+    return tabline.tab_name(tab) == "󰚩 " .. native_name
 end))
 assert(sidebar.open())
 assert(vim.wait(1000, function()

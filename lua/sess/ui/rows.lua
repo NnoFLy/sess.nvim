@@ -433,7 +433,7 @@ local function active_agent_row(session, agent, index, count, parent, view, opti
     local focus_marker = focused and options.symbols.focus or " "
     local indent = options.available_width and options.available_width < 40 and "" or "  "
     local prefix = {
-        text = indent .. branch .. " " .. focus_marker .. " ",
+        text = indent .. branch .. " " .. focus_marker .. " " .. options.symbols.agent .. " ",
         highlight = focused and (options.highlights.focused or options.highlights.agent)
             or options.highlights.agent,
     }
@@ -465,6 +465,15 @@ local function active_agent_row(session, agent, index, count, parent, view, opti
     return row, { prefix = prefix, name = name, agent = agent }
 end
 
+local function terminal_directory_part(directory, options, label)
+    local text = vim.fn.strtrans(label or path.display(directory))
+    return {
+        text = "  " .. display.truncate_middle(text, 28, options.symbols.ellipsis),
+        highlight = "Comment",
+        omit_priority = 1,
+    }
+end
+
 local function active_tab_row(tab, agent, parent, options, last)
     local branch = last and options.symbols.tree.last_branch or options.symbols.tree.branch
     local preferred_name = tab.name or (agent and agent.name)
@@ -474,18 +483,14 @@ local function active_tab_row(tab, agent, parent, options, last)
         text = branch .. " " .. (tab.selected and options.symbols.focus or " ") .. " ",
         highlight = highlight,
     }
-    local name_part = { text = ("%d: %s"):format(tab.number, name), highlight = highlight }
+    local icon = agent and not tab.name and options.symbols.agent .. " " or ""
+    local name_part = { text = ("%d: %s%s"):format(tab.number, icon, name), highlight = highlight }
     local directory = tab.terminal_directory
     local directory_part
     if directory and (preferred_name or directory ~= tab.filename_directory) then
         local directory_label = vim.fn.strtrans(path.display(directory))
         if directory_label ~= name then
-            directory_part = {
-                text = "  "
-                    .. display.truncate_middle(directory_label, 28, options.symbols.ellipsis),
-                highlight = options.highlights.agent,
-                omit_priority = 1,
-            }
+            directory_part = terminal_directory_part(directory, options)
         end
     end
     local row = row_base("tab", tab, {
@@ -510,6 +515,8 @@ local function active_tab_row(tab, agent, parent, options, last)
             name = name_part,
             agent = agent,
             directory = directory_part,
+            filename_directory = not preferred_name and tab.filename_directory or nil,
+            filename_directory_label = tab.filename_directory_label,
             name_prefix_width = display.display_width(("%d: "):format(tab.number)),
         }
 end
@@ -526,20 +533,11 @@ function M.workload_key(record, buf, job)
     return table.concat(parts)
 end
 
-local view_labels = { attached = true, detached = true, scrollback = true, history = true }
-
-local function add_workload(parts, entry, optional)
-    local result = workload_status.parts(entry)[1]
-    result.text = "  " .. result.text
-    result.omit_priority = optional and 4 or nil
-    parts[#parts + 1] = result
-    if view_labels[entry.view] then
-        parts[#parts + 1] = {
-            text = "  " .. entry.view,
-            highlight = "Comment",
-            omit_priority = optional and 5 or 3,
-        }
-    end
+local function workload_part(result, symbols)
+    return {
+        text = "  " .. workload_status.marker(result, symbols),
+        highlight = result.highlight,
+    }
 end
 
 local function terminal_row(entry, parent, options, depth, last)
@@ -567,7 +565,9 @@ local function terminal_row(entry, parent, options, depth, last)
     row.session_id, row.terminal_entry = parent.session_id, entry
     local branch = last and options.symbols.tree.last_branch or options.symbols.tree.branch
     local name = {
-        text = workload_status.terminal_name(entry) or "Terminal",
+        text = options.symbols.terminal[workload_status.icon_kind(entry)]
+            .. " "
+            .. workload_status.process_name(entry),
         highlight = options.highlights.name,
         shrink_priority = 1,
         min_width = 1,
@@ -576,13 +576,16 @@ local function terminal_row(entry, parent, options, depth, last)
     local prefix = { text = (depth > 1 and "  " or "") .. branch .. " ", omit_priority = 2 }
     local parts = { prefix, name }
     local width = options.available_width
-    if not width or width >= display.display_width(workload_status.label(entry)) + 3 then
-        add_workload(parts, entry)
-    else
-        local result = workload_status.parts(entry)[1]
-        -- Keep the result on its own line when there isn't space beside identity.
-        result.text = display.truncate_end(result.text, width, options.ellipsis)
-        row.detail_parts, row.detail = { result }, result.text
+    local result = workload_status.parts(entry)[1]
+    parts[#parts + 1] = workload_part(result, options.symbols)
+    if record.running then
+        local directory = record.cwd
+        if entry.kind == "builtin" and entry.buf then
+            directory = require("sess.terminal.inventory").builtin_directory(entry)
+        end
+        if directory then
+            parts[#parts + 1] = terminal_directory_part(directory, options)
+        end
     end
     row.display_parts = display.fit_parts(parts, width)
     row.display = parts_text(row.display_parts)
@@ -622,11 +625,13 @@ local function layout_children(rows, children, options)
     local identity_width, identity_min, status_width, marker_width = 0, 0, 0, 0
     local compact =
         { symbols = options.symbols, highlights = options.highlights, style = "compact" }
-    for _, child in ipairs(children) do
+    for index, child in ipairs(children) do
         if child.agent then
+            local row = rows[#rows - #children + index]
+            child.status_options = row.terminal_entry and compact or options
             local prefix_width = display.display_width(child.prefix.text)
             local name_width = display.display_width(child.name.text)
-            local status = agent_status.parts(child.agent, options)[1]
+            local status = agent_status.parts(child.agent, child.status_options)[1]
             local marker = agent_status.parts(child.agent, compact)[1]
             identity_width = math.max(identity_width, prefix_width + name_width)
             identity_min = math.max(
@@ -652,8 +657,11 @@ local function layout_children(rows, children, options)
         local row = rows[#rows - #children + index]
         local parts = { child.prefix, child.name }
         if child.agent then
-            local status =
-                agent_status.parts(child.agent, options, width and width - identity_width - gap)
+            local status = agent_status.parts(
+                child.agent,
+                child.status_options,
+                width and width - identity_width - gap
+            )
             if #status > 0 then
                 local name_width = display.display_width(child.name.text)
                 local budget = identity_width - display.display_width(child.prefix.text)
@@ -688,11 +696,27 @@ local function layout_children(rows, children, options)
                 }
             end
         end
+        local entry = row.terminal_entry
+        local result = entry and workload_status.parts(entry)[1]
+        if result and not child.agent then
+            if child.filename_directory then
+                local icon = options.symbols.terminal[workload_status.icon_kind(entry)]
+                child.name.text = ("%d: %s %s"):format(
+                    row.value.number,
+                    icon,
+                    workload_status.process_name(entry)
+                )
+                child.directory = child.directory
+                    or terminal_directory_part(
+                        child.filename_directory,
+                        options,
+                        child.filename_directory_label
+                    )
+            end
+            parts[#parts + 1] = workload_part(result, options.symbols)
+        end
         if child.directory then
             parts[#parts + 1] = child.directory
-        end
-        if row.terminal_entry then
-            add_workload(parts, row.terminal_entry, true)
         end
         child.name.shrink_priority = 1
         child.name.min_width = 1
@@ -722,8 +746,10 @@ function M.retime_active(rows, now, width, first, last)
                     label = ""
                 end
                 updated = updated or vim.list_slice(rows)
-                local next_row = vim.deepcopy(row)
-                next_row.display_parts[age].text = label
+                local next_row = vim.tbl_extend("force", {}, row)
+                next_row.display_parts = vim.list_slice(row.display_parts)
+                next_row.display_parts[age] =
+                    vim.tbl_extend("force", row.display_parts[age], { text = label })
                 next_row.display = parts_text(next_row.display_parts)
                 next_row.attention_age_index = label ~= "" and age or nil
                 updated[index] = next_row

@@ -117,6 +117,39 @@ equal(
 )
 equal("Terminal: safe name", ui.details(live, { name = "\27[31msafe\27[0m\nname" })[1])
 
+if vim.uv.fs_stat("/proc/self/stat") and vim.fn.executable("/bin/sh") == 1 then
+    local buf = vim.api.nvim_create_buf(false, false)
+    local job = vim.api.nvim_buf_call(buf, function()
+        return vim.fn.jobstart({ "/bin/sh", "-i" }, { term = true })
+    end)
+    assert(job > 0)
+    local shell = { kind = "builtin", terminal = { running = true }, job = job }
+    assert(
+        vim.wait(1000, function()
+            return workload.label(shell) == "idle"
+        end),
+        "interactive shell was not recognized as idle"
+    )
+    equal("sh", workload.process_name(shell))
+    vim.fn.chansend(job, "sleep 0.6\n")
+    assert(
+        vim.wait(500, function()
+            return workload.label(shell) == "running" and workload.process_name(shell) == "sleep"
+        end),
+        "foreground command was marked idle"
+    )
+    equal("sleep", workload.process_name(shell))
+    assert(
+        vim.wait(1500, function()
+            return workload.label(shell) == "idle"
+        end),
+        "shell did not return to idle"
+    )
+    equal(true, shell.terminal.running)
+    vim.fn.jobstop(job)
+    vim.api.nvim_buf_delete(buf, { force = true })
+end
+
 -- Inspection revalidates the selection but never opens it or reads output.
 local validate_count = 0
 api.available = function(selected, action)

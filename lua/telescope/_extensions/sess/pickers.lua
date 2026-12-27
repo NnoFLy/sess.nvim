@@ -156,7 +156,7 @@ local function with_group_sorting(base)
         end
         local score = base.scoring_function(self, prompt, ordinal, entry, ...)
         local group = entry
-            and (entry.terminal_group or entry.workspace_group and entry.workspace_group.rank)
+            and (entry.terminal_sort_rank or entry.workspace_group and entry.workspace_group.rank)
         if group and score >= 0 then
             -- Preserve relevance within a group, but never let scores cross groups.
             return group - 1 / (1 + score)
@@ -320,7 +320,7 @@ local function make_picker(opts)
 
     local function refresh_preserving_selection(next_finder, preferred_key)
         actions.clear_transient_action_status(picker)
-        local key = preferred_key or selection.current_key(picker)
+        local key = preferred_key or selection.preferred_key(picker)
         -- Hydration and resize callbacks run after the picker is visible. A
         -- renderer can mutate Telescope before raising, so use the same
         -- transaction as lifecycle refreshes and retain the last good rows.
@@ -503,21 +503,38 @@ local function make_picker(opts)
                 refresh_session_agents()
                 return
             end
-            if token.refresh_terminals and context_key() == "term" then
-                -- A pane can keep its row identity while its workload PID changes.
-                -- Refresh the inventory before joining verified identities.
+            local terminal_view = context_key() == "term"
+            local reload = terminal_view and token.refresh_terminals
+            if reload then
                 invalidate_terminal_listing()
                 preview.invalidate(picker)
             end
-            local latest = providers.agent_listing()
-            if vim.deep_equal(agent_listing, latest) and not token.refresh_terminals then
+            local previous = agent_listing
+            local latest = providers.agent_listing(not reload and previous or nil)
+            local activity_changed = terminal_view
+                and terminal_listing
+                and providers.update_terminal_activity(terminal_listing)
+            if not reload and not activity_changed and vim.deep_equal(previous, latest) then
                 return
             end
             agent_listing = latest
             if terminal_listing then
-                providers.associate_terminals(terminal_listing, agent_listing)
+                local associations_changed = providers.associate_terminals(terminal_listing, latest)
+                if previous and not associations_changed and not activity_changed then
+                    return
+                end
             end
-            if not refresh_preserving_selection(finder_for(current_line(), display_options())) then
+            local prompt = current_line()
+            local key = selection.preferred_key(picker)
+            local next_finder = finder_for(prompt, display_options())
+            local previous_reselect = terminal_reselect
+            if terminal_view and key and not next_finder._sess_terminal_ids[key.id] then
+                -- Telescope falls back to another row when the selected
+                -- incarnation disappears. That is not an explicit selection.
+                terminal_reselect = { prompt = prompt }
+            end
+            if not refresh_preserving_selection(next_finder, key) then
+                terminal_reselect = previous_reselect
                 -- The transaction kept the old rows. Retry publishing on the
                 -- next poll even if the underlying agent snapshot is unchanged.
                 agent_listing = nil
@@ -564,10 +581,23 @@ local function make_picker(opts)
                 pattern = {
                     "SessAgentProgramStatusChanged",
                     "SessAgentCompletionSeen",
-                    "SessTerminalViewChanged",
+                    "SessTerminalViewProgramChanged",
+                    "SessTmuxTerminalDirectoryChanged",
+                    "SessTerminalWorkloadChanged",
                 },
                 callback = function(event)
-                    schedule_agent_refresh(event.match == "SessTerminalViewChanged")
+                    local data = event.data
+                    if
+                        terminal_listing
+                        and data
+                        and data.directory_changed
+                        and not data.workload_changed
+                    then
+                        terminal_listing.refresh_tmux_directory(data.owner, data.id)
+                    end
+                    if event.match ~= "SessTmuxTerminalDirectoryChanged" then
+                        schedule_agent_refresh(event.match == "SessTerminalWorkloadChanged")
+                    end
                 end,
             })
         if type(picker.results_win) == "number" then
@@ -1105,9 +1135,9 @@ local function make_picker(opts)
     local function perform_terminal_action(buf, value, id, enters_view)
         local data = value.data
         local layout_buffers = enters_view and capture_layout_buffers()
-        local destination, ok, err, _, diagnostics
+        local destination, ok, err, result, diagnostics
         local function execute()
-            ok, err, _, diagnostics = terminals.execute(data, id)
+            ok, err, result, diagnostics = terminals.execute(data, id)
             destination = vim.api.nvim_get_current_win()
         end
         local origin = picker.original_win_id
@@ -1147,7 +1177,7 @@ local function make_picker(opts)
             if destination and vim.api.nvim_win_is_valid(destination) then
                 vim.api.nvim_set_current_win(destination)
             end
-        elseif picker_is_alive() then
+        elseif result ~= false and picker_is_alive() then
             if id == "inspect" then
                 help.show_inspect(
                     buf,
@@ -1467,12 +1497,19 @@ local function make_picker(opts)
                         if not pending_context_prefix(current_line()) then
                             return session_action(mode, binding, buf)
                         end
-                    elseif terminal_reselect then
+                    elseif terminal_reselect or picker._sess_pending_selection_restore then
                         local before = selection.current_key(picker)
                         move(buf)
+                        local after = selection.current_key(picker)
+                        local moved = after and not vim.deep_equal(after, before)
+                        if moved then
+                            selection.update_pending(picker, after)
+                        end
                         if
-                            not picker._sess_pending_selection_restore
-                            and not vim.deep_equal(selection.current_key(picker), before)
+                            terminal_reselect
+                            and not picker._sess_pending_selection_restore
+                            and after
+                            and (moved or picker.manager:num_results() == 1)
                         then
                             terminal_reselect = nil
                             picker._sess_action_status = nil

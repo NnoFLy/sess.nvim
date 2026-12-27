@@ -1,9 +1,11 @@
+local activity = require("sess.terminal.activity")
 local display = require("sess.ui.display")
 
 local M = {}
 
 local highlights = {
     running = "Identifier",
+    idle = "Comment",
     exited = "DiagnosticOk",
     failed = "DiagnosticError",
     signal = "DiagnosticError",
@@ -12,6 +14,19 @@ local highlights = {
 }
 
 local views = { attached = true, detached = true, scrollback = true, history = true }
+local markers = {
+    running = "working",
+    idle = "idle",
+    exited = "done",
+    failed = "blocked",
+    signal = "blocked",
+    completed = "unknown",
+    unknown = "unknown",
+}
+
+function M.marker(result, symbols)
+    return symbols.status[markers[result.state]]
+end
 
 local function record(entry)
     if
@@ -35,6 +50,9 @@ local function result(entry)
     if not terminal then
         return "workload unavailable", "unknown"
     elseif terminal.running == true then
+        if activity.is_idle(entry) then
+            return "idle", "idle"
+        end
         return "running", "running"
     elseif terminal.running ~= false then
         return "workload unavailable", "unknown"
@@ -98,6 +116,20 @@ function M.terminal_name(entry)
         return id and vim.fn.strcharpart(id, 0, 8) or nil
     end
     return safe_text(entry.name) or "Built-in terminal"
+end
+
+function M.process_name(entry)
+    local running = entry.terminal and entry.terminal.running == true
+    return (running and safe_text(activity.process_name(entry)))
+        or M.terminal_name(entry)
+        or "Terminal"
+end
+
+function M.icon_kind(entry)
+    if entry.kind == "builtin" then
+        return "regular"
+    end
+    return entry.terminal.running == false and "history" or "live"
 end
 
 --- Allowlist display context; opts.name/session/directory are caller-supplied display strings.

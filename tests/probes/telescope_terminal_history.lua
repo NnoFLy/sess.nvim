@@ -17,6 +17,9 @@ vim.fn.mkdir(alpha, "p")
 vim.fn.mkdir(beta, "p")
 assert(api.session.create(alpha, { id = "alpha", name = "Owner" }))
 assert(api.session.create(beta, { id = "beta", name = "Other" }))
+local storage = require("sess.storage")
+assert(storage.write_workspace(alpha, { version = 1, anchor = alpha, active_ids = { "alpha" } }))
+assert(storage.write_workspace(beta, { version = 1, anchor = beta, active_ids = { "beta" } }))
 local function run(owner, cwd, command)
     return assert(tmux.create(owner, cwd, "/bin/sh", command))
 end
@@ -29,6 +32,12 @@ local stale = run(
 )
 local retained = run("alpha", alpha, "printf 'retained private output\\n'; exit 8")
 local unrelated = run("beta", beta, "printf 'unrelated output\\n'; exit 0")
+local background_gate = root .. "/background-finish"
+local background = run(
+    "beta",
+    beta,
+    "while [ ! -f " .. vim.fn.shellescape(background_gate) .. " ]; do sleep 0.02; done"
+)
 local function finished(record)
     local actual = tmux.resolve(record)
     return actual and not actual.running
@@ -89,12 +98,63 @@ end
 
 local steps = coroutine.create(function()
     local origin = vim.api.nvim_get_current_win()
+    vim.cmd("Sess term:")
+    local grouped_prompt = vim.api.nvim_get_current_buf()
+    local grouped_picker = action_state.get_current_picker(grouped_prompt)
+    wait_for(function()
+        return count(grouped_picker) == 3
+    end, "unscoped live terminals did not render")
+    press("<C-e>")
+    wait_for(function()
+        return count(grouped_picker) == 5
+    end, "unscoped completed terminals did not render")
+    local ordering = {}
+    for i = 1, count(grouped_picker) do
+        local row = grouped_picker.manager:get_entry(i)
+        ordering[i] = row.terminal_group .. ":" .. row.value.data.session.id
+    end
+    assert(
+        table.concat(ordering, ",") == "1:alpha,1:alpha,1:beta,2:alpha,2:beta",
+        vim.inspect(ordering)
+    )
+    vim.fn.writefile({}, background_gate)
+    assert(vim.wait(2000, function()
+        return finished(background)
+    end))
+    -- Select the old live row immediately before publishing the new inventory.
+    select(grouped_picker, background.id, true)
+    vim.api.nvim_exec_autocmds("User", { pattern = "SessTerminalWorkloadChanged" })
+    wait_for(function()
+        local selected = terminal(grouped_picker)
+        return selected
+            and selected.id ~= background.id
+            and not grouped_picker._sess_pending_selection_restore
+    end, "background completion did not replace the stale row")
+    press("<CR>")
+    assert(
+        vim.api.nvim_get_current_buf() == grouped_prompt and opens == 0 and captures == 0,
+        "background selection ran an action: " .. vim.inspect({ opens, captures, errors })
+    )
+    assert((grouped_picker._sess_action_status or ""):find("reselect", 1, true))
+    actions.close(grouped_prompt)
+
     vim.cmd("Sess term: session=Owner path=" .. alpha)
     local prompt = vim.api.nvim_get_current_buf()
     local picker = action_state.get_current_picker(prompt)
     wait_for(function()
         return count(picker) == 2
     end, "default did not show only matching live terminals")
+    local selection = require("telescope._extensions.sess.selection")
+    -- Model a pending redraw: both navigation directions must update the
+    -- restore target rather than snapping back when its results complete.
+    for _, step in ipairs({ { "<C-n>", 1, 2 }, { "<C-p>", 2, 1 } }) do
+        local key, from, to = unpack(step)
+        picker:set_selection(picker:get_row(from))
+        selection.queue(picker, picker.finder, selection.current_key(picker))
+        press(key)
+        selection.restore_pending(picker)
+        assert(picker:get_selection_row() == picker:get_row(to), "navigation snapped back")
+    end
     select(picker, live.id, true)
     local query = text(prompt)
     press("<C-e>")
@@ -109,7 +169,8 @@ local steps = coroutine.create(function()
         live_group
             and complete_group
             and live_group < complete_group
-            and results:find("exit 8", 1, true),
+            and results:find("!", 1, true)
+            and not results:find("exit 8", 1, true),
         results
     )
     assert(captures == 0 and opens == 0, "listing changed the terminal view or read history")
@@ -155,6 +216,21 @@ local steps = coroutine.create(function()
     assert(confirmations == 0 and finished(retained))
     assert(errors[#errors] and errors[#errors]:find("identity", 1, true), vim.inspect(errors))
     assert(count(picker) == 3 and vim.api.nvim_buf_is_valid(prompt))
+
+    select(picker, live.id, true)
+    local before_cancel = picker.finder
+    vim.fn.confirm = function()
+        confirmations = confirmations + 1
+        return 2
+    end
+    press("<C-]>")
+    local stop = vim.fn.search("^Stop$", "nw")
+    assert(stop > 0, text())
+    vim.api.nvim_win_set_cursor(0, { stop, 0 })
+    press("<CR>")
+    vim.fn.confirm = confirm
+    assert(confirmations == 1 and not finished(live), "Stop was not cancelled")
+    assert(picker.finder == before_cancel and terminal(picker).id == live.id)
 
     select(picker, stale.id, true)
     vim.fn.writefile({}, gate)

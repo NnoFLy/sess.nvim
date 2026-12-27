@@ -11,13 +11,14 @@ function M.process(pid)
     if not raw then
         return nil, read_code ~= "ESRCH" and read_err or nil
     end
-    local fields = raw:match("^%d+ %(.+%) (.+)$")
+    local command, fields = raw:match("^%d+ %((.+)%) (.+)$")
     fields = fields and vim.split(fields, " ", { plain = true, trimempty = true })
     if not fields or not fields[20] then
         return nil, "cannot read the identity of process " .. pid
     end
     return {
         pid = pid,
+        command = command,
         state = fields[1],
         parent = tonumber(fields[2]),
         group = tonumber(fields[3]),

@@ -51,7 +51,7 @@ local function accept(line)
 end
 
 -- A background tab already represents the agent; don't add a second row.
-fixture.equal(wait_row("1: codex"), row("codex"))
+fixture.equal(wait_row("1: 󰚩 codex"), row("codex"))
 vim.api.nvim_set_current_win(original_win)
 local file = vim.api.nvim_create_buf(true, false)
 vim.api.nvim_buf_set_name(file, session.metadata.cwd .. "/notes.txt")
@@ -62,7 +62,7 @@ assert(listed, list_err)
 fixture.equal(agent, assert(agents[1]).target.bufnr)
 wait_row("1: notes.txt")
 local hidden_row = wait_row("codex")
-assert(not row("1: codex"))
+assert(not row("1: 󰚩 codex"))
 assert(hidden_row > wait_row("2: [No Name]"))
 
 -- Open the very same terminal buffer, leaving the other tabs untouched.
@@ -74,7 +74,8 @@ fixture.equal(agent, vim.api.nvim_get_current_buf())
 fixture.equal(file, vim.api.nvim_win_get_buf(original_win))
 assert(vim.bo[file].modified)
 local agent_prefix = vim.api.nvim_tabpage_get_number(agent_tab) .. ": "
-wait_row(agent_prefix .. "codex")
+local agent_label = agent_prefix .. "󰚩 codex"
+wait_row(agent_label)
 
 -- If the agent is in an unfocused split in another tab, jump to it instead.
 local agent_win = vim.api.nvim_get_current_win()
@@ -83,12 +84,12 @@ vim.api.nvim_win_set_buf(0, file)
 vim.api.nvim_set_current_tabpage(other_tab)
 wait_row(agent_prefix .. "notes.txt")
 local split_row = wait_row("codex")
-assert(not row(agent_prefix .. "codex"))
+assert(not row(agent_label))
 accept(split_row)
 fixture.equal(agent_tab, vim.api.nvim_get_current_tabpage())
 fixture.equal(agent_win, vim.api.nvim_get_current_win())
 fixture.equal(3, #vim.api.nvim_list_tabpages())
-wait_row(agent_prefix .. "codex")
+wait_row(agent_label)
 
 -- A title-only fallback can appear in the sidebar, but accepting it must not reveal it.
 local unverified = vim.api.nvim_create_buf(true, false)

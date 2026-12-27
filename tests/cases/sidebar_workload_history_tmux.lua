@@ -28,6 +28,16 @@ local ok, failure = xpcall(function()
     local live = assert(
         tmux.create("alpha", alpha, "/bin/sh", "printf 'live output marker\\n'; exec sleep 60")
     )
+    local idle = assert(tmux.create("alpha", alpha, "/bin/sh", ""))
+    assert(vim.wait(2000, function()
+        local shell = tmux.resolve(idle)
+        return shell
+            and require("sess.ui.workload_status").label({
+                    kind = "persistent",
+                    terminal = shell,
+                })
+                == "idle"
+    end))
     assert(vim.wait(2000, function()
         local a, b = tmux.resolve(first), tmux.resolve(second)
         return a and b and not a.running and not b.running
@@ -63,6 +73,10 @@ local ok, failure = xpcall(function()
             end
         end
     end
+    assert(vim.wait(1000, function()
+        return row(" sh  ○")
+    end))
+
     local function press(key, text)
         assert(
             vim.wait(1000, function()
@@ -82,16 +96,16 @@ local ok, failure = xpcall(function()
         )
     end
     assert(vim.wait(1000, function()
-        return row(live.id:sub(1, 8)) ~= nil
+        return row(" sleep  ●") ~= nil
     end))
     assert(not row("Completed") and not row("exit 7"))
     fixture.equal(1, scans)
     press("<C-g>", "alpha owner")
     local first_row = assert(row(first.id:sub(1, 8)))
     assert(row("alpha owner") < first_row and first_row < row("beta owner"))
-    assert(row("exit 7") == first_row and not row(second.id:sub(1, 8)))
+    assert(row(first.id:sub(1, 8) .. "  !") == first_row and not row(second.id:sub(1, 8)))
     fixture.equal({ 2, 0, 0, 0 }, { scans, probes, captures, attaches })
-    press("i", "exit 7")
+    press("i", first.id:sub(1, 8))
     local details = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
     assert(details:find("Workload: exit 7", 1, true))
     assert(not details:find("alpha history marker", 1, true))
@@ -103,7 +117,7 @@ local ok, failure = xpcall(function()
         return false
     end)
     fixture.equal({ 2, after_inspect, 0, 0 }, { scans, probes, captures, attaches })
-    press("<CR>", "exit 7")
+    press("<CR>", first.id:sub(1, 8))
     local history = vim.api.nvim_get_current_buf()
     assert(
         views.is_managed(history) and vim.bo[history].readonly and not vim.bo[history].modifiable
@@ -116,7 +130,7 @@ local ok, failure = xpcall(function()
     fixture.equal({ 1, 0 }, { captures, attaches })
     fixture.equal("beta", api.state.current().id)
 
-    press("gb", live.id:sub(1, 8))
+    press("gb", " sleep  ●")
     local output = vim.api.nvim_get_current_buf()
     assert(views.is_managed(output) and vim.bo[output].readonly and not vim.bo[output].modifiable)
     assert(

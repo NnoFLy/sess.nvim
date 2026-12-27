@@ -1,7 +1,15 @@
+local terminal_icons = {
+    regular = "", -- nf-oct-terminal
+    live = "", -- nf-cod-terminal_tmux
+    history = "", -- nf-cod-history
+}
+
 local symbols = {
     ellipsis = "…",
     separator = "·",
     focus = ">",
+    agent = "󰚩", -- nf-md-robot
+    terminal = terminal_icons,
     status = {
         blocked = "!",
         done = "◇",
@@ -32,6 +40,8 @@ local ascii_symbols = {
     ellipsis = ".",
     separator = "|",
     focus = ">",
+    agent = "@",
+    terminal = { regular = ">", live = ">", history = "~" },
     status = {
         blocked = "!",
         done = "x",
@@ -59,12 +69,6 @@ local ascii_symbols = {
 }
 
 local M = vim.deepcopy(symbols)
-
-local terminal_icons = {
-    regular = "", -- nf-oct-terminal
-    live = "", -- nf-cod-terminal_tmux
-    history = "", -- nf-cod-history
-}
 
 local terminal_titles = {
     regular = "Term",

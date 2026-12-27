@@ -29,6 +29,7 @@ local state = {
     installed_keys = {},
     win = nil,
     tab = nil,
+    windows = {}, -- Owned splits, including those in inactive tabs.
     rendered_tab = nil,
     snapshot = nil,
     row_inputs = nil,
@@ -180,17 +181,37 @@ local function close_window(win)
     return true
 end
 
-local function close_owned_window(win)
-    if state.cleanup_in_progress then
-        return false, "sidebar cleanup already in progress"
-    end
+local function close_owned_windows()
     capture_width()
+    local was_cleaning_up = state.cleanup_in_progress
     state.cleanup_in_progress = true
     state.closing_window = true
-    local closed, close_err = close_window(win)
+    local function close_split(tab, win)
+        if valid_window(win) then
+            local closed, err = close_window(win)
+            if not closed then
+                return false, err
+            end
+        end
+        state.windows[tab] = nil
+        return true
+    end
+    -- Keep the active attachment if closing an inactive split fails.
+    local closed, err = true, nil
+    for tab, win in pairs(state.windows) do
+        if tab ~= state.tab then
+            closed, err = close_split(tab, win)
+            if not closed then
+                break
+            end
+        end
+    end
+    if closed and state.tab then
+        closed, err = close_split(state.tab, state.win)
+    end
     state.closing_window = false
-    state.cleanup_in_progress = false
-    return closed, close_err
+    state.cleanup_in_progress = was_cleaning_up
+    return closed, err
 end
 
 local function run_operation(name, callback)
@@ -214,9 +235,11 @@ local function notify_diagnostics(values)
     end
 end
 
-local function notify_refresh_diagnostics(values, field)
+local function notify_refresh_diagnostics(values, field, partial)
     field = field or "refresh_diagnostics"
-    local previous, current, added = state[field], {}, {}
+    local previous = state[field]
+    -- A refresh that skipped marks cannot clear warnings from the marks store.
+    local current, added = partial and vim.tbl_extend("force", {}, previous) or {}, {}
     for _, diagnostic in ipairs(type(values) == "table" and values or {}) do
         if type(diagnostic) == "string" and diagnostic ~= "" then
             if not previous[diagnostic] and not current[diagnostic] then
@@ -572,13 +595,25 @@ local function restore_view(view)
 end
 
 local function update_buffer(lines, highlights, replace, repair_highlights)
+    local function rows_match(new_index, old_index)
+        return lines[new_index] == state.rendered_lines[old_index]
+            and vim.deep_equal(highlights[new_index], state.rendered_highlights[old_index])
+    end
     local changed = {}
-    if not replace then
-        for index, line in ipairs(lines) do
-            if
-                line ~= state.rendered_lines[index]
-                or not vim.deep_equal(highlights[index], state.rendered_highlights[index])
-            then
+    local first, old_last, new_last
+    if not replace and #lines ~= #state.rendered_lines then
+        -- Focusing a terminal split can move a workload between the tab row
+        -- and its own row. Preserve the surrounding text and highlights.
+        first, old_last, new_last = 1, #state.rendered_lines, #lines
+        while old_last > 0 and new_last > 0 and rows_match(new_last, old_last) do
+            old_last, new_last = old_last - 1, new_last - 1
+        end
+        while first <= math.min(old_last, new_last) and rows_match(first, first) do
+            first = first + 1
+        end
+    elseif not replace then
+        for index in ipairs(lines) do
+            if not rows_match(index, index) then
                 changed[#changed + 1] = index
             end
         end
@@ -602,6 +637,26 @@ local function update_buffer(lines, highlights, replace, repair_highlights)
         if replace then
             vim.api.nvim_buf_set_lines(state.buf, 0, -1, false, lines)
             highlight_all(highlights, #lines)
+        elseif first then
+            if not repair_highlights and first <= old_last then
+                vim.api.nvim_buf_clear_namespace(state.buf, namespace, first - 1, old_last)
+            end
+            vim.api.nvim_buf_set_lines(
+                state.buf,
+                first - 1,
+                old_last,
+                false,
+                vim.list_slice(lines, first, new_last)
+            )
+            if repair_highlights then
+                highlight_all(highlights, #lines)
+            else
+                for index = first, new_last do
+                    if highlights[index] then
+                        apply_highlights(index - 1, highlights[index])
+                    end
+                end
+            end
         else
             for _, index in ipairs(changed) do
                 if not repair_highlights then
@@ -675,8 +730,7 @@ local function render(candidate, selected, force_selection, scroll_row, new_wind
     end
     local lines, highlights, row_lines, line_rows = lines_for(candidate, show_heading, width)
     local old_line_count = vim.api.nvim_buf_line_count(state.buf)
-    -- Keep edits line-local when geometry is stable so neighboring highlights stay put.
-    local replace = not intact or not same_layout or #lines ~= old_line_count
+    local replace = not intact or not same_layout
     local ok, err = update_buffer(lines, highlights, replace, repair_highlights)
     if not ok then
         state.rendering = false
@@ -813,7 +867,8 @@ local function session_tabs(session, current)
     local root = session.metadata and session.metadata.cwd
     local function add_tab(tab, buf)
         local live_buf = terminal_views.live_buffer(buf)
-        tab.filename, tab.filename_directory = tab_name.for_buffer(buf, root)
+        tab.filename, tab.filename_directory, tab.filename_directory_label =
+            tab_name.for_buffer(buf, root)
         tab.bufnr = live_buf
         tab.terminal_directory = live_buf and terminal_directory(live_buf, session.id)
         if valid_buffer(live_buf) and vim.bo[live_buf].buftype == "terminal" then
@@ -1222,16 +1277,17 @@ end
 
 local request_refresh
 local pending_terminal_refresh
-local function queue_terminal_refresh(workloads)
+local function queue_terminal_refresh(workloads, marks)
     if not state.open or vim.v.exiting ~= vim.NIL then
         return
     end
     local instance = state.instance
     if pending_terminal_refresh and pending_terminal_refresh.instance == instance then
         pending_terminal_refresh.workloads = pending_terminal_refresh.workloads or workloads
+        pending_terminal_refresh.marks = pending_terminal_refresh.marks or marks
         return
     end
-    local queued = { instance = instance, workloads = workloads }
+    local queued = { instance = instance, workloads = workloads, marks = marks }
     pending_terminal_refresh = queued
     vim.schedule(function()
         if pending_terminal_refresh == queued then
@@ -1250,8 +1306,9 @@ local function queue_terminal_refresh(workloads)
             -- Let the current snapshot or action finish before reading again.
             pending.refresh_terminals = true
             pending.refresh_workloads = pending.refresh_workloads or queued.workloads
+            pending.refresh_marks = pending.refresh_marks or queued.marks
         else
-            request_refresh({ workloads = queued.workloads })
+            request_refresh({ workloads = queued.workloads, marks = queued.marks == true })
         end
     end)
 end
@@ -1271,7 +1328,7 @@ request_refresh = function(options)
         state.refresh_token = nil
         state.cancel_task = nil
         if token.refresh_terminals then
-            queue_terminal_refresh(token.refresh_workloads)
+            queue_terminal_refresh(token.refresh_workloads, token.refresh_marks)
         end
     end
     local function done(snapshot, captured_targets)
@@ -1293,7 +1350,11 @@ request_refresh = function(options)
                 commit(snapshot, false, false, alive, captured_targets or {})
             if alive() then
                 if rendered then
-                    notify_refresh_diagnostics(snapshot.diagnostics)
+                    notify_refresh_diagnostics(
+                        snapshot.diagnostics,
+                        nil,
+                        options and options.marks == false
+                    )
                     if diagnostics then
                         notify_refresh_diagnostics(diagnostics, "workload_diagnostics")
                     end
@@ -1374,6 +1435,7 @@ local function create_window(enter)
         return nil, tostring(create_err)
     end
     state.win, state.tab = win, vim.api.nvim_get_current_tabpage()
+    state.windows[state.tab] = win
     state.window_width, state.window_columns = vim.api.nvim_win_get_width(win), vim.o.columns
     state.window_lost = false
     return win
@@ -1414,19 +1476,36 @@ local function attach_current(force, operation)
     local old_win, old_tab = state.win, state.tab
     if valid_window(old_win) then
         save_view()
-        local closed, close_err = close_owned_window(old_win)
-        if not closed then
-            -- Keep ownership when cleanup fails. Creating another split would
-            -- leave two sidebars and make a later retry unsafe.
-            return false, "failed to close previous sidebar window: " .. tostring(close_err)
-        end
+        capture_width()
     end
-    state.win, state.tab = nil, nil
-    local win, err = create_window(false)
-    if not win then
-        state.win, state.tab = old_win, old_tab
-        stop_polling()
-        return false, err
+    -- Keep existing splits in place: removing one from a terminal tab
+    -- resizes its PTY even while that tab is in the background.
+    local win = state.windows[tab]
+    if not valid_window(win) then
+        local err
+        win, err = create_window(false)
+        if not win then
+            state.win, state.tab = old_win, old_tab
+            stop_polling()
+            return false, err
+        end
+    else
+        local sidebar_buf = get_buffer()
+        if vim.api.nvim_win_get_buf(win) ~= sidebar_buf then
+            local ok, err = pcall(vim.api.nvim_win_set_buf, win, sidebar_buf)
+            if not ok then
+                return false, "failed to restore sidebar buffer: " .. tostring(err)
+            end
+        end
+        local width = preferred_split_width()
+        if state.width and vim.api.nvim_win_get_width(win) ~= width then
+            local ok, err = pcall(vim.api.nvim_win_set_width, win, width)
+            if not ok then
+                report_error(err)
+            end
+        end
+        state.win, state.tab = win, tab
+        state.window_width, state.window_columns = vim.api.nvim_win_get_width(win), vim.o.columns
     end
     if state.snapshot then
         local committed, render_err = commit(state.snapshot, true)
@@ -1527,7 +1606,7 @@ local function run_action(start, switch)
                 vim.schedule(token.refresh_after_action)
             end
             if refresh and token.refresh_terminals then
-                queue_terminal_refresh(token.refresh_workloads)
+                queue_terminal_refresh(token.refresh_workloads, token.refresh_marks)
             end
         end
     end
@@ -2386,12 +2465,11 @@ local function close_sidebar()
         return false, "failed to close sidebar help"
     end
     stop_polling()
-    if valid_window(state.win) then
-        local closed, err = close_owned_window(state.win)
-        if not closed then
-            sync_attention()
-            return false, "failed to close sidebar window: " .. tostring(err)
-        end
+    local closed, err = close_owned_windows()
+    if not closed then
+        start_polling()
+        sync_attention()
+        return false, "failed to close sidebar window: " .. tostring(err)
     end
     state.open = false
     state.instance, state.pending_action = nil, nil
@@ -2564,6 +2642,7 @@ function M.refresh(workloads)
         if workloads ~= false then
             state.refresh_token.refresh_terminals = true
             state.refresh_token.refresh_workloads = true
+            state.refresh_token.refresh_marks = true
         end
         return true
     end
@@ -2583,27 +2662,20 @@ local function suspend_transient()
         return false, "failed to close sidebar help"
     end
     stop_polling()
-    local old_win = state.win
-    if valid_window(old_win) then
-        local editing_win = old_win == vim.api.nvim_get_current_win()
-            and editor.editing_window(state.tab)
-        save_view()
-        local closed, err = close_owned_window(old_win)
-        if not closed then
-            -- Keep the owned window attached so a failed transition does not
-            -- cause resume to create a duplicate split. Polling must also
-            -- remain active because the owner is still visible.
-            if valid_window(old_win) then
-                start_polling()
-                sync_attention()
-            end
-            return false, "failed to suspend sidebar window: " .. tostring(err)
-        end
-        if valid_window(editing_win) then
-            local focused, focus_err = pcall(vim.api.nvim_set_current_win, editing_win)
-            if not focused then
-                report_error(focus_err)
-            end
+    local editing_win = state.win == vim.api.nvim_get_current_win()
+        and editor.editing_window(state.tab)
+    save_view()
+    local closed, err = close_owned_windows()
+    if not closed then
+        -- Keep the active attachment and polling on a failed transition.
+        start_polling()
+        sync_attention()
+        return false, "failed to suspend sidebar window: " .. tostring(err)
+    end
+    if valid_window(editing_win) then
+        local focused, focus_err = pcall(vim.api.nvim_set_current_win, editing_win)
+        if not focused then
+            report_error(focus_err)
         end
     end
     state.win, state.tab = nil, nil
@@ -2634,6 +2706,7 @@ local function owned_window_closed(win)
     end
     save_view()
     capture_width()
+    state.windows[state.tab] = nil
     state.win, state.tab = nil, nil
     state.window_lost = true
     stop_polling()
@@ -2644,17 +2717,17 @@ local function owned_window_closed(win)
             return
         end
         state.window_lost = false
-        state.open = false
-        state.instance, state.pending_action = nil, nil
-        help.close()
+        local closed, err = close_sidebar()
+        if not closed then
+            report_error(err)
+        end
     end)
 end
 
 local function close_sidebar_only_tab(tab, sidebar_win)
     if
         not state.open
-        or state.tab ~= tab
-        or state.win ~= sidebar_win
+        or state.windows[tab] ~= sidebar_win
         or editor.is_transient_ui_suspended()
         or not vim.api.nvim_tabpage_is_valid(tab)
         or not valid_window(sidebar_win)
@@ -2761,9 +2834,17 @@ local function follow_current_tab()
             return
         end
         state.window_lost = false
+        local tab = vim.api.nvim_get_current_tabpage()
         local content_win = vim.api.nvim_get_current_win()
+        if tab ~= state.tab and state.windows[tab] == content_win then
+            content_win = editor.editing_window(tab)
+        end
         local attached, attach_err = attach_current()
-        if attached and valid_window(content_win) and content_win ~= state.win then
+        if
+            attached
+            and valid_window(content_win)
+            and content_win ~= vim.api.nvim_get_current_win()
+        then
             pcall(vim.api.nvim_set_current_win, content_win)
         elseif attach_err then
             report_error(attach_err)
@@ -2807,7 +2888,14 @@ vim.api.nvim_create_autocmd("User", {
 })
 vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
-    -- ViewChanged also fires for ordinary new output; do not inventory on it.
+    pattern = "SessTerminalWorkloadChanged",
+    callback = function()
+        queue_terminal_refresh(true)
+    end,
+})
+vim.api.nvim_create_autocmd("User", {
+    group = sidebar_group,
+    -- Ordinary output can change agent status, but does not invalidate inventory or marks.
     pattern = {
         "SessTerminalViewChanged",
         "SessAgentCompletionSeen",
@@ -2821,24 +2909,25 @@ vim.api.nvim_create_autocmd("WinClosed", {
     group = sidebar_group,
     callback = function(args)
         local win = tonumber(args.match)
-        if not win then
+        if not win or state.closing_window then
             return
         end
         if win == state.win then
             owned_window_closed(win)
-        elseif
-            state.open
-            and state.tab
-            and valid_window(win)
-            and not editor.is_transient_ui_suspended()
-            and vim.api.nvim_win_get_tabpage(win) == state.tab
-        then
-            capture_width()
-            local tab, sidebar_win = state.tab, state.win
-            -- WinClosed runs before Neovim removes the closing window.
-            vim.schedule(function()
-                close_sidebar_only_tab(tab, sidebar_win)
-            end)
+        elseif state.open and valid_window(win) and not editor.is_transient_ui_suspended() then
+            local tab = vim.api.nvim_win_get_tabpage(win)
+            local sidebar_win = state.windows[tab]
+            if win == sidebar_win then
+                state.windows[tab] = nil
+            elseif sidebar_win then
+                if tab == state.tab then
+                    capture_width()
+                end
+                -- WinClosed runs before Neovim removes the closing window.
+                vim.schedule(function()
+                    close_sidebar_only_tab(tab, sidebar_win)
+                end)
+            end
         end
     end,
 })
@@ -2850,20 +2939,13 @@ vim.api.nvim_create_autocmd("BufWipeout", {
             state.cleanup_in_progress = true
             state.buf = nil
             if state.open and not state.closing_window then
-                local win = state.win
-                local closed, close_err = true, nil
-                if valid_window(win) then
-                    state.closing_window = true
-                    closed, close_err = close_window(win)
-                    state.closing_window = false
-                    if not closed then
-                        state.cleanup_in_progress = false
-                        report_error(
-                            "failed to close sidebar window after buffer wipe: "
-                                .. tostring(close_err)
-                        )
-                        return
-                    end
+                local closed, close_err = close_owned_windows()
+                if not closed then
+                    state.cleanup_in_progress = false
+                    report_error(
+                        "failed to close sidebar window after buffer wipe: " .. tostring(close_err)
+                    )
+                    return
                 end
                 state.open, state.win, state.tab = false, nil, nil
                 state.instance, state.pending_action = nil, nil

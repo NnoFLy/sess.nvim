@@ -405,10 +405,13 @@ and invalidate late callbacks on close/reopen. Mutations remain
 API/lifecycle-owned. Shared mark assignment
 and safe-unload confirmation adapters accept an optional owner-liveness check
 before accepting prompt results. `ui/sidebar_help.lua` owns only the temporary
-native scrollable help window and origin-focus restoration. Sidebar transient
-suspension dismisses help and removes its split before captures/layout changes;
-resume reattaches the logically open view after committed or rolled-back
-operations. Persistent terminal views suppress window autocmds during creation.
+native scrollable help window and origin-focus restoration. The sidebar shares
+one buffer across its splits in visited tabs. Keeping those splits in place
+prevents tab changes from resizing terminal PTYs. Transient suspension
+dismisses help and removes all sidebar splits before captures or layout changes.
+After commit or rollback, resume reattaches the sidebar in the current tab if
+still open.
+Persistent terminal views suppress window autocmds during creation.
 After a view opens, the sidebar follows the new tab when it is current and
 requests a fresh active snapshot. The existing managed-pane watcher also
 requests a sidebar refresh when it observes a new buffer revision, pane title,

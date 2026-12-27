@@ -137,7 +137,33 @@ queries[1].finish(first)
 wait_for(function()
     return row(2).value.reported_directory == first
 end)
-assert(row_text(2):find(first, 1, true), row_text(2))
+local function has_dimmed_path(text, highlights, path)
+    return vim.iter(highlights):any(function(span)
+        local start_col, end_col = unpack(span[1])
+        return span[2] == "Comment" and text:sub(start_col + 1, end_col) == path
+    end)
+end
+
+local first_text, first_highlights = row(2).display()
+assert(first_text:find(first, 1, true), first_text)
+assert(first_text:find("●", 1, true) and not first_text:find("running", 1, true), first_text)
+assert(
+    has_dimmed_path(first_text, first_highlights, first),
+    "running terminal path should be dimmed"
+)
+local idle_render = require("telescope._extensions.sess.result_display").columns({
+    {
+        name = "shell",
+        reported_directory = first,
+        workload = { state = "idle", highlight = "Comment" },
+    },
+}, { available_width = 80, highlights = { cwd = "Directory" } })
+local idle_text, idle_highlights = idle_render(1)()
+assert(idle_text:find("○", 1, true) and not idle_text:find("idle", 1, true), idle_text)
+assert(
+    has_dimmed_path(idle_text, idle_highlights, first),
+    "idle terminal path should also be dimmed"
+)
 assert(not row_text(2):find("tmux", 1, true), row_text(2))
 assert(row_text(2):find("manual label", 1, true))
 local function details()
@@ -158,6 +184,14 @@ assert(details():find("<C-r>", 1, true))
 fixture.equal(session.metadata.cwd, row(2).search_fields.cwd)
 local result = picker.options.on_input_filter_cb("manual")
 fixture.equal(nil, result.updated_finder)
+fixture.equal(1, listings)
+fixture.equal(1, #queries)
+
+-- Screen/output updates must not restart inventory or directory queries.
+local existing_finder = picker.finder
+vim.api.nvim_exec_autocmds("User", { pattern = "SessTerminalViewChanged" })
+flush()
+assert(picker.finder == existing_finder)
 fixture.equal(1, listings)
 fixture.equal(1, #queries)
 
@@ -245,7 +279,10 @@ wait_for(function()
 end)
 fixture.equal(1, listings)
 fixture.equal(1, agent_scans)
-assert(row_text(2):find("needs input", 1, true))
+local agent_text = row_text(2)
+assert(agent_text:find("󰚩", 1, true) and agent_text:find("!", 1, true), agent_text)
+assert(not agent_text:find("needs input", 1, true), agent_text)
+assert(details():find("Agent status: needs input", 1, true))
 fixture.equal(row_id, selected.value.id)
 
 -- A workload event coalesced behind an agent-status event must still relist.
@@ -254,7 +291,7 @@ local old_terminal = persistent.terminal
 persistent = vim.deepcopy(persistent)
 persistent.terminal.pid = old_pid + 1
 event("SessAgentProgramStatusChanged")
-event("SessTerminalViewChanged")
+event("SessTerminalWorkloadChanged")
 wait_for(function()
     return row(2).value.data.terminal.pid == old_pid + 1
 end)
@@ -285,7 +322,7 @@ fixture.equal(2, listings)
 fixture.equal(6, #queries)
 
 -- Closing cancels both the outstanding directory request and queued relisting.
-event("SessTerminalViewChanged")
+event("SessTerminalWorkloadChanged")
 local scans_before_close = agent_scans
 vim.api.nvim_exec_autocmds("BufHidden", { buffer = picker.prompt_bufnr })
 assert(queries[6].cancelled)

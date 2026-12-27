@@ -134,8 +134,14 @@ local steps = coroutine.create(function()
     assert(results(picker):match("2m"), results(picker))
     local before_finder, before_manager, before_listings = picker.finder, picker.manager, listings
     local before_probes, before_preview_request = probes, picker._sess_preview_request
+    local result_display = require("telescope._extensions.sess.result_display")
+    local columns = result_display.columns
+    result_display.columns = function()
+        error("clock refit the result columns")
+    end
     now = now + 60000
     subscriber(now)
+    result_display.columns = columns
     assert(picker.finder == before_finder and picker.manager == before_manager)
     assert(selected(picker) == tied and results(picker):match("3m"), results(picker))
     assert(listings == before_listings, "clock relisted live agents")

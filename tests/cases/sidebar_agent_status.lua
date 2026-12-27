@@ -85,6 +85,7 @@ local function status_part(row)
         column = column + display.display_width(part.text)
     end
 end
+assert(expanded[3].display:find(icons.agent, 1, true))
 local _, column = status_part(expanded[2])
 for index, agent in ipairs({
     agents[1],
@@ -116,7 +117,8 @@ local retimed, has_labels =
 assert(retimed and not has_labels and not retimed[1].attention_age_index)
 assert(retimed[1].display:find("optional", 1, true))
 assert(not retimed[1].display:find("10m", 1, true))
-opts.available_width = 43
+assert(aged[5].display_parts[aged[5].attention_age_index].text:find("9m", 1, true))
+opts.available_width = 45
 local medium = build(opts)
 assert(medium[5].display:find("very long name", 1, true))
 assert(medium[5].display:find("optional", 1, true))

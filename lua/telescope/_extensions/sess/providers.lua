@@ -11,6 +11,7 @@ local agent_status = require("sess.ui.agent_status")
 local attention = require("sess.ui.attention")
 local attention_clock = require("sess.ui.attention_clock")
 local workload = require("sess.ui.workload_status")
+local activity = require("sess.terminal.activity")
 
 local function label(session)
     return session.metadata.name .. " · " .. session.metadata.cwd
@@ -123,8 +124,8 @@ local providers = {
                 },
                 entry,
                 {
-                    name = entry.kind == "builtin" and name:match("^term://.*//%d+:(.+)$") or name,
-                    owner = owner.metadata.name,
+                    name = association and association.agent.name or workload.process_name(entry),
+                    terminal_icon_kind = workload.icon_kind(entry),
                     reported_directory = directory,
                     agent = association and association.agent,
                     group = grouped and (completed and "Completed" or "Live"),
@@ -397,24 +398,28 @@ function M.worktree_finder(repo, prompt, status, search_options, display_options
     return finder
 end
 
-local function list(provider, ...)
+local function list(provider, previous, ...)
     local called, ok, err, entries, diagnostics = pcall(provider.list, ...)
     if not called then
         err, ok, entries = ok, false, nil
     end
-    log.diagnostics(diagnostics)
-    if not ok then
+    if not previous or not vim.deep_equal(previous.diagnostics, diagnostics) then
+        log.diagnostics(diagnostics)
+    end
+    if not ok and (not previous or previous.ok or previous.error ~= err) then
         log.error(err)
     end
     return {
         entries = entries or {},
         ok = ok,
+        error = err,
+        diagnostics = diagnostics,
         warnings = #(diagnostics or {}) > 0,
     }
 end
 
-function M.agent_listing()
-    return list(providers.agent)
+function M.agent_listing(previous)
+    return list(providers.agent, previous, previous and { cache = true } or nil)
 end
 
 -- Index verified incarnations once per listing, never by display fields. An
@@ -433,13 +438,16 @@ function M.associate_terminals(listing, agents)
             by_identity[id] = by_identity[id] == nil and entry or false
         end
     end
-    listing.associations = {}
+    local associations = {}
     for _, entry in ipairs(listing.entries) do
         if not entry.terminal or entry.terminal.running ~= false then
             local id = terminal_identity(entry)
-            listing.associations[entry] = id and by_identity[id] or nil
+            associations[entry] = id and by_identity[id] or nil
         end
     end
+    local changed = not vim.deep_equal(listing.associations, associations)
+    listing.associations = associations
+    return changed
 end
 
 function M.update_builtin_directories(listing, buf)
@@ -457,11 +465,25 @@ function M.update_builtin_directories(listing, buf)
     return changed
 end
 
+function M.update_terminal_activity(listing)
+    local changed = false
+    for _, entry in ipairs(listing.entries) do
+        local status = { idle = activity.is_idle(entry), name = workload.process_name(entry) }
+        if not vim.deep_equal(status, listing.activity[entry]) then
+            listing.activity[entry] = status
+            changed = true
+        end
+    end
+    return changed
+end
+
 function M.terminal_listing(on_change, options)
-    local listing = list(providers.term, options)
+    local listing = list(providers.term, nil, options)
     listing.show_completed = options and options.completed
     listing.directories = {}
+    listing.activity = {}
     M.update_builtin_directories(listing)
+    M.update_terminal_activity(listing)
     local requests = {}
     local cancelled = false
     local function query_tmux_directory(entry)
@@ -503,6 +525,17 @@ function M.terminal_listing(on_change, options)
             on_change()
         end
     end
+    function listing.refresh_tmux_directory(owner, id)
+        for _, entry in ipairs(listing.entries) do
+            if
+                entry.kind == "persistent"
+                and entry.terminal.owner == owner
+                and entry.terminal.id == id
+            then
+                return listing.refresh_directory(entry)
+            end
+        end
+    end
     local function cancel_listing()
         cancelled = true
         for _, request in pairs(requests) do
@@ -526,7 +559,7 @@ function M.finder(key, display_options, search_options, listing, attention_only)
     for _, field in ipairs(provider.filters) do
         fields[field == "path" and "cwd" or field] = true
     end
-    local items, columns, ordered = {}, {}, {}
+    local items, columns, ordered, terminal_ids = {}, {}, {}, {}
     for _, entry in ipairs(entries) do
         local item = provider.entry(
             entry,
@@ -537,6 +570,9 @@ function M.finder(key, display_options, search_options, listing, attention_only)
         if item then
             items[entry], columns[entry] = item, item.columns
             ordered[#ordered + 1] = item
+            if key == "term" then
+                terminal_ids[item.id] = true
+            end
         end
     end
     if key == "ws" then
@@ -548,16 +584,17 @@ function M.finder(key, display_options, search_options, listing, attention_only)
             return item.data
         end, ordered)
     end
-    local group_for, indent, group_warnings
+    local group_for, indent, group_warnings, group_count
     if workspace_groups.enabled(key) and next(items) then
-        group_for, indent, group_warnings = workspace_groups.for_sessions(display_options)
+        group_for, indent, group_warnings, group_count =
+            workspace_groups.for_sessions(display_options)
     end
     local options = vim.tbl_extend("force", {}, display_options or {})
     if key == "agent" or key == "term" then
         options.attention_now = options.attention_now or attention_clock.now()
     end
     local display = result_display.columns(columns, options, indent)
-    local ages, rank = {}, 0
+    local now, ages, labels, rank = options.attention_now, {}, {}, 0
     local finder = finders.new_table({
         results = entries,
         entry_maker = function(entry)
@@ -567,12 +604,20 @@ function M.finder(key, display_options, search_options, listing, attention_only)
             end
             rank = rank + 1
             local function render()
-                local content, age = display(entry)
+                local content, age = display(entry, now)
                 ages[entry] = age
+                labels[entry] = agent_status.age_label(item.columns.agent, now)
                 if type(content) == "function" then
                     return content()
                 end
                 return content
+            end
+            local group = group_for and group_for(entry.session.id)
+            local section
+            if item.columns.group == "Live" then
+                section = 1
+            elseif item.columns.group == "Completed" then
+                section = 2
             end
             return {
                 value = {
@@ -584,33 +629,40 @@ function M.finder(key, display_options, search_options, listing, attention_only)
                 },
                 display = options.attention_now and render or display(entry),
                 attention_rank = attention_only and rank or nil,
-                terminal_group = item.columns.group == "Live" and 1
-                    or item.columns.group == "Completed" and 2
-                    or nil,
+                terminal_group = section,
+                terminal_sort_rank = section
+                    and ((section - 1) * (group_count or 1) + (group and group.rank or 1)),
                 ordinal = item.ordinal,
                 search_fields = item.fields,
                 provider_fields = fields,
-                workspace_group = group_for and group_for(entry.session.id),
+                workspace_group = group,
             }
         end,
     })
     if options.attention_now then
-        -- Swap only the presentation closure; Telescope keeps the same finder,
-        -- entries, scores, selection, and preview while the clock advances.
-        finder._sess_attention_render = function(now)
-            if now ~= options.attention_now then
-                options.attention_now = now
-                display = result_display.columns(columns, options, indent)
-            end
+        -- Keep the fitted columns and skip formatting rows whose clock label
+        -- hasn't changed, including on prompt completion and scrolling.
+        finder._sess_attention_render = function(timestamp)
+            now = timestamp
         end
         finder._sess_attention_age = function(result)
             local entry = key == "agent" and result.value.agent_entry or result.value.data
-            if columns[entry] then
-                local _, age = display(entry)
-                return age, ages[entry]
+            local item = columns[entry]
+            if not item then
+                return
             end
+            local label = agent_status.age_label(item.agent, now)
+            if label == labels[entry] then
+                return ages[entry], ages[entry]
+            end
+            local _, age = display(entry, now)
+            if age == ages[entry] then
+                labels[entry] = label
+            end
+            return age, ages[entry]
         end
     end
+    finder._sess_terminal_ids = key == "term" and terminal_ids or nil
     finder._sess_attention_empty = attention_only and #entries == 0 and listing.ok
     finder._sess_listing = not listing.ok and "Listing failed"
         or (group_warnings or listing.warnings) and "Listing warnings"

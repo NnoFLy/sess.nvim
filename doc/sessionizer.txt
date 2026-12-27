@@ -694,8 +694,9 @@ apply. Scratch buffers, terminal jobs and buffers with a destructive
 'bufhidden' value stay loaded when their splits close.
 
 Sidebar and help windows are temporary. Sess excludes them from saved
-sessions, live layouts, focus restoration and resource cleanup. The sidebar
-follows the current tab without leaving a window in a background tab.
+sessions, live layouts, focus restoration and resource cleanup. While open,
+the sidebar keeps its split in visited tabs so switching tabs does not resize
+their terminals. Closing the sidebar removes its splits from all tabs.
 Closing the last editing window closes a sidebar-only tab, including when
 any display-only floats can be hidden without losing their buffers. In the
 final tab, Sess opens a blank editing window. The sidebar survives session
@@ -1237,10 +1238,12 @@ the last window deletes the terminal buffer without quitting Neovim. Tmux
 keeps the result and history of explicit commands and resumed agent panes
 until removed. The default terminal list is live-only. Show completed adds
 verified retained persistent results separately; ended built-in jobs have
-no retained result. The workload is running, `exit N`, `signal N`, or
-`completed (result unavailable)`. An unavailable result is not a successful
-exit. View state (attached, detached, scrollback or history) is separate,
-as is agent status: a finished turn does not imply a process exit.
+no retained result. Terminal rows show icons for running (●), an idle shell
+(○), successful exit (◇), failure or signal (!), and unavailable result (?).
+Rows show the icon, foreground process (the shell when idle), status icon,
+then the dimmed path. Inspect shows the full workload result and view state
+(attached, detached, scrollback or history). Agent rows use an agent icon in
+place of the terminal icon. A finished agent turn does not imply a process exit.
 
 Contextual help lists the supported actions. Focus or Focus/Attach opens a
 live selection. Inspect reads metadata, not terminal output. Browse output
@@ -1831,10 +1834,12 @@ api.terminal.remove(entry [, confirm]) -> ok, err, nil, diagnostics
     rechecked under the creation lock. Check diagnostics as well as err for
     any partial effects.
 
-api.agent.list_live() -> ok, err, entries, diagnostics
+api.agent.list_live([options]) -> ok, err, entries, diagnostics
 api.agent.live_available(entry) -> ok, err
 api.agent.focus_live(entry) -> ok, err, agent, diagnostics
-    List and recheck live terminal-agent entries without focusing. Focus
+    List and recheck live terminal-agent entries without focusing. Pass
+    { cache = true } to list_live for background display refreshes that can
+    reuse short-lived observations; by default it probes fresh. Focus
     revalidates the live target and loads its owning session if necessary.
     If the job exits during loading, an already-committed session load is
     not undone. For attention cycling, pass expected_attention = true on a

@@ -230,6 +230,9 @@ local function display_name(tab, win, buf, session, terminal)
         agent, status, seen = terminal.name, terminal.status, terminal.seen
     end
     local custom = tab_name.get(tab)
+    if agent and opts.terminal_icons_enabled() then
+        agent = icons.agent .. " " .. agent
+    end
     return custom or agent or tab_name.for_buffer(buf, session and session.metadata.cwd),
         status,
         seen

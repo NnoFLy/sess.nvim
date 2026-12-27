@@ -117,20 +117,39 @@ local terminal_job = vim.fn.jobstart({
 }, { term = true, cwd = first_dir })
 assert(terminal_job > 0)
 assert(vim.wait(1000, function()
-    local _, terminal_row = row("3:  ./")
-    return terminal_row and terminal_row:find("running  attached", 1, true) ~= nil
+    local _, terminal_row = row("3:  sh")
+    return terminal_row
+        and terminal_row:find("●", 1, true) ~= nil
+        and terminal_row:find("running", 1, true) == nil
+        and terminal_row:find("attached", 1, true) == nil
 end))
-assert(not row("Built-in terminal"), "an existing terminal tab must not get a duplicate row")
+fixture.equal(1, count_rows(" sh")) -- An existing terminal tab must not get a duplicate row.
 fixture.equal(" ./", tabline.tab_name(terminal_tab))
 local supports_directory = vim.fn.exists("##TermRequest") == 1
 vim.fn.chansend(terminal_job, "report a different directory with the same basename\n")
 if supports_directory then
-    wait_row("3:  ./  /elsewhere/one")
+    local line, text = wait_row("3:  sh  ●  /elsewhere/one")
+    local ns = vim.api.nvim_get_namespaces()["sess-sidebar"]
+    assert(
+        vim.iter(
+            vim.api.nvim_buf_get_extmarks(
+                buf,
+                ns,
+                { line - 1, 0 },
+                { line - 1, -1 },
+                { details = true }
+            )
+        ):any(function(mark)
+            return mark[4].hl_group == "Comment"
+                and vim.trim(text:sub(mark[3] + 1, mark[4].end_col)) == "/elsewhere/one"
+        end),
+        "running terminal path should be dimmed"
+    )
 end
 vim.fn.chansend(terminal_job, "report launch directory\n")
 if supports_directory then
     assert(vim.wait(1000, function()
-        local _, launch_row = row("3:  ./")
+        local _, launch_row = row("3:  sh")
         return launch_row and not launch_row:find("/elsewhere/one", 1, true)
     end))
 end
@@ -140,7 +159,7 @@ fixture.equal("Build %%#Demo#", tabline.label(terminal_tab))
 if supports_directory then
     local cwd = vim.fn.getcwd()
     vim.fn.chansend(terminal_job, "report\n")
-    wait_row("3: Build %#Demo#  /hint dir")
+    wait_row("3: Build %#Demo#  ●  /hint dir")
     assert(vim.wait(1000, function()
         return act("i", "3: Build %#Demo#")
     end))
@@ -152,7 +171,7 @@ if supports_directory then
 end
 rename("3: Build %#Demo#", "Build tab")
 if supports_directory then
-    wait_row("3: Build tab  /hint dir")
+    wait_row("3: Build tab  ●  /hint dir")
 end
 fixture.equal("Build tab", tabline.tab_name(terminal_tab))
 rename("3: Build tab", "")
@@ -166,9 +185,11 @@ assert(api.agent.register(one.id, {
 vim.cmd("tab sbuffer " .. terminal_buf)
 local duplicate_tab = vim.api.nvim_get_current_tabpage()
 assert(sidebar.refresh())
-local _, terminal_row = wait_row("3: build-agent")
-local _, duplicate_row = wait_row("4: build-agent")
-assert(terminal_row:find("working", 1, true) and duplicate_row:find("working", 1, true))
+local agent_label, duplicate_label = "3: 󰚩 build-agent", "4: 󰚩 build-agent"
+local _, terminal_row = wait_row(agent_label)
+local _, duplicate_row = wait_row(duplicate_label)
+assert(terminal_row:find("  ●", 1, true) and duplicate_row:find("  ●", 1, true))
+assert(not terminal_row:find("working", 1, true))
 if supports_directory then
     assert(terminal_row:find("  /hint dir", 1, true) and duplicate_row:find("  /hint dir", 1, true))
 end
@@ -184,8 +205,8 @@ api.agent._focus_in_window = function(target, id, win, identity)
     fixture.equal(editor.editing_window(duplicate_tab), win)
     return reject(target, id, identity)
 end
-assert(not act("i", "4: build-agent"))
-assert(act("<C-o>", "4: build-agent"))
+assert(not act("i", duplicate_label))
+assert(act("<C-o>", duplicate_label))
 fixture.equal(terminal_tab, vim.api.nvim_get_current_tabpage())
 fixture.equal(2, #checked)
 for _, entry in ipairs(checked) do
@@ -195,14 +216,14 @@ for _, entry in ipairs(checked) do
 end
 api.agent.explain, api.agent._focus_in_window = original_explain, original_focus
 assert(vim.wait(1000, function()
-    return act("<C-o>", "4: build-agent")
+    return act("<C-o>", duplicate_label)
 end))
 fixture.equal(duplicate_tab, vim.api.nvim_get_current_tabpage())
 assert(vim.wait(1000, function()
-    return act("<C-o>", "3: build-agent")
+    return act("<C-o>", agent_label)
 end))
 fixture.equal(terminal_tab, vim.api.nvim_get_current_tabpage())
-wait_row("4: build-agent")
+wait_row(duplicate_label)
 local terminal_win = editor.editing_window(terminal_tab)
 assert(api.agent.unregister(one.id, "build-agent"))
 assert(api.agent.register(one.id, {
@@ -218,7 +239,7 @@ local file_split = vim.api.nvim_get_current_win()
 assert(sidebar.refresh())
 wait_row("3: one.lua")
 wait_row("4: Build %#Demo#")
-assert(not row("4: build-agent"))
+assert(not row(duplicate_label))
 assert(act("<C-o>", "build-agent"))
 fixture.equal(terminal_win, vim.api.nvim_get_current_win())
 vim.api.nvim_win_close(file_split, false)
@@ -250,12 +271,12 @@ assert(api.agent.register(one.id, {
     winid = agent_window,
 }))
 assert(sidebar.refresh())
-local _, agent_tab = wait_row("2: helper")
+local _, agent_tab = wait_row("2: 󰚩 helper")
 assert(agent_tab:find("working", 1, true))
 wait_row("1: two.lua")
 fixture.equal(1, count_rows("helper"))
 assert(not row("agents:"))
-rename("2: helper", malicious_name)
+rename("2: 󰚩 helper", malicious_name)
 assert(api.session.save())
 
 local created, create_err, two = api.session.create(second_dir, { name = "second session" })

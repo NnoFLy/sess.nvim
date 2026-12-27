@@ -136,10 +136,10 @@ fixture.equal(1, mark_warnings)
 -- Output arriving during a snapshot should cause exactly one follow-up.
 local requests = 0
 local cancelled = false
-local complete_snapshot
-api.active.snapshot_async = function(done)
+local complete_snapshot, refresh_options
+api.active.snapshot_async = function(done, options)
     requests = requests + 1
-    complete_snapshot = done
+    complete_snapshot, refresh_options = done, options
     return function()
         cancelled = true
     end
@@ -162,5 +162,14 @@ assert(vim.wait(1000, function()
     return requests >= 2
 end))
 fixture.equal(2, requests)
+fixture.equal(false, refresh_options.marks, "terminal output must not rescan marks")
+
+-- A public refresh queued behind a terminal refresh still reloads marks.
+assert(sidebar.refresh())
+complete_snapshot(api.active.initial_snapshot())
+assert(vim.wait(1000, function()
+    return requests == 3
+end))
+fixture.equal(true, refresh_options.marks)
 complete_snapshot(api.active.initial_snapshot())
 api.active.snapshot_async = snapshot_async

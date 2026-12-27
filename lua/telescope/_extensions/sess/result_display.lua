@@ -3,6 +3,7 @@ local icons = require("sess.ui.icons")
 local layout = require("telescope._extensions.sess.layout")
 local rows = require("sess.ui.rows")
 local agent_status = require("sess.ui.agent_status")
+local workload_status = require("sess.ui.workload_status")
 
 local M = {}
 
@@ -67,17 +68,18 @@ function M.columns(items, options, prefix)
     for key, item in pairs(items) do
         local name = vim.fn.strtrans(item.name)
         group_width = math.max(group_width, display.display_width(item.group or ""))
-        if item.workload and not item.agent then
-            workload_width = math.max(workload_width, display.display_width(item.workload.text))
+        local workload_marker = item.workload and workload_status.marker(item.workload, symbols)
+        if workload_marker and not item.agent then
+            workload_width = math.max(workload_width, display.display_width(workload_marker))
         end
         local owner = item.owner and vim.fn.strtrans(item.owner) or ""
         local status, compact
         if item.agent then
-            status = agent_status.parts(item.agent, options)
             compact = agent_status.parts(
                 item.agent,
                 vim.tbl_extend("force", options, { style = "compact" })
             )
+            status = item.workload and compact or agent_status.parts(item.agent, options)
             max_status = math.max(max_status, display.display_width(status[1].text))
             compact_status = math.max(compact_status, display.display_width(compact[1].text))
         end
@@ -89,7 +91,10 @@ function M.columns(items, options, prefix)
         end
         context = vim.fn.strtrans(context)
         local detail = vim.fn.strtrans(item.detail or "")
-        local marker = symbols.state[item.state] or ""
+        local marker = item.agent and symbols.agent
+            or symbols.terminal[item.terminal_icon_kind]
+            or symbols.state[item.state]
+            or ""
         local metadata
         if item.workspace then
             pin_width = display.display_width(symbols.metadata.pinned)
@@ -112,6 +117,7 @@ function M.columns(items, options, prefix)
             compact = compact,
             metadata = metadata,
             marker = marker,
+            workload_marker = workload_marker,
         }
     end
 
@@ -141,17 +147,16 @@ function M.columns(items, options, prefix)
     end
     -- Agent status gets priority. Then reserve space for process results on
     -- other rows, provided there's still room to distinguish identities.
-    if workload_width > 0 then
-        local wanted = content_width >= workload_width + 20 and workload_width
-            or math.min(workload_width, 10)
-        if content_width >= wanted + 10 then
-            content_width = content_width - wanted - 2
-        end
+    if workload_width > 0 and content_width >= workload_width + 10 then
+        content_width = content_width - workload_width - 2
     end
     local name_width =
         math.min(max_name, math.max(16, math.floor(content_width / 2)), content_width)
     if max_status > 0 and max_owner > 0 then
-        name_width = math.min(name_width, math.max(1, content_width - math.min(4, max_owner) - 2))
+        name_width = math.min(
+            name_width,
+            math.max(math.min(4, max_name), content_width - math.min(4, max_owner) - 2)
+        )
     end
     local width_after_name = content_width - name_width
     local detail_width = max_detail + 2 > width_after_name and 0 or max_detail
@@ -175,9 +180,9 @@ function M.columns(items, options, prefix)
         name_width = math.min(max_name, content_width - trailing_width)
     end
 
-    return function(key)
+    return function(key, attention_now)
         local item, value = items[key], formatted[key]
-        local parts, age = {}, nil
+        local parts, age, elapsed, elapsed_index = {}, nil, nil, nil
         local function add(text, highlight)
             parts[#parts + 1] = { text = text, highlight = highlight }
         end
@@ -195,7 +200,9 @@ function M.columns(items, options, prefix)
             )
         end
         if marker_width > 0 then
-            add(pad(value.marker, marker_width) .. " ", highlights[item.state])
+            local marker_hl = (item.agent or item.terminal_icon_kind) and highlights.name
+                or highlights[item.state]
+            add(pad(value.marker, marker_width) .. " ", marker_hl)
         end
         local name = display.truncate_middle(value.name, name_width, ellipsis)
         local show_context = context_width > 0 and value.context ~= ""
@@ -246,26 +253,30 @@ function M.columns(items, options, prefix)
             local status = use_compact and value.compact[1] or value.status[1]
             add("  ")
             add(status.text, status.highlight)
-            local elapsed = not use_compact and value.status[2]
-            if elapsed then
-                local remaining = width + prefix_width
-                for _, part in ipairs(parts) do
-                    remaining = remaining - display.display_width(part.text)
+            if not use_compact then
+                if
+                    not item.workload
+                    and attention_now
+                    and attention_now ~= options.attention_now
+                then
+                    elapsed = agent_status.parts(
+                        item.agent,
+                        vim.tbl_extend("force", options, { attention_now = attention_now })
+                    )[2]
+                else
+                    elapsed = value.status[2]
                 end
-                if display.display_width(elapsed.text) <= remaining then
-                    add(elapsed.text, elapsed.highlight)
-                    age = elapsed.text
-                end
+                elapsed_index = #parts + 1
             end
         end
-        if item.workload and not show_status then
+        if value.workload_marker and not show_status then
             local remaining = width + prefix_width - 2
             for _, part in ipairs(parts) do
                 remaining = remaining - display.display_width(part.text)
             end
-            if display.display_width(item.workload.text) <= remaining then
+            if display.display_width(value.workload_marker) <= remaining then
                 add("  ")
-                add(item.workload.text, item.workload.highlight)
+                add(value.workload_marker, item.workload.highlight)
             end
         end
         if item.reported_directory then
@@ -277,8 +288,19 @@ function M.columns(items, options, prefix)
                 end
                 if remaining >= math.min(8, display.display_width(directory)) then
                     add("  ")
-                    add(display.truncate_middle(directory, remaining, ellipsis), highlights.cwd)
+                    add(display.truncate_middle(directory, remaining, ellipsis), "Comment")
                 end
+            end
+        end
+        -- Elapsed time is optional; do not let it crowd out the directory.
+        if elapsed then
+            local remaining = width + prefix_width
+            for _, part in ipairs(parts) do
+                remaining = remaining - display.display_width(part.text)
+            end
+            if display.display_width(elapsed.text) <= remaining then
+                table.insert(parts, elapsed_index, elapsed)
+                age = elapsed.text
             end
         end
         local text = table.concat(vim.tbl_map(function(part)

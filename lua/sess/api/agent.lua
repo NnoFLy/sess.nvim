@@ -580,12 +580,12 @@ local function selection_identity(display, evidence, registered)
     return display
 end
 
-local function live_identity(agent)
+local function live_identity(agent, use_cache)
     local expected = agent.live_identity
     if agent.verified == false or not expected or not terminal_buffer(expected.bufnr) then
         return nil
     end
-    local current = terminal_display_identity(expected.bufnr)
+    local current = terminal_display_identity(expected.bufnr, use_cache)
     if
         current
         and current.job_id == expected.job_id
@@ -1265,19 +1265,20 @@ function M.focus(target, agent_id)
     return focus(target, agent_id)
 end
 
-function M.list_live()
+function M.list_live(options)
+    local use_cache = options and options.cache == true
     local sessions, err, diagnostics = catalog.list()
     local rows = {}
     if err then
         return false, err, rows, diagnostics
     end
     for _, session in ipairs(sessions) do
-        local agents, _, warnings = snapshot_for_id(session.id, false)
+        local agents, _, warnings = snapshot_for_id(session.id, use_cache)
         for _, warning in ipairs(warnings) do
             append_diagnostic(diagnostics, warning)
         end
         for _, agent in ipairs(agents) do
-            local identity = live_identity(agent)
+            local identity = live_identity(agent, use_cache)
             if identity then
                 rows[#rows + 1] = { session = session, agent = agent, identity = identity }
             end

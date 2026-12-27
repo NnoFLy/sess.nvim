@@ -69,7 +69,8 @@ function M.for_sessions(options)
         return #matches == 1 and matches[1] or shared
     end,
         symbols.separator == "|" and "| " or "│ ",
-        not ok or #(diagnostics or {}) > 0
+        not ok or #(diagnostics or {}) > 0,
+        unassigned.rank
 end
 
 function M.clear(buf)
@@ -84,14 +85,14 @@ function M.render(picker)
     if not (buf and win and manager and vim.api.nvim_win_is_valid(win)) then
         return
     end
-    local previous, headings = nil, {}
+    local previous, previous_section, headings = nil, nil, {}
     for i = 1, math.min(manager:num_results(), vim.api.nvim_buf_line_count(buf)) do
         local entry = manager:get_entry(i)
         local group = entry and entry.workspace_group
         if not group then
             break
         end
-        if group ~= previous then
+        if group ~= previous or entry.terminal_group ~= previous_section then
             local row = picker:get_row(i)
             headings[row + 1] = true
             -- Virtual lines aren't results: navigation, counts, and actions
@@ -100,7 +101,7 @@ function M.render(picker)
                 virt_lines = { { { group.heading, group.current and "Title" or "Directory" } } },
                 virt_lines_above = true,
             })
-            previous = group
+            previous, previous_section = group, entry.terminal_group
         end
     end
     if next(headings) then

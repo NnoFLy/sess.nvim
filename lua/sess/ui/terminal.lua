@@ -182,10 +182,18 @@ function M.execute(entry, id)
         return terminal.browse(entry)
     elseif id == "history" then
         return terminal.open_history(entry)
-    elseif id == "stop" then
-        return terminal.stop(entry, confirm)
-    elseif id == "remove" then
-        return terminal.remove(entry, confirm)
+    elseif id == "stop" or id == "remove" then
+        local declined = false
+        local act = id == "stop" and terminal.stop or terminal.remove
+        local ok, err, result, diagnostics = act(entry, function(...)
+            local approved = confirm(...)
+            declined = not approved
+            return approved
+        end)
+        if ok and declined then
+            return true, nil, false, diagnostics
+        end
+        return ok, err, result, diagnostics
     end
 end
 

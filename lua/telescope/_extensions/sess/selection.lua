@@ -147,6 +147,19 @@ function M.queue(picker, finder, key)
     }
 end
 
+--- User navigation during a refresh takes precedence over its saved row.
+function M.update_pending(picker, key)
+    local pending = picker._sess_pending_selection_restore
+    if pending and key then
+        pending.key = key
+    end
+end
+
+function M.preferred_key(picker)
+    local pending = picker._sess_pending_selection_restore
+    return pending and pending.key or M.current_key(picker)
+end
+
 function M.restore_pending(picker)
     local pending = picker and picker._sess_pending_selection_restore
     if not pending then

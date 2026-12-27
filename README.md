@@ -83,6 +83,8 @@ agents not already on a tab row. Set `sidebar.mode = "agents"` to hide tab rows.
 Sess reopens the sidebar on startup only if it was saved as open and you're
 not launching Neovim with a file (existing or new). Starting with a file leaves
 that preference unchanged. You can still open it with `:Sess sidebar`.
+The open sidebar keeps a split in each visited tab so switching tabs doesn't
+resize terminals. Closing the sidebar removes those splits.
 
 Press `<CR>` or double-click an agent row to focus its window, even in
 another tab. If the buffer is hidden, Sess opens it in a new tab without
@@ -382,11 +384,13 @@ integrations = {
 If `shell` is unset, Sess ignores both scripts. These settings apply only to
 new panes.
 
-The Terminals picker (`:Sess term:`) shows the terminal name, owning session,
-and a shortened reported path when it fits. The preview and picker help
+The Terminals picker (`:Sess term:`) shows the terminal icon, foreground
+process (the shell when idle), status icon, and a dimmed reported path when
+it fits. The preview and picker help
 (`?` by default) show the full reported path separately from the session root.
 Press `<C-r>` to refresh the selected terminal's path. The sidebar's tab view
 shows the path when it fits, even alongside a foreground program label.
+Paths are dimmed so the process and status stay easy to scan.
 
 For persistent terminals, tmux reports the pane's local working directory,
 which may belong to a foreground program. Built-in `:terminal` buffers show
@@ -422,9 +426,11 @@ honors the picker's command, session and path filters. In the sidebar, `<C-g>`
 shows or hides completed results for the selected session; they are listed
 separately from live tabs and agents. A result can be `exit 0`, a nonzero exit, a signal,
 or `completed (result unavailable)`. An unavailable result does not mean
-success. The workload result,
-the view (attached, detached, scrollback or history), and any agent status are
-separate facts. A finished agent turn does not mean its process exited.
+success. Terminal rows use status icons: `●` running, `○` idle shell,
+`◇` successful exit, `!` failure or signal, and `?` unavailable result.
+Agent rows also carry a robot icon. Inspect shows the full result and view
+state. An idle shell is still live. A finished agent turn does not mean its
+process exited.
 
 In Telescope's Terminals picker, `<C-e>` shows or hides completed results
 without clearing the query, `<C-]>` opens contextual actions, and `<C-o>` shows

@@ -57,17 +57,18 @@ for key, case in pairs(cases) do
         return finder.entry_maker(finder.results[1])
     end
     local grouped = key == "term" or key == "agent"
-    local prefix = grouped and "│ " or ""
+    local prefix = (grouped and "│ " or "")
+        .. (key == "agent" and "󰚩 " or key == "term" and " " or "")
     local wide = result(90, { name = "Title", cwd = "Comment", mark = "Identifier" })
     local text, highlights = wide.display()
     assert(vim.startswith(text, prefix .. case.name), text)
     if key == "term" then
-        assert(text:find(session.metadata.name, 1, true) and vim.endswith(text, "running"), text)
+        assert(vim.endswith(text, "●"), text)
         assert(not text:find(cwd, 1, true) and not text:find("Neovim", 1, true), text)
     else
         assert(text:find(cwd, 1, true) and vim.endswith(text, case.detail), text)
     end
-    fixture.equal({ { #prefix, #prefix + #case.name }, "Title" }, highlights[grouped and 2 or 1])
+    fixture.equal({ { #prefix, #prefix + #case.name }, "Title" }, highlights[grouped and 3 or 1])
     assert(wide.search_fields[case.field]:find(case.query, 1, true))
     local narrow = result(14)
     local narrow_text = grouped and narrow.display() or narrow.display
@@ -172,10 +173,11 @@ fixture.equal("exit 8", result.search_fields.status)
 fixture.equal("blocked", live_result.search_fields.status)
 fixture.equal(nil, result.value.agent_entry)
 fixture.equal(nil, result.value.reported_directory)
-assert(result.display():find("Completed", 1, true) and result.display():find("exit 8", 1, true))
+assert(result.display():find("Completed", 1, true) and vim.endswith(result.display(), "!"))
 assert(
     live_result.display():find("Live", 1, true)
-        and live_result.display():find("needs input", 1, true)
+        and live_result.display():find("󰚩", 1, true)
+        and live_result.display():find("!", 1, true)
 )
 cancel()
 tmux.directory_async = directory_async

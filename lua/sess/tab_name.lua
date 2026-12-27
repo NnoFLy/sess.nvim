@@ -77,7 +77,7 @@ local function terminal_label_parts(buf, name, root)
     return "regular"
 end
 
---- Return the label and, when it represents a terminal directory, the underlying path.
+--- Return the label and, for terminal directories, the full and display paths.
 function M.for_buffer(buf, root)
     if not buf or not vim.api.nvim_buf_is_valid(buf) then
         return "[No Name]"
@@ -86,7 +86,9 @@ function M.for_buffer(buf, root)
     if vim.bo[buf].buftype == "terminal" then
         local kind, detail, directory = terminal_label_parts(buf, name, root)
         if kind then
-            return icons.terminal_label(kind, detail, opts.terminal_icons_enabled()), directory
+            return icons.terminal_label(kind, detail, opts.terminal_icons_enabled()),
+                directory,
+                directory and detail or nil
         end
         return detail
     end

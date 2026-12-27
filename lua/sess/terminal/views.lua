@@ -1,3 +1,4 @@
+local activity = require("sess.terminal.activity")
 local recovery = require("sess.terminal.agent_resume")
 local log = require("sess.log")
 local opts = require("sess.api.opts")
@@ -8,23 +9,6 @@ local tmux = require("sess.terminal.tmux")
 
 local M = {}
 local views = {}
-local shell_names = {
-    ash = true,
-    bash = true,
-    csh = true,
-    dash = true,
-    elvish = true,
-    fish = true,
-    ksh = true,
-    mksh = true,
-    nu = true,
-    pwsh = true,
-    sh = true,
-    tcsh = true,
-    yash = true,
-    zsh = true,
-}
-
 local function foreground_program(record)
     local command = record and record.command
     -- tmux may report its own name while the pane is starting. This is a
@@ -32,7 +16,7 @@ local function foreground_program(record)
     if
         command
         and command ~= "tmux"
-        and not shell_names[command]
+        and not activity.is_shell(command)
         and not command:find("?", 1, true)
     then
         return command
@@ -447,8 +431,11 @@ local function watch_pane(buf, association, urgent)
             end
             local workload = association.workload
             local tick = vim.api.nvim_buf_get_changedtick(buf)
-            local changed = tick ~= association.changedtick
+            local incarnation_changed = (previous and previous.server)
+                    ~= (workload and workload.server)
                 or (previous and previous.pid) ~= (workload and workload.pid)
+            local changed = tick ~= association.changedtick
+                or incarnation_changed
                 or (previous and previous.command) ~= (workload and workload.command)
                 or (previous and previous.title) ~= (workload and workload.title)
             association.changedtick = tick
@@ -475,10 +462,21 @@ local function watch_pane(buf, association, urgent)
                 end
                 notify_view("SessTerminalViewDirectoryChanged")
             end
+            local event_data = {
+                buf = buf,
+                owner = association.record.owner,
+                id = association.record.id,
+                directory_changed = previous_directory ~= association.reported_directory,
+                workload_changed = incarnation_changed or completed,
+            }
             if previous_program ~= association.program then
-                notify_view("SessTerminalViewProgramChanged", { buf = buf })
-            elseif previous_directory ~= association.reported_directory then
-                notify_view("SessTmuxTerminalDirectoryChanged", { buf = buf })
+                notify_view("SessTerminalViewProgramChanged", event_data)
+            elseif event_data.directory_changed then
+                notify_view("SessTmuxTerminalDirectoryChanged", event_data)
+            end
+            if event_data.workload_changed then
+                -- Unlike a view change, this can invalidate a picker row's action proof.
+                notify_view("SessTerminalWorkloadChanged", event_data)
             end
             if changed then
                 notify_view("SessTerminalViewChanged")

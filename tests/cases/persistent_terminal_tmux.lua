@@ -69,6 +69,7 @@ local ok, err = xpcall(function()
     assert(sidebar.open())
     local sidebar_buf = vim.api.nvim_get_current_buf()
     local sidebar_win = vim.api.nvim_get_current_win()
+    local origin_tab = vim.api.nvim_get_current_tabpage()
     -- The terminal tab must get the sidebar even without a polling tick.
     sidebar.stop()
     local original_tab_count = #vim.api.nvim_list_tabpages()
@@ -86,13 +87,21 @@ local ok, err = xpcall(function()
     local live_tab = vim.api.nvim_get_current_tabpage()
     assert(
         vim.wait(1000, function()
-            local windows = vim.fn.win_findbuf(sidebar_buf)
-            return #windows == 1 and vim.api.nvim_win_get_tabpage(windows[1]) == live_tab
+            return vim.fn.bufwinid(sidebar_buf) ~= -1
         end),
         "the sidebar did not follow the new terminal tab"
     )
-    assert(not vim.api.nvim_win_is_valid(sidebar_win))
+    assert(vim.api.nvim_win_is_valid(sidebar_win))
     fixture.equal(live, vim.api.nvim_get_current_buf())
+    local live_win = vim.api.nvim_get_current_win()
+    local live_sidebar = vim.fn.bufwinid(sidebar_buf)
+    local live_width = vim.api.nvim_win_get_width(live_win)
+    vim.api.nvim_set_current_tabpage(origin_tab)
+    fixture.equal(live_width, vim.api.nvim_win_get_width(live_win))
+    vim.api.nvim_set_current_tabpage(live_tab)
+    fixture.equal(live_win, vim.api.nvim_get_current_win())
+    fixture.equal(live_sidebar, vim.fn.bufwinid(sidebar_buf))
+    fixture.equal(live_width, vim.api.nvim_win_get_width(live_win))
     local root_label = " ./"
     assert(vim.wait(1000, function()
         return assert(tmux.capture(running)):find("MANAGED READY", 1, true)
@@ -104,13 +113,13 @@ local ok, err = xpcall(function()
     vim.b[live].term_title = "Client title"
     fixture.equal(root_label, tabline.tab_name(live_tab))
 
-    local function sidebar_has(text)
+    local function sidebar_has(text, plain)
         return table
             .concat(vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false), "\n")
-            :find(text, 1, true)
+            :find(text, 1, plain ~= false)
     end
     assert(vim.wait(1000, function()
-        return sidebar_has(root_label)
+        return sidebar_has(" [^\n]+  ●", false)
     end))
     local job = vim.b[live].terminal_job_id
     local directory_observed = false
@@ -124,13 +133,13 @@ local ok, err = xpcall(function()
     })
     vim.fn.chansend(job, child .. "\r")
     assert(vim.wait(2000, function()
-        return sidebar_has(" ./work|%")
+        return sidebar_has("work|%")
     end))
     assert(directory_observed)
     fixture.equal(" ./work|%%", tabline.label(live_tab))
     vim.fn.chansend(job, vim.uv.os_homedir() .. "\r")
     assert(vim.wait(2000, function()
-        return sidebar_has(" ~")
+        return sidebar_has(" [^\n]+  ●  ~", false)
     end))
     fixture.equal(" ~", tabline.tab_name(live_tab))
     vim.fn.chansend(job, outside .. "\r")

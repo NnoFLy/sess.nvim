@@ -138,8 +138,8 @@ local function close_popup()
     assert(vim.fn.maparg("q", "n", false, true).callback())
 end
 local _, live = wait_row("running1")
-contains(live, "running")
-contains(live, "detached")
+contains(live, "running1  ●")
+assert(not live:find("detached", 1, true))
 assert(not row("Completed") and not row("retained"))
 assert(#actions == 0 and #calls == 1 and not calls[1].completed)
 
@@ -162,10 +162,10 @@ assert(wait_row("first owner") < wait_row("Completed: discovery incomplete"))
 assert(wait_row("Completed: discovery incomplete") < wait_row("retained"))
 assert(wait_row("retained") < wait_row("second owner"))
 local _, retained = row("retained")
-contains(retained, "exit 0")
-contains(retained, "history")
-assert(row("exit 7") and row("signal 9") and row("completed (result unavailable)"))
-assert(not row("exit 19"))
+contains(retained, "retained  ◇")
+assert(not retained:find("history", 1, true))
+assert(row("failed01  !") and row("stopped1  !") and row("unknown1  ?"))
+assert(not row("exit 0") and not row("exit 19"))
 assert(#actions == 0)
 
 act("?", "retained")
@@ -179,7 +179,7 @@ assert(help:sub(unavailable):match("— +Remove"), help)
 assert(not help:find("gD", 1, true), help)
 close_popup()
 fixture.equal("", vim.fn.maparg("gD", "n"))
-assert(row("exit 7"))
+assert(row("failed01  !"))
 
 -- Mutating the supplied inventory entry after display cannot alter the selection.
 success.terminal.status, success.proof.terminal.status = 99, 99
@@ -223,7 +223,7 @@ fixture.equal(first_row, vim.api.nvim_win_get_cursor(vim.fn.bufwinid(buf))[1])
 attempt("<C-g>", "second owner")
 fixture.equal({ session = second.id, completed = true }, calls[#calls])
 assert(wait_row("second owner") < wait_row("retained"))
-assert(row("exit 19") and not row("exit 99"))
+assert(row("retained  !"))
 attempt("<CR>", "running1")
 fixture.equal({ "open", first.id, "running1" }, actions[#actions])
 
@@ -259,5 +259,13 @@ fixture.equal(before_batch + 1, #calls)
 fixture.equal({ completed = true }, calls[#calls])
 assert(row("running1"), "an incomplete batch must not erase the cached live row")
 assert(row("failed01") < row("second owner") and row("second owner") < row("newevent"))
+
+-- A managed pane can finish without closing its local terminal buffer.
+-- The workload event, not ordinary output, must update its retained result.
+entries[1] = persistent(first, "running1", { running = false, status = 42 })
+local before_exit = #calls
+vim.api.nvim_exec_autocmds("User", { pattern = "SessTerminalWorkloadChanged" })
+wait_row("running1  !")
+fixture.equal(before_exit + 1, #calls)
 fixture.equal(0, remove_attempts)
 assert(sidebar.close())
