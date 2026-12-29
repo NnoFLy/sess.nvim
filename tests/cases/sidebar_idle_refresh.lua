@@ -182,16 +182,23 @@ assert(enter())
 fixture.equal("project-03", activated)
 api.state.active, api.agent.focused, api.session.load = active, focused, load
 
--- A new window needs its view restored, not an identical buffer replacement.
+-- Entering a new tab copies the shared view without rewriting identical rows.
 sidebar.configure({ mode = "agents" })
 assert(sidebar.refresh())
+vim.api.nvim_win_set_cursor(win, { row("project-12"), 2 })
+local view = vim.api.nvim_win_call(win, function()
+    vim.cmd.normal({ args = { "zt" }, bang = true })
+    return vim.fn.winsaveview()
+end)
+assert(view.topline > 1)
 local width = vim.api.nvim_win_get_width(win)
 local prior_tick = vim.api.nvim_buf_get_changedtick(buf)
 clears = {}
 vim.cmd.tabnew()
-local reattached = vim.fn.bufwinid(buf)
-assert(reattached ~= -1 and reattached ~= win)
-fixture.equal(width, vim.api.nvim_win_get_width(reattached))
+local pane = vim.fn.bufwinid(buf)
+assert(pane ~= -1 and pane ~= win and vim.api.nvim_win_is_valid(win))
+fixture.equal(width, vim.api.nvim_win_get_width(pane))
+fixture.equal(view, vim.api.nvim_win_call(pane, vim.fn.winsaveview))
 fixture.equal(prior_tick, vim.api.nvim_buf_get_changedtick(buf))
 fixture.equal({}, clears)
 

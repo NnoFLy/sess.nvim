@@ -17,11 +17,10 @@ assert(ok, err)
 fixture.equal(1, listed_unnamed())
 local first_buffer = vim.api.nvim_get_current_buf()
 
--- A clean transition placeholder can be shared instead of creating another
--- unnamed buffer for every new session.
+-- Each new session owns its empty buffer without listing the old one.
 ok, err = api.session.create(fixture.directory("second"))
 assert(ok, err)
-fixture.equal(first_buffer, vim.api.nvim_get_current_buf())
+assert(first_buffer ~= vim.api.nvim_get_current_buf())
 fixture.equal(1, listed_unnamed())
 
 -- Modified unnamed buffers are never reused or discarded.

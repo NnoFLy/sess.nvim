@@ -4,26 +4,16 @@ local state = require("sess.state")
 local storage = require("sess.storage")
 local observer = require("sess.lifecycle.observer")
 local target = require("sess.lifecycle.target")
+local snapshot = require("sess.snapshot")
 
 local M = {}
 
--- Storage owns temporary paths and replacement; the editor only writes to the
--- path it receives.
-function M.snapshot(item)
-    local previous = vim.v.this_session
-    local ok, err = storage.replace_snapshot(item.id, function(path, fd)
-        return editor.write_snapshot(path, item, fd)
-    end)
-    if ok then
-        local path, path_err = storage.get_session_path(item.id)
-        if not path then
-            return false, path_err
-        end
-        vim.v.this_session = path
-    else
-        vim.v.this_session = previous
+function M.snapshot(item, view)
+    local ok, record = pcall(snapshot.project, view, item.id)
+    if not ok then
+        return false, "could not project session snapshot: " .. tostring(record)
     end
-    return ok, err
+    return storage.replace_snapshot(item.id, record)
 end
 
 -- Usage metadata is best-effort only after the snapshot/editor action succeeds.
@@ -48,12 +38,11 @@ function M.current(callbacks)
     end
 
     local view = editor.capture()
-    local ok, save_err = M.snapshot(item)
+    local ok, save_err = M.snapshot(item, view)
     if not ok then
         return false, save_err
     end
 
-    view.this_session = vim.v.this_session
     state.set_view(item.id, view)
 
     local diagnostics = {}

@@ -31,10 +31,11 @@ assert(ok, tostring(err))
 
 local mkstemp = vim.uv.fs_mkstemp
 local temporary_pattern
-vim.uv.fs_mkstemp = function(pattern)
+local function track_temporary(pattern)
     temporary_pattern = pattern
     return mkstemp(pattern)
 end
+vim.uv.fs_mkstemp = track_temporary
 
 local updated = vim.deepcopy(item.metadata)
 updated.name = "fallback-write"
@@ -47,14 +48,22 @@ assert(
 )
 fixture.equal(updated, storage.read_metadata(item.id))
 
-ok, err = storage.write_session(item.id, "let SessionLoad = 1\nunlet SessionLoad\n")
-assert(ok, tostring(err))
 local snapshot, snapshot_err = storage.read_session(item.id)
 assert(snapshot, tostring(snapshot_err))
-assert(snapshot:match("SessionLoad"), "snapshot contents missing")
+snapshot.tabs[1].name = "fallback-snapshot"
+temporary_pattern = nil
+vim.uv.fs_mkstemp = track_temporary
+ok, err = storage.replace_snapshot(item.id, snapshot)
+vim.uv.fs_mkstemp = mkstemp
+assert(ok, tostring(err))
+assert(
+    temporary_pattern and not temporary_pattern:match("/fd/%d+/"),
+    "unexpected descriptor temporary path"
+)
+fixture.equal(snapshot, storage.read_session(item.id))
 
 -- Every fallback persistence path must reject an untrusted or inaccessible
--- ancestor before reading, publishing, or invoking a snapshot generator.
+-- ancestor before reading or publishing a record.
 local lstat = vim.uv.fs_lstat
 for _, failure in ipairs({ "symlink", "EACCES" }) do
     vim.uv.fs_lstat = function(path)
@@ -71,12 +80,22 @@ for _, failure in ipairs({ "symlink", "EACCES" }) do
     fixture.equal(nil, metadata)
     ok, err = storage.write_metadata(item.id, updated)
     assert(not ok, "published metadata through an untrusted ancestor")
-    local generated = false
-    local replaced, replace_err = storage.replace_snapshot(item.id, function()
-        generated = true
-    end)
-    assert(not replaced and not generated, "generated snapshot through an untrusted ancestor")
-    for _, diagnostic in ipairs({ tostring(read_err), tostring(err), tostring(replace_err) }) do
+    local record, read_snapshot_err, status = storage.read_session(item.id)
+    assert(not record and status == "unavailable", "read snapshot through an untrusted ancestor")
+    temporary_pattern = nil
+    vim.uv.fs_mkstemp = track_temporary
+    local replaced, replace_err = storage.replace_snapshot(item.id, snapshot)
+    vim.uv.fs_mkstemp = mkstemp
+    assert(
+        not replaced and not temporary_pattern,
+        "attempted a snapshot write through an untrusted ancestor"
+    )
+    for _, diagnostic in ipairs({
+        tostring(read_err),
+        tostring(err),
+        tostring(read_snapshot_err),
+        tostring(replace_err),
+    }) do
         assert(diagnostic:match(failure == "symlink" and "untrusted" or "EACCES"), diagnostic)
     end
     vim.uv.fs_lstat = lstat

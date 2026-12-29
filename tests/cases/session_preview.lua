@@ -63,7 +63,7 @@ assert(not inspected_agent:find("Last observation", 1, true))
 api.agent.explain = original_explain
 
 assert(rendered:find("Snapshot:%s+available"))
-assert(rendered:find("Details:%s+not inspected"))
+assert(not rendered:find("Warning:", 1, true))
 assert(rendered:find("Pin:%s+pinned"))
 assert(rendered:find("Editor"))
 assert(rendered:find("Action"))
@@ -133,29 +133,46 @@ local unavailable_text = table.concat(unavailable, "\n")
 assert(unavailable_text:find("Snapshot:%s+unavailable"))
 assert(unavailable_text:find("session file is not readable", 1, true))
 
--- A readable file that is not a complete mksession envelope is corrupt, not
--- an available snapshot. Inspection must remain non-executing.
+-- Readable snapshot files can still be invalid, unsupported, or ambiguous.
+-- Preview reports each status without executing or altering either file.
+local storage = require("sess.storage")
 local _, _, malformed_item = api.session.create(fixture.directory("malformed-preview"), {
     name = "malformed-preview",
 })
 local valid_preview, valid_preview_err, valid_preview_result =
     api.session.preview(malformed_item.id)
 assert(valid_preview and not valid_preview_err)
-assert(valid_preview_result.snapshot_status == "available")
-assert(require("sess.storage").write_session(malformed_item.id, "let g:malformed_preview = 1\n"))
-local inspected, inspect_err, inspected_result = api.session.preview(malformed_item.id)
-assert(inspected and not inspect_err)
-assert(inspected_result.snapshot_status == "invalid")
-assert(inspected_result.snapshot_available == false)
-assert(inspected_result.snapshot_error:find("session envelope", 1, true))
-local malformed_rendered = table.concat(preview.format(malformed_item, inspected_result), "\n")
-assert(malformed_rendered:find("Snapshot:%s+invalid"))
-assert(malformed_rendered:find("session envelope", 1, true))
-assert(vim.g.malformed_preview == nil)
+assert(
+    valid_preview_result.snapshot_status == "available" and valid_preview_result.snapshot_available
+)
+local snapshot_path = assert(storage.get_session_path(malformed_item.id))
+local legacy_path = vim.fs.joinpath(vim.fs.dirname(snapshot_path), "session.vim")
+local json = vim.fn.readfile(snapshot_path, "b")
+local script = { "let g:malformed_preview = 1" }
+local function assert_preview_status(status, diagnostic)
+    local inspected, inspect_err, result = api.session.preview(malformed_item.id)
+    assert(inspected and not inspect_err, tostring(inspect_err))
+    assert(result.snapshot_status == status and result.snapshot_available == false)
+    assert(result.snapshot_error:find(diagnostic, 1, true), result.snapshot_error)
+    local text = table.concat(preview.format(malformed_item, result), "\n")
+    assert(text:find("Snapshot:%s+" .. status))
+    assert(text:find(diagnostic, 1, true))
+    assert(vim.g.malformed_preview == nil)
+end
+assert(vim.fn.writefile(script, snapshot_path) == 0)
+assert_preview_status("invalid", "invalid session snapshot")
+fixture.equal(script, vim.fn.readfile(snapshot_path))
+assert(vim.uv.fs_unlink(snapshot_path))
+assert(vim.fn.writefile(script, legacy_path) == 0)
+assert_preview_status("unsupported", "unsupported legacy session snapshot")
+assert(vim.fn.writefile(json, snapshot_path, "b") == 0)
+assert_preview_status("ambiguous", "both session.json and session.vim exist")
+fixture.equal(json, vim.fn.readfile(snapshot_path, "b"))
+fixture.equal(script, vim.fn.readfile(legacy_path))
+assert(vim.uv.fs_unlink(legacy_path))
 
 -- Missing and unreadable snapshots remain visible as diagnostics instead of
 -- becoming indistinguishable from a session with no stored state.
-local storage = require("sess.storage")
 local _, _, missing_item = api.session.create(fixture.directory("missing-preview"), {
     name = "missing-preview",
 })
@@ -165,10 +182,10 @@ local missing_ok, missing_err, missing_result = api.session.preview(missing_item
 assert(missing_ok and not missing_err)
 assert(missing_result.snapshot_status == "unavailable")
 assert(missing_result.snapshot_available == false)
-assert(missing_result.snapshot_error:find("regular file", 1, true))
+assert(missing_result.snapshot_error:find("missing session snapshot", 1, true))
 local missing_rendered = table.concat(preview.format(missing_item, missing_result), "\n")
 assert(missing_rendered:find("Snapshot:%s+unavailable"))
-assert(missing_rendered:find("regular file", 1, true))
+assert(missing_rendered:find("missing session snapshot", 1, true))
 
 local original_inspect_snapshot = storage.inspect_snapshot
 storage.inspect_snapshot = function()

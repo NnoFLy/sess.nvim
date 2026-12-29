@@ -6,6 +6,56 @@ local terminal_views = require("sess.terminal.views")
 local parking
 local buffer_protectors = {}
 local editing_windows = {}
+local sidebars = {}
+local sidebar_layout
+
+local function resolve_tab(tab)
+    return (tab == nil or tab == 0) and vim.api.nvim_get_current_tabpage() or tab
+end
+
+-- A repurposed window is no longer ours, even if it still has the same ID.
+function M.sidebar_window(tab)
+    tab = resolve_tab(tab)
+    local sidebar = sidebars[tab]
+    if
+        not sidebar
+        or not vim.api.nvim_win_is_valid(sidebar.win)
+        or vim.api.nvim_win_get_tabpage(sidebar.win) ~= tab
+        or vim.api.nvim_win_get_buf(sidebar.win) ~= sidebar.buf
+    then
+        return
+    end
+    local config = vim.api.nvim_win_get_config(sidebar.win)
+    if config.relative == "" and not config.external then
+        return sidebar.win
+    end
+end
+
+function M.is_sidebar_window(win)
+    return type(win) == "number"
+        and vim.api.nvim_win_is_valid(win)
+        and M.sidebar_window(vim.api.nvim_win_get_tabpage(win)) == win
+end
+
+function M.set_sidebar_window(tab, win, buf)
+    sidebars[resolve_tab(tab)] = win and { win = win, buf = buf } or nil
+end
+
+function M.set_sidebar_layout(owner)
+    sidebar_layout = owner
+end
+
+-- Explicit layout construction can prepare a panel while refresh is suspended.
+function M.prepare_sidebar(tab, width)
+    if not sidebar_layout then
+        return true
+    end
+    local called, ok, err = pcall(sidebar_layout.prepare, resolve_tab(tab), width)
+    if not called or ok == false then
+        return false, (called and err) or ok or "sidebar preparation failed"
+    end
+    return true
+end
 
 local function protect_buffers()
     for _, protect in ipairs(buffer_protectors) do
@@ -15,9 +65,8 @@ local function protect_buffers()
     end
 end
 
--- Transient UI owners temporarily remove their windows while the editor
--- changes layouts or writes Vim session files. The adapter knows only this
--- generic boundary; each owner keeps its own logical state.
+-- Transient UI owners may dismiss temporary windows while the editor changes
+-- layouts. Persistent surfaces can use the same boundary to pause refreshes.
 local transient_owners = {}
 local transient_suspend_depth = 0
 
@@ -86,11 +135,6 @@ local function transient_call(fn)
     end
     return unpack(results)
 end
-
--- Deprecated test/integration seams retained without giving the adapter
--- persistence knowledge. Lifecycle code uses the path-based methods below.
-local legacy_snapshot = function() end
-local legacy_load = function() end
 
 local function command(cmd, path)
     vim.cmd({ cmd = cmd, args = path and { path } or {}, magic = { file = false, bar = false } })
@@ -175,11 +219,16 @@ local function is_transient_only_buffer(buf)
 end
 
 local function is_session_excluded_buffer(buf)
+    for _, sidebar in pairs(sidebars) do
+        if sidebar.buf == buf then
+            return true
+        end
+    end
     return M.is_ui2_buffer(buf) or M.is_transient_buffer(buf) or is_transient_only_buffer(buf)
 end
 
 local function is_session_excluded_window(win)
-    return M.is_ui2_window(win) or M.is_transient_window(win)
+    return M.is_sidebar_window(win) or M.is_ui2_window(win) or M.is_transient_window(win)
 end
 
 local function is_editing_window(win, tab)
@@ -192,6 +241,10 @@ local function is_editing_window(win, tab)
     end
     local config = vim.api.nvim_win_get_config(win)
     return config.relative == "" and not config.external and not is_session_excluded_window(win)
+end
+
+local function matches_editing_root(win, tab, panel)
+    return is_editing_window(win, tab) and M.sidebar_window(tab) == panel
 end
 
 local function remember_editing_window(tab, win)
@@ -244,8 +297,18 @@ vim.api.nvim_create_autocmd("TabClosed", {
                 editing_windows[tab] = nil
             end
         end
+        for tab in pairs(sidebars) do
+            if not vim.api.nvim_tabpage_is_valid(tab) then
+                sidebars[tab] = nil
+            end
+        end
     end,
 })
+
+function M.editing_cwd()
+    local win = M.editing_window()
+    return win and vim.fn.getcwd(win, 0) or vim.fn.getcwd(-1, 0)
+end
 
 local function prune_layout(node)
     if type(node) ~= "table" then
@@ -253,7 +316,7 @@ local function prune_layout(node)
     end
 
     if node[1] == "leaf" then
-        if M.is_transient_window(node[2]) then
+        if is_session_excluded_window(node[2]) then
             return nil
         end
         return { "leaf", node[2] }
@@ -274,16 +337,54 @@ local function prune_layout(node)
     return { node[1], children }
 end
 
--- Capture live buffer identities, not their contents. Unnamed/terminal buffers
--- can only be resumed in this process; persisted Vimscript cannot preserve jobs.
+-- Axis spans include any separators *inside* the subtree. Separators between
+-- siblings are not part of their weights. Measuring after pruning keeps the
+-- sidebar out of the proportions even when it shares the root row.
+local function span(node, axis, measure_leaf)
+    if node[1] == "leaf" then
+        return measure_leaf(node[2], axis)
+    end
+    local first, last, edge
+    for _, child in ipairs(node[2]) do
+        local start, finish, win = span(child, axis, measure_leaf)
+        first = math.min(first or start, start)
+        if not last or finish > last then
+            last, edge = finish, win
+        end
+    end
+    return first, last, edge
+end
+
+local function geometry(win, axis)
+    local start = vim.api.nvim_win_get_position(win)[axis]
+    local size = axis == 2 and vim.api.nvim_win_get_width(win) or vim.api.nvim_win_get_height(win)
+    return start, start + size, win
+end
+
+local function capture_weights(node)
+    if node[1] == "leaf" then
+        return
+    end
+    local axis = node[1] == "row" and 2 or 1
+    local weights = {}
+    for i, child in ipairs(node[2]) do
+        local first, last = span(child, axis, geometry)
+        weights[i] = math.max(1, last - first)
+        capture_weights(child)
+    end
+    node[3] = weights
+end
+
+-- Capture live buffer identities, not their contents. Unnamed/terminal buffer
+-- identities only survive within this process.
 function M.capture()
     local view = {
         tabs = {},
         buffers = {},
         listing = {},
         current = vim.api.nvim_get_current_tabpage(),
+        sidebar_focused = M.is_sidebar_window(vim.api.nvim_get_current_win()),
         cwd = vim.fn.getcwd(-1, -1),
-        this_session = vim.v.this_session,
     }
 
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -296,12 +397,14 @@ function M.capture()
     end
 
     for index, tab in ipairs(vim.api.nvim_list_tabpages()) do
+        local panel = M.sidebar_window(tab)
         local entry = {
             layout = prune_layout(vim.fn.winlayout(index)),
             windows = {},
             floats = {},
             current = vim.api.nvim_tabpage_get_win(tab),
             name = tab_name.get(tab),
+            sidebar_width = panel and vim.api.nvim_win_get_width(panel),
         }
 
         entry.cwd = vim.fn.haslocaldir(-1, index) == 1 and vim.fn.getcwd(-1, index) or nil
@@ -321,6 +424,7 @@ function M.capture()
                         width = vim.api.nvim_win_get_width(win),
                         height = vim.api.nvim_win_get_height(win),
                         cwd = cwd,
+                        winfixbuf = vim.wo[win].winfixbuf,
                     }
                 end)
 
@@ -336,6 +440,7 @@ function M.capture()
 
         entry.id = tab
         if entry.layout then
+            capture_weights(entry.layout)
             table.insert(view.tabs, entry)
         end
     end
@@ -364,7 +469,7 @@ function M.is_empty_startup(bufhidden, parked, allow_parking)
     end
     local ordinary_windows = 0
     for _, win in ipairs(vim.api.nvim_list_wins()) do
-        if not M.is_ui2_window(win) then
+        if not M.is_ui2_window(win) and not M.is_sidebar_window(win) then
             ordinary_windows = ordinary_windows + 1
             local config = vim.api.nvim_win_get_config(win)
             if config.relative ~= "" or config.external then
@@ -375,7 +480,11 @@ function M.is_empty_startup(bufhidden, parked, allow_parking)
     if ordinary_windows ~= 1 or vim.fn.haslocaldir() ~= 0 or vim.fn.haslocaldir(-1, 0) ~= 0 then
         return false
     end
-    local current = vim.api.nvim_get_current_buf()
+    local win = M.editing_window()
+    if not win then
+        return false
+    end
+    local current = vim.api.nvim_win_get_buf(win)
     local options = vim.bo[current]
     local hidden = bufhidden(current)
     if
@@ -389,7 +498,7 @@ function M.is_empty_startup(bufhidden, parked, allow_parking)
     end
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
         if
-            not M.is_ui2_buffer(buf)
+            not is_session_excluded_buffer(buf)
             and (not parked or buf == current or not parked[buf])
             and (
                 vim.bo[buf].buftype ~= ""
@@ -412,24 +521,28 @@ function M.is_empty_startup(bufhidden, parked, allow_parking)
 end
 
 -- Prevent normal window/buffer switches from writing or destroying buffers,
--- including plugin buffers with bufhidden=wipe/delete/unload. Sourced code or
--- callbacks can still destroy state or override lifetime options mid-transition.
+-- including plugin buffers with bufhidden=wipe/delete/unload. User callbacks
+-- can still destroy state or override lifetime options mid-transition.
 local function preserve_buffers(fn, keep_split_options)
     local options = keep_split_options and {}
         or { hidden = vim.o.hidden, autowrite = vim.o.autowrite, autowriteall = vim.o.autowriteall }
     local hidden = {}
     local function protect_buffer(buf)
-        if vim.api.nvim_buf_is_valid(buf) and not is_session_excluded_buffer(buf) then
-            local bufhidden = vim.bo[buf].bufhidden
-            -- Keep native :only checks for ordinary file buffers.
-            if keep_split_options and bufhidden == "" and vim.bo[buf].buftype == "" then
-                return
-            end
-            if hidden[buf] == nil then
-                hidden[buf] = bufhidden
-            end
-            vim.bo[buf].bufhidden = "hide"
+        if not vim.api.nvim_buf_is_valid(buf) then
+            return
         end
+        local bufhidden = vim.bo[buf].bufhidden
+        if bufhidden == "hide" or is_session_excluded_buffer(buf) then
+            return
+        end
+        -- Keep native window-close checks for ordinary file buffers.
+        if keep_split_options and bufhidden == "" and vim.bo[buf].buftype == "" then
+            return
+        end
+        if hidden[buf] == nil then
+            hidden[buf] = bufhidden
+        end
+        vim.bo[buf].bufhidden = "hide"
     end
     buffer_protectors[#buffer_protectors + 1] = protect_buffer
 
@@ -490,20 +603,6 @@ function M.protected(fn)
     end)
 end
 
-function M.only_window(win)
-    local tab = vim.api.nvim_get_current_tabpage()
-    return preserve_buffers(function()
-        return transient_call(function()
-            local number = vim.fn.win_id2win(win)
-            if vim.api.nvim_get_current_tabpage() ~= tab or number == 0 then
-                return false, "target window is no longer in the current tab"
-            end
-            local command = win == vim.api.nvim_get_current_win() and {} or { count = number }
-            return pcall(vim.cmd.only, command)
-        end)
-    end, true)
-end
-
 -- Startup preflight/no-op paths must not suspend or recreate plugin UI. Only
 -- actual editor transitions use the transient-owner protocol in protected().
 function M.preserve_startup(fn)
@@ -525,93 +624,109 @@ local function close_window(win)
     return true
 end
 
-function M.hide()
-    -- Close views, not buffers. No bang: errors must not force-discard data.
-    for _, win in ipairs(vim.api.nvim_list_wins()) do
-        local valid, config = pcall(vim.api.nvim_win_get_config, win)
-        if
-            valid
-            and (config.relative ~= "" or config.external)
-            and not is_session_excluded_window(win)
-        then
+local function is_clean_empty_buffer(buf)
+    return buf
+        and vim.api.nvim_buf_is_valid(buf)
+        and not vim.bo[buf].modified
+        and vim.api.nvim_buf_get_name(buf) == ""
+        and vim.api.nvim_buf_line_count(buf) == 1
+        and vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+end
+
+local function shows_restore_placeholder(win, buf)
+    return vim.api.nvim_win_get_buf(win) == buf and is_clean_empty_buffer(buf)
+end
+
+local function close_editing_area(tab, keep, keep_going)
+    local first_err
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+        if win ~= keep and not is_session_excluded_window(win) then
             local closed, err = close_window(win)
             if not closed then
-                error(err)
-            end
-        end
-    end
-
-    protect_buffers()
-    local tabs_closed, tabs_err = pcall(vim.cmd, "silent tabonly")
-    if not tabs_closed then
-        error(tostring(tabs_err))
-    end
-
-    -- Tab teardown can queue plugin callbacks that still refer to the buffers
-    -- being hidden. Let those callbacks observe the live buffers before the
-    -- caller performs any destructive unload step.
-    local drained, drain_err = pcall(vim.wait, 0)
-    if not drained then
-        error(tostring(drain_err))
-    end
-
-    -- BufWinLeave is too late to change a pending wipe. Refresh protection
-    -- after the callback drain, before closing any newly created views.
-    protect_buffers()
-    local current_tab = vim.api.nvim_get_current_tabpage()
-    local keep
-    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(current_tab)) do
-        local config = vim.api.nvim_win_get_config(win)
-        if
-            config.relative == ""
-            and not config.external
-            and not is_session_excluded_window(win)
-        then
-            keep = win
-            break
-        end
-    end
-
-    if keep then
-        vim.api.nvim_set_current_win(keep)
-        for _, win in ipairs(vim.api.nvim_tabpage_list_wins(current_tab)) do
-            if win ~= keep and not is_session_excluded_window(win) then
-                local closed, err = close_window(win)
-                if not closed then
+                if not keep_going then
                     error(err)
                 end
+                first_err = first_err or err
             end
         end
     end
+    return first_err == nil, first_err
+end
 
-    if not parking or not vim.api.nvim_buf_is_valid(parking) then
+function M.only_window(win)
+    local tab = vim.api.nvim_get_current_tabpage()
+    return preserve_buffers(function()
+        return transient_call(function()
+            if not is_editing_window(win, tab) or vim.api.nvim_get_current_tabpage() ~= tab then
+                return false, "target editing window is no longer in the current tab"
+            end
+            vim.api.nvim_set_current_win(win)
+            return close_editing_area(tab, win, true)
+        end)
+    end, true)
+end
+
+function M.hide(drain_callbacks, tab)
+    tab = resolve_tab(tab)
+    local panel = M.sidebar_window(tab)
+    local keep = M.editing_window(tab)
+    if not keep then
+        error("no editing window available for layout replacement")
+    end
+    local function verify_root(parked)
+        if not matches_editing_root(keep, tab, panel) then
+            error("editing root or sidebar changed during layout replacement")
+        end
+        if parked and not shows_restore_placeholder(keep, parked) then
+            error("editing root buffer changed during layout replacement")
+        end
+    end
+    vim.api.nvim_set_current_win(keep)
+    verify_root()
+
+    -- The root window is reused for a different view. Do not copy its old
+    -- buffer lock to the parking buffer or to splits created from the root.
+    if not is_clean_empty_buffer(parking) then
         parking = vim.api.nvim_create_buf(false, true)
     end
-
     protect_buffers()
-    local parked, park_err = pcall(vim.api.nvim_win_set_buf, 0, parking)
-    if not parked then
-        error(tostring(park_err))
+    vim.wo[keep].winfixbuf = false
+    local parked = parking
+    vim.api.nvim_win_set_buf(keep, parked)
+    verify_root(parked)
+
+    for _, other in ipairs(vim.api.nvim_list_tabpages()) do
+        if other ~= tab and vim.api.nvim_tabpage_is_valid(other) then
+            protect_buffers()
+            verify_root(parked)
+            vim.cmd({
+                cmd = "tabclose",
+                range = { vim.api.nvim_tabpage_get_number(other) },
+                mods = { silent = true },
+            })
+            verify_root(parked)
+        end
     end
+
+    if drain_callbacks ~= false then
+        -- Let queued callbacks observe live buffers before destructive teardown.
+        -- A reversible switch need not synchronously drain pending job events.
+        vim.wait(0)
+        verify_root(parked)
+    end
+    close_editing_area(tab, keep)
+    verify_root(parked)
+
+    vim.api.nvim_set_current_win(keep)
+    verify_root(parked)
 
     for _, buf in ipairs(vim.api.nvim_list_bufs()) do
         if not is_session_excluded_buffer(buf) then
             vim.bo[buf].buflisted = false
         end
     end
-end
-
-local function is_clean_empty_buffer(buf)
-    if not buf or not vim.api.nvim_buf_is_valid(buf) then
-        return false
-    end
-
-    if vim.bo[buf].modified or vim.api.nvim_buf_get_name(buf) ~= "" then
-        return false
-    end
-
-    return vim.api.nvim_buf_line_count(buf) == 1
-        and vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1] == ""
+    verify_root(parked)
+    return tab, keep, panel, parked
 end
 
 local function remove_restore_placeholder(buf, diagnostics)
@@ -633,8 +748,17 @@ local function remove_restore_placeholder(buf, diagnostics)
 end
 
 local function empty_impl(cwd, options)
-    M.hide()
+    local tab, root, panel, parked = M.hide(options and options.drain_callbacks == true or false)
+    local function verify_root()
+        if
+            not matches_editing_root(root, tab, panel)
+            or not shows_restore_placeholder(root, parked)
+        then
+            error("editing root or sidebar changed while opening an empty layout")
+        end
+    end
     command("cd", cwd)
+    verify_root()
 
     local empty
     if options and options.reuse_clean and is_clean_empty_buffer(parking) then
@@ -648,13 +772,21 @@ local function empty_impl(cwd, options)
         empty = vim.api.nvim_create_buf(true, false)
     end
 
-    local changed, change_err = pcall(vim.api.nvim_win_set_buf, 0, empty)
+    local changed, change_err = pcall(function()
+        verify_root()
+        vim.api.nvim_win_set_buf(root, empty)
+    end)
     if not changed then
-        pcall(vim.api.nvim_buf_delete, empty, { force = true })
+        if is_clean_empty_buffer(empty) and #vim.fn.win_findbuf(empty) == 0 then
+            pcall(vim.api.nvim_buf_delete, empty, {})
+        end
         error(tostring(change_err))
     end
-    tab_name.set(0)
-    vim.v.this_session = ""
+    if not matches_editing_root(root, tab, panel) or vim.api.nvim_win_get_buf(root) ~= empty then
+        error("editing root or sidebar changed while opening an empty layout")
+    end
+    vim.api.nvim_set_current_win(root)
+    tab_name.set(tab)
 end
 
 function M.empty(cwd, options)
@@ -667,38 +799,26 @@ function M.empty(cwd, options)
     return emptied
 end
 
-local function layout(node, windows, win, mapping)
+local function layout(node, tab, win)
     local valid, is_valid = pcall(vim.api.nvim_win_is_valid, win)
-    if not valid or not is_valid then
-        return false, "window disappeared while restoring session layout"
+    if
+        not valid
+        or not is_valid
+        or not is_editing_window(win, vim.api.nvim_get_current_tabpage())
+    then
+        return false, "editing window changed while restoring session layout"
+    end
+    if not shows_restore_placeholder(win, tab.placeholder) then
+        return false, "window buffer changed while restoring session layout"
     end
 
     if node[1] == "leaf" then
-        local saved = windows[node[2]]
-        if not saved then
-            return true
+        if tab.expected[win] then
+            return false, "split reused an editing window while restoring session layout"
         end
-
-        mapping[node[2]] = win
-        local buffer_valid, is_buffer_valid = pcall(vim.api.nvim_buf_is_valid, saved.buf)
-        if buffer_valid and is_buffer_valid then
-            local changed, change_err = pcall(vim.api.nvim_win_set_buf, win, saved.buf)
-            if not changed then
-                return false, tostring(change_err)
-            end
-        end
-
-        local called, call_err = pcall(vim.api.nvim_win_call, win, function()
-            if saved.cwd then
-                command("lcd", saved.cwd)
-            end
-
-            vim.fn.winrestview(saved.view)
-        end)
-        if not called then
-            return false, tostring(call_err)
-        end
-
+        tab.mapping[node[2]] = win
+        tab.expected[win] = tab.placeholder
+        tab.leaves[#tab.leaves + 1] = node[2]
         return true
     end
 
@@ -708,6 +828,12 @@ local function layout(node, windows, win, mapping)
         local focused, focus_err = pcall(vim.api.nvim_set_current_win, handles[i - 1])
         if not focused then
             return false, tostring(focus_err)
+        end
+        if
+            vim.api.nvim_get_current_win() ~= handles[i - 1]
+            or not shows_restore_placeholder(handles[i - 1], tab.placeholder)
+        then
+            return false, "editing window changed while restoring session layout"
         end
 
         local split, split_err =
@@ -719,7 +845,7 @@ local function layout(node, windows, win, mapping)
     end
 
     for i, child in ipairs(children) do
-        local restored, restore_err = layout(child, windows, handles[i], mapping)
+        local restored, restore_err = layout(child, tab, handles[i])
         if not restored then
             return false, restore_err
         end
@@ -728,25 +854,191 @@ local function layout(node, windows, win, mapping)
     return true
 end
 
-local function restore_impl(view, rollback)
-    M.hide()
-    command("cd", view.cwd)
+local function minimum_size(node, min_width, min_height)
+    if node[1] == "leaf" then
+        return min_width, min_height
+    end
+    local row = node[1] == "row"
+    local width, height = 0, 0
+    for i, child in ipairs(node[2]) do
+        local w, h = minimum_size(child, min_width, min_height)
+        local separator = i > 1 and 1 or 0
+        if row then
+            width = width + w + separator
+            height = math.max(height, h)
+        else
+            width = math.max(width, w)
+            height = height + h + separator
+        end
+    end
+    return width, height
+end
 
+-- Live views and disk records share a split tree format. A logically open
+-- sidebar gets as much of its preferred width as each incoming layout allows.
+function M.check_layout(tabs)
+    local preferred = sidebar_layout and sidebar_layout.preferred_width()
+    local tabline = (vim.o.showtabline == 2 or (vim.o.showtabline == 1 and #tabs > 1)) and 1 or 0
+    local min_width, min_height = math.max(1, vim.o.winminwidth), math.max(1, vim.o.winminheight)
+    if vim.go.winbar ~= "" then
+        min_height = min_height + 1
+    end
+    local widths = {}
+    for index, tab in ipairs(tabs) do
+        if not tab.layout then
+            return false, "session tab " .. index .. " has no editing layout"
+        end
+        local statusline = (
+            vim.o.laststatus >= 2 or (vim.o.laststatus == 1 and tab.layout[1] ~= "leaf")
+        )
+                and 1
+            or 0
+        local available_height = vim.o.lines - vim.o.cmdheight - tabline - statusline
+        local available_width = vim.o.columns
+        local width, height = minimum_size(tab.layout, min_width, min_height)
+        if width > available_width or height > available_height then
+            return false,
+                ("session layout in tab %d does not fit: needs %dx%d, has %dx%d"):format(
+                    index,
+                    width,
+                    height,
+                    available_width,
+                    available_height
+                )
+        end
+        local panel_space = available_width - width - 1
+        local panel_height = available_height
+            - ((vim.o.laststatus == 1 and statusline == 0) and 1 or 0)
+        -- Neovim counts 'winminwidth' for the sidebar when splitting the
+        -- editing area, even if it allowed the sidebar to open narrower.
+        if preferred and panel_space >= min_width and height <= panel_height then
+            widths[index] = math.min(math.max(min_width, preferred), panel_space)
+        end
+    end
+    return true, nil, widths
+end
+
+local function resize_layout(node, mapping)
+    if node[1] == "leaf" then
+        return
+    end
+    local row = node[1] == "row"
+    local children, weights = node[2], node[3]
+    local function size(child)
+        return span(child, row and 2 or 1, function(leaf, axis)
+            return geometry(mapping[leaf], axis)
+        end)
+    end
+    local available, total = 0, 0
+    for i, child in ipairs(children) do
+        local first, last = size(child)
+        available, total = available + last - first, total + weights[i]
+    end
+    local assigned, used = 0, 0
+    local move = row and vim.fn.win_move_separator or vim.fn.win_move_statusline
+    -- The final child takes the remaining space without moving a boundary.
+    for i = 1, #children - 1 do
+        local child = children[i]
+        assigned = assigned + weights[i]
+        local first, last, edge = size(child)
+        local target = math.floor(available * assigned / total + 0.5) - used
+        local delta = target - (last - first)
+        if delta ~= 0 then
+            if move(edge, delta) == 0 then
+                error("could not move the split boundary")
+            end
+            first, last = size(child)
+        end
+        used = used + last - first
+    end
+    for _, child in ipairs(children) do
+        resize_layout(child, mapping)
+    end
+end
+
+local function verify_snapshot_buffers(buffers)
+    for buf in pairs(buffers) do
+        if not vim.api.nvim_buf_is_valid(buf) then
+            error("required snapshot buffer was deleted: " .. buf)
+        end
+    end
+end
+
+local function restore_impl(view, rollback, options)
+    local widths = options and options.sidebar_widths
+    if not rollback and not widths then
+        local fits, fit_err, planned_widths = M.check_layout(view.tabs)
+        if not fits then
+            error(fit_err)
+        end
+        widths = planned_widths
+    end
+    local strict_buffers = options and options.strict_buffers
+    if strict_buffers then
+        verify_snapshot_buffers(view.buffers)
+    end
+
+    -- A failed restore can leave one of its new tabs selected. Reuse the
+    -- original host if it survived so rollback keeps its panel and focus.
+    local original_host = rollback and vim.api.nvim_tabpage_is_valid(view.current) and view.current
+    local host, root, panel, parked = M.hide(false, original_host or nil)
     local selected
     local restored_tabs = {}
     local diagnostics = {}
     local tabs = {}
-    for _, tab in ipairs(view.tabs) do
-        if tab.layout then
-            tabs[#tabs + 1] = tab
+    local selected_index
+    for index, tab in ipairs(view.tabs) do
+        if tab.id == view.current then
+            table.insert(tabs, 1, index)
+            selected_index = index
+        else
+            tabs[#tabs + 1] = index
         end
     end
 
-    for index, tab in ipairs(tabs) do
+    local function verify_panel(tab, expected)
+        if M.sidebar_window(tab) ~= expected then
+            error("sidebar changed during layout restore")
+        end
+    end
+
+    for index, source_index in ipairs(tabs) do
+        local tab = view.tabs[source_index]
+        local width = (rollback and tab.sidebar_width) or (widths and widths[source_index])
+        local tab_id = host
         local restore_placeholder
         if index > 1 then
-            vim.cmd("tabnew")
-            restore_placeholder = vim.api.nvim_get_current_buf()
+            restore_placeholder = vim.api.nvim_create_buf(false, true)
+            vim.cmd("tab sbuffer " .. restore_placeholder)
+            tab_id = vim.api.nvim_get_current_tabpage()
+            root = vim.api.nvim_get_current_win()
+            if tab_id == host or vim.api.nvim_win_get_buf(root) ~= restore_placeholder then
+                error("new tab changed while restoring session layout")
+            end
+        end
+        verify_panel(host, panel)
+        if vim.api.nvim_get_current_tabpage() ~= tab_id or not is_editing_window(root, tab_id) then
+            error("editing root changed during layout restore")
+        end
+        local previous_panel = M.sidebar_window(tab_id)
+        if width or previous_panel then
+            local prepared, prepare_err = M.prepare_sidebar(tab_id, width or false)
+            if not prepared then
+                error(prepare_err)
+            end
+        end
+        local tab_panel = M.sidebar_window(tab_id)
+        if
+            (width and (not tab_panel or (previous_panel and previous_panel ~= tab_panel)))
+            or (not width and tab_panel)
+        then
+            error("sidebar changed during layout restore")
+        end
+        if tab_id == host then
+            panel = tab_panel
+        end
+        if vim.api.nvim_get_current_tabpage() ~= tab_id or not is_editing_window(root, tab_id) then
+            error("editing root changed during layout restore")
         end
 
         -- New tabs inherit the previous window's local cwd. Clear inherited
@@ -756,38 +1048,82 @@ local function restore_impl(view, rollback)
             command("tcd", tab.cwd)
         end
         tab_name.set(0, tab.name)
+        verify_panel(host, panel)
+        verify_panel(tab_id, tab_panel)
 
-        local mapping = {}
-        local laid_out, layout_err =
-            layout(tab.layout, tab.windows, vim.api.nvim_get_current_win(), mapping)
+        local restored = {
+            id = tab_id,
+            panel = tab_panel,
+            sidebar_width = width,
+            source = tab,
+            mapping = {},
+            expected = {},
+            leaves = {},
+            placeholder = restore_placeholder or parked,
+        }
+        local laid_out, layout_err = layout(tab.layout, restored, root)
         if not laid_out then
             error(layout_err)
         end
+        verify_panel(host, panel)
+        verify_panel(tab_id, tab_panel)
+        restored_tabs[#restored_tabs + 1] = restored
+    end
 
-        local restored_tab = { id = vim.api.nvim_get_current_tabpage(), windows = {} }
-        restored_tabs[#restored_tabs + 1] = restored_tab
-        for old, win in pairs(mapping) do
-            restored_tab.windows[#restored_tab.windows + 1] = {
-                id = old,
-                win = win,
-                saved = tab.windows[old],
-            }
+    -- Settle the split dimensions before installing buffers, so live terminal
+    -- views never see the intermediate sizes used to build the layout.
+    for _, tab in ipairs(restored_tabs) do
+        vim.api.nvim_set_current_tabpage(tab.id)
+        verify_panel(host, panel)
+        verify_panel(tab.id, tab.panel)
+        if tab.sidebar_width then
+            local prepared, prepare_err = M.prepare_sidebar(tab.id, tab.sidebar_width)
+            if not prepared then
+                error(prepare_err)
+            end
         end
-
-        for _, float in ipairs(tab.floats) do
+        local resized, resize_err = pcall(resize_layout, tab.source.layout, tab.mapping)
+        if not resized then
+            diagnostics[#diagnostics + 1] = "failed to restore window sizes: "
+                .. tostring(resize_err)
+        end
+        for _, leaf in ipairs(tab.leaves) do
+            local win, saved = tab.mapping[leaf], tab.source.windows[leaf]
+            if
+                not is_editing_window(win, tab.id)
+                or not shows_restore_placeholder(win, tab.placeholder)
+            then
+                error("window buffer changed while restoring session layout")
+            end
+            if vim.api.nvim_buf_is_valid(saved.buf) then
+                vim.wo[win].winfixbuf = false
+                vim.api.nvim_win_set_buf(win, saved.buf)
+                if
+                    not vim.api.nvim_win_is_valid(win)
+                    or vim.api.nvim_win_get_buf(win) ~= saved.buf
+                then
+                    error("window buffer changed while restoring session layout")
+                end
+                tab.expected[win] = saved.buf
+            elseif strict_buffers then
+                error("required snapshot buffer was deleted: " .. saved.buf)
+            end
+        end
+        for _, float in ipairs(tab.source.floats) do
             local buffer_valid, is_buffer_valid = pcall(vim.api.nvim_buf_is_valid, float.saved.buf)
             if buffer_valid and is_buffer_valid then
                 local config = vim.deepcopy(float.config)
                 if config.relative == "win" then
-                    config.win = mapping[config.win] or vim.api.nvim_get_current_win()
+                    config.win = tab.mapping[config.win] or vim.api.nvim_get_current_win()
                 end
 
                 local opened, win = pcall(vim.api.nvim_open_win, float.saved.buf, false, config)
                 if not opened then
                     error(tostring(win))
                 end
-                mapping[float.id] = win
+                tab.mapping[float.id], tab.expected[win] = win, float.saved.buf
                 local called, call_err = pcall(vim.api.nvim_win_call, win, function()
+                    vim.wo[win].winfixbuf = float.saved.winfixbuf == true
                     if float.saved.cwd then
                         command("lcd", float.saved.cwd)
                     end
@@ -800,55 +1136,24 @@ local function restore_impl(view, rollback)
             end
         end
 
-        remove_restore_placeholder(restore_placeholder, diagnostics)
-
-        if mapping[tab.current] then
-            local focused, focus_err = pcall(vim.api.nvim_set_current_win, mapping[tab.current])
-            if not focused then
-                error(tostring(focus_err))
-            end
+        if tab.placeholder ~= parked then
+            remove_restore_placeholder(tab.placeholder, diagnostics)
         end
-
-        if tab.id == view.current then
-            selected = vim.api.nvim_get_current_win()
+        for old, saved in pairs(tab.source.windows) do
+            local win = tab.mapping[old]
+            vim.api.nvim_win_call(win, function()
+                vim.wo[win].winfixbuf = saved.winfixbuf == true
+                if saved.cwd then
+                    command("lcd", saved.cwd)
+                end
+                vim.fn.winrestview(saved.view)
+            end)
         end
-    end
-
-    -- Build every tab before applying dimensions: with showtabline=1, sizing
-    -- the first tab while it is alone gives the hidden tabline's row to
-    -- cmdheight. Repeated captures/restores would keep accumulating that row.
-    for _, tab in ipairs(restored_tabs) do
-        -- Resize in the owning tab so Neovim uses its command/status-line space.
-        local focused, focus_err = pcall(vim.api.nvim_set_current_tabpage, tab.id)
-        if not focused then
-            error(tostring(focus_err))
-        end
-
-        for _, window in ipairs(tab.windows) do
-            local width_ok, width_err =
-                pcall(vim.api.nvim_win_set_width, window.win, window.saved.width)
-            if not width_ok then
-                table.insert(
-                    diagnostics,
-                    string.format(
-                        "failed to restore window %s width: %s",
-                        window.id,
-                        tostring(width_err)
-                    )
-                )
-            end
-
-            local height_ok, height_err =
-                pcall(vim.api.nvim_win_set_height, window.win, window.saved.height)
-            if not height_ok then
-                table.insert(
-                    diagnostics,
-                    string.format(
-                        "failed to restore window %s height: %s",
-                        window.id,
-                        tostring(height_err)
-                    )
-                )
+        local focus = tab.mapping[tab.source.current or M.view_tab_editing_window(tab.source)]
+        if focus then
+            vim.api.nvim_set_current_win(focus)
+            if tab.source.id == view.current then
+                selected = focus
             end
         end
     end
@@ -859,420 +1164,46 @@ local function restore_impl(view, rollback)
         end
     end
 
-    if selected then
-        local focused, focus_err = pcall(vim.api.nvim_set_current_win, selected)
-        if not focused then
-            error(tostring(focus_err))
+    vim.api.nvim_set_current_tabpage(host)
+    if selected_index and selected_index > 1 then
+        vim.cmd.tabmove(selected_index)
+    end
+    if rollback and view.sidebar_focused and panel then
+        vim.api.nvim_set_current_win(panel)
+    elseif selected then
+        vim.api.nvim_set_current_win(selected)
+    end
+
+    -- Applying cwd, switching tabs and setting the buffer listing can run
+    -- callbacks after a split's initial buffer assignment has been checked.
+    verify_panel(host, panel)
+    for _, tab in ipairs(restored_tabs) do
+        verify_panel(tab.id, tab.panel)
+        for win, buf in pairs(tab.expected) do
+            if
+                not vim.api.nvim_win_is_valid(win)
+                or vim.api.nvim_win_get_tabpage(win) ~= tab.id
+                or vim.api.nvim_win_get_buf(win) ~= buf
+            then
+                error("window buffer changed while restoring session layout")
+            end
         end
     end
 
-    vim.v.this_session = view.this_session
-
+    if strict_buffers then
+        verify_snapshot_buffers(view.buffers)
+    end
     return diagnostics
 end
 
-function M.restore(view, rollback)
+function M.restore(view, rollback, options)
     local restored, err = transient_call(function()
-        return restore_impl(view, rollback)
+        return restore_impl(view, rollback, options)
     end)
     if restored == false and err then
         error(err)
     end
     return restored
-end
-
--- Source a persisted snapshot selected by the lifecycle/storage layers.
--- The editor adapter intentionally does not resolve or validate session IDs.
-M.snapshot = legacy_snapshot
-M.load = legacy_load
-M._legacy_snapshot = legacy_snapshot
-M._legacy_load = legacy_load
-
-local function leave_terminal_mode()
-    if vim.api.nvim_get_mode().mode ~= "t" then
-        return true
-    end
-
-    local normal_mode_keys = vim.api.nvim_replace_termcodes("<C-\\><C-N>", true, false, true)
-    local feed_ok, feed_error = pcall(vim.api.nvim_feedkeys, normal_mode_keys, "nx", false)
-    if not feed_ok then
-        return false, "failed to leave terminal mode: " .. tostring(feed_error)
-    end
-
-    if vim.api.nvim_get_mode().mode == "t" then
-        return false, "failed to leave terminal mode"
-    end
-
-    return true
-end
-
-function M.source_snapshot(snapshot_path, content)
-    if type(content) ~= "string" then
-        return false, "secure session snapshot content is required"
-    end
-
-    protect_buffers()
-    local terminal_mode_left, terminal_error = leave_terminal_mode()
-    if not terminal_mode_left then
-        return false, terminal_error
-    end
-
-    -- :mksession remembers the empty starting buffer for cleanup. Autocommands
-    -- or bufhidden=wipe may remove it first; guard only that generated cleanup
-    -- so E517 cannot abort the rest of the snapshot. Do not rewrite stored data
-    -- or suppress other Vimscript errors.
-    content = content:gsub("(\nif exists%('s:wipebuf'%) && )", "%1bufexists(s:wipebuf) && ")
-
-    -- Storage reads the snapshot through its descriptor-relative, no-follow
-    -- boundary. Execute the validated content in memory; :source would reopen
-    -- a pathname and reintroduce the leaf-replacement race.
-    local module = get_ui2()
-    local ui2_active = false
-    if module and type(module.check_targets) == "function" then
-        for _, win in pairs(module.wins or {}) do
-            if vim.api.nvim_win_is_valid(win) then
-                ui2_active = true
-                break
-            end
-        end
-    end
-
-    local sourced, source_err = pcall(vim.api.nvim_exec, content, false)
-    -- Generated :only/:tabonly commands can close editor-owned UI2 floats.
-    -- Reconcile their targets even when snapshot execution fails, before rollback.
-    local refreshed, refresh_err = true, nil
-    if ui2_active then
-        refreshed, refresh_err = pcall(module.check_targets)
-    end
-    if not sourced then
-        error(tostring(source_err) .. (refreshed and "" or "; UI2: " .. tostring(refresh_err)))
-    end
-    if not refreshed then
-        error("failed to restore UI2 targets: " .. tostring(refresh_err))
-    end
-    vim.v.this_session = snapshot_path
-    return true
-end
-
-local function open_descriptor_path(fd)
-    for _, prefix in ipairs({ "/proc/self/fd", "/dev/fd" }) do
-        local candidate = prefix .. "/" .. tostring(fd)
-        local stat = vim.uv.fs_stat(candidate)
-        if stat and stat.type == "file" then
-            return candidate
-        end
-    end
-    return nil
-end
-
-local function float_for_snapshot(win, saved)
-    -- Neovim skips floats in :mksession. Keep the actual window alive so its
-    -- buffer, folds, local options and plugin state survive the projection.
-    vim.api.nvim_win_set_config(win, {
-        relative = "editor",
-        width = saved.width,
-        height = saved.height,
-        row = 0,
-        col = 0,
-        hide = true,
-    })
-end
-
-local function restore_snapshot_splits(node, slot, scratch)
-    local api = vim.api
-    if node[1] == "leaf" then
-        api.nvim_win_set_config(node[2], { win = slot, split = "right", hide = false })
-        api.nvim_win_close(slot, false)
-        return
-    end
-    local slots = { slot }
-    for index = 2, #node[2] do
-        slots[index] = api.nvim_open_win(scratch, false, {
-            win = slots[index - 1],
-            split = node[1] == "row" and "right" or "below",
-        })
-    end
-    for index, child in ipairs(node[2]) do
-        restore_snapshot_splits(child, slots[index], scratch)
-    end
-end
-
-local function write_filtered_snapshot(write)
-    local api = vim.api
-    local is_managed = require("sess.terminal.views").is_managed
-    local managed = vim.tbl_filter(is_managed, api.nvim_list_bufs())
-    if #managed == 0 then
-        return write()
-    end
-
-    local original = M.capture()
-    local focus = api.nvim_get_current_win()
-    local projections, anchor, projected_focus = {}, nil, nil
-    for index, tab in ipairs(original.tabs) do
-        local excluded, kept = {}, nil
-        for _, win in ipairs(api.nvim_tabpage_list_wins(tab.id)) do
-            local saved = tab.windows[win]
-            if saved then
-                if is_managed(saved.buf) then
-                    excluded[#excluded + 1] = win
-                else
-                    kept = kept or win
-                end
-            end
-        end
-        anchor = anchor or kept
-        if tab.id == original.current then
-            projected_focus = kept
-        end
-        if #excluded > 0 then
-            projections[#projections + 1] = {
-                excluded = excluded,
-                kept = kept,
-                tab = tab,
-                index = index,
-            }
-        end
-    end
-
-    local eventignore = vim.o.eventignore
-    vim.o.eventignore = "all"
-    local ok, err = preserve_buffers(function()
-        local scratch, fallback, listed = nil, nil, {}
-        local wrote, result, write_err = pcall(function()
-            for _, buf in ipairs(managed) do
-                listed[buf] = vim.bo[buf].buflisted
-                vim.bo[buf].buflisted = false
-            end
-            if #projections > 0 then
-                scratch = api.nvim_create_buf(false, false)
-                if not anchor then
-                    fallback = api.nvim_open_win(scratch, true, { split = "right" })
-                    anchor = fallback
-                end
-            end
-            for _, entry in ipairs(projections) do
-                local tab = entry.tab
-                if entry.kept then
-                    if vim.list_contains(entry.excluded, tab.current) then
-                        api.nvim_set_current_win(entry.kept)
-                    end
-                    entry.changed = true
-                    for _, win in ipairs(entry.excluded) do
-                        float_for_snapshot(win, tab.windows[win])
-                    end
-                elseif not fallback or api.nvim_win_get_tabpage(fallback) ~= tab.id then
-                    local number = api.nvim_tabpage_get_number(tab.id)
-                    entry.vars = vim.fn.gettabvar(number, "")
-                    entry.slot = api.nvim_open_win(scratch, false, {
-                        win = entry.excluded[1],
-                        split = "right",
-                    })
-                    api.nvim_set_current_win(anchor)
-                    for _, win in ipairs(entry.excluded) do
-                        api.nvim_win_set_config(win, { win = anchor, split = "right" })
-                        float_for_snapshot(win, tab.windows[win])
-                    end
-                    for _, float in ipairs(tab.floats) do
-                        api.nvim_win_set_config(float.id, { win = anchor, split = "right" })
-                        entry.moved_floats = entry.moved_floats or {}
-                        entry.moved_floats[#entry.moved_floats + 1] = float
-                        float_for_snapshot(float.id, float.saved)
-                    end
-                    api.nvim_win_close(entry.slot, false)
-                    entry.slot, entry.closed = nil, true
-                else
-                    entry.kept, entry.changed = fallback, true
-                    api.nvim_set_current_win(fallback)
-                    for _, win in ipairs(entry.excluded) do
-                        float_for_snapshot(win, tab.windows[win])
-                    end
-                end
-            end
-            api.nvim_set_current_win(
-                api.nvim_win_get_config(focus).hide and (projected_focus or anchor) or focus
-            )
-            return write()
-        end)
-
-        local restore_errors = {}
-        for _, entry in ipairs(projections) do
-            local restored, restore_err = pcall(function()
-                local tab = entry.tab
-                local slot = entry.slot
-                if entry.closed then
-                    vim.cmd("tab sbuffer " .. scratch)
-                    vim.cmd.tabmove(entry.index - 1)
-                    slot = api.nvim_get_current_win()
-                    command("cd", original.cwd)
-                    if tab.cwd then
-                        command("tcd", tab.cwd)
-                    end
-                    for name, value in pairs(entry.vars) do
-                        api.nvim_tabpage_set_var(0, name, value)
-                    end
-                elseif entry.changed then
-                    slot = entry.kept == fallback and fallback
-                        or api.nvim_open_win(scratch, false, { win = entry.kept, split = "right" })
-                end
-                if not slot then
-                    return
-                end
-                api.nvim_set_current_win(slot)
-                -- Rebuild the split tree around a scratch window using the
-                -- original handles for the leaves.
-                for win, saved in pairs(tab.windows) do
-                    if api.nvim_win_get_config(win).relative == "" then
-                        float_for_snapshot(win, saved)
-                    end
-                end
-                restore_snapshot_splits(tab.layout, slot, scratch)
-                for _, float in ipairs(entry.moved_floats or {}) do
-                    api.nvim_win_set_config(float.id, {
-                        win = next(tab.windows),
-                        split = "right",
-                        hide = false,
-                    })
-                    api.nvim_win_set_config(float.id, float.config)
-                end
-                for win, saved in pairs(tab.windows) do
-                    api.nvim_win_set_width(win, saved.width)
-                    api.nvim_win_set_height(win, saved.height)
-                    api.nvim_win_call(win, function()
-                        vim.fn.winrestview(saved.view)
-                    end)
-                end
-                api.nvim_set_current_win(tab.current)
-            end)
-            if not restored then
-                restore_errors[#restore_errors + 1] = tostring(restore_err)
-            end
-        end
-        for buf, was_listed in pairs(listed) do
-            vim.bo[buf].buflisted = was_listed
-        end
-        api.nvim_set_current_win(focus)
-        if scratch and #vim.fn.win_findbuf(scratch) == 0 then
-            api.nvim_buf_delete(scratch, {})
-        end
-        if #restore_errors > 0 then
-            return false,
-                "could not restore live editor after writing the session snapshot: "
-                    .. table.concat(restore_errors, "; ")
-        end
-        if not wrote then
-            return false, tostring(result)
-        end
-        return result, write_err
-    end)
-    vim.o.eventignore = eventignore
-    return ok, not ok and err or nil
-end
-
-local terminal_focus_prefix = '" sess-terminal-focus '
-
-function M.snapshot_terminal_focus(content)
-    local id, position =
-        content:match("\n" .. vim.pesc(terminal_focus_prefix) .. "([0-9a-f]+) (%d+)\r?\n")
-    if not id or #id ~= 32 or #position > 10 then
-        return
-    end
-    local tab = tonumber(position)
-    if tab > 0 then
-        return { id = id, tab = tab }
-    end
-end
-
-local function write_snapshot_metadata(destination, terminal_focus)
-    local tabs = vim.opt.sessionoptions:get()
-    local tabpages = vim.tbl_contains(tabs, "tabpages") and vim.api.nvim_list_tabpages()
-        or { vim.api.nvim_get_current_tabpage() }
-    local lines = {}
-    for number, tab in ipairs(tabpages) do
-        local name = tab_name.get(tab)
-        if name then
-            -- The tab number and variable are fixed metadata. Serialize user
-            -- text as a single-quoted Vimscript value before appending it.
-            lines[#lines + 1] = ("call settabvar(%d, '%s', %s)"):format(
-                number,
-                tab_name.variable,
-                vim.fn.string(name)
-            )
-        end
-    end
-    if terminal_focus then
-        lines[#lines + 1] = terminal_focus
-    end
-    if #lines == 0 then
-        return true
-    end
-
-    -- Restore names before the optional companion script and SessionLoadPost
-    -- can observe or reorder the tabs. The destination is still temporary.
-    local ok, result = pcall(function()
-        local snapshot = vim.fn.readfile(destination)
-        local index
-        for i, line in ipairs(snapshot) do
-            if line:match("^let s:sx = ") or line == "doautoall SessionLoadPost" then
-                index = i
-                break
-            end
-        end
-        if not index then
-            error("Neovim session footer is missing")
-        end
-        for i = #lines, 1, -1 do
-            table.insert(snapshot, index, lines[i])
-        end
-        return vim.fn.writefile(snapshot, destination)
-    end)
-    if not ok or result ~= 0 then
-        return false, "failed to write metadata to session snapshot: " .. tostring(result)
-    end
-    return true
-end
-
--- Write a snapshot to the caller-provided temporary path. Storage owns the
--- replacement policy and supplies this path. When a descriptor is supplied,
--- pass the descriptor itself to :mksession so Vim cannot redirect the write
--- by replacing the temporary pathname.
-function M.write_snapshot(snapshot_path, legacy_item, fd)
-    if M.snapshot ~= legacy_snapshot then
-        return transient_call(function()
-            return M.snapshot(legacy_item)
-        end)
-    end
-
-    local destination = snapshot_path
-    if fd then
-        destination = open_descriptor_path(fd)
-        if not destination then
-            return false, "secure snapshot descriptor path is unavailable"
-        end
-    end
-
-    return transient_call(function()
-        local terminal_focus
-        local id = legacy_item
-            and terminal_views.focus_identity(vim.api.nvim_get_current_buf(), legacy_item.id)
-        if id then
-            local tab = vim.tbl_contains(vim.opt.sessionoptions:get(), "tabpages")
-                    and vim.fn.tabpagenr()
-                or 1
-            terminal_focus = (terminal_focus_prefix .. "%s %d"):format(id, tab)
-        end
-        return write_filtered_snapshot(function()
-            local ok, err = pcall(vim.cmd, {
-                cmd = "mksession",
-                bang = true,
-                args = { destination },
-                magic = { file = false, bar = false },
-            })
-            if not ok then
-                return false, tostring(err)
-            end
-            return write_snapshot_metadata(destination, terminal_focus)
-        end)
-    end)
 end
 
 -- Reuse an existing window. Open a tab only if requested and no window shows the buffer.
@@ -1283,6 +1214,9 @@ function M.focus_buffer(bufnr, preferred_winid, open_tab)
     end
 
     local function contains(win)
+        if M.is_sidebar_window(win) then
+            return false
+        end
         local ok, value = pcall(vim.api.nvim_win_get_buf, win)
         return ok and (value == bufnr or terminal_views.live_buffer(value) == bufnr)
     end

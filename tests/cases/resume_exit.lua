@@ -50,9 +50,12 @@ end
 
 -- A required save and a workspace write fail at different stages, both leaving
 -- the old record in place. A failed workspace write does not undo the snapshot.
-local saved_path = root .. "/store/sessions/b/session.vim"
-local function contains_saved()
-    return table.concat(vim.fn.readfile(saved_path), "\n"):find("changed%.txt") ~= nil
+local saved_path = root .. "/store/sessions/b/session.json"
+local function contains_saved(name)
+    local snapshot = vim.json.decode(table.concat(vim.fn.readfile(saved_path), "\n"))
+    return vim.iter(snapshot.buffers):any(function(buffer)
+        return buffer.kind == "file" and buffer.path == root .. "/" .. name
+    end)
 end
 local prepare = [[
 assert(api.session.load("b"))
@@ -60,10 +63,10 @@ vim.fn.writefile({ "new context" }, root .. "/changed.txt")
 vim.cmd.edit(root .. "/changed.txt")
 ]]
 local failed_save =
-    launch("", prepare .. inject("session%.vim$", "injected exit save failure"), nil, fixed_clock)
+    launch("", prepare .. inject("session%.json$", "injected exit save failure"), nil, fixed_clock)
 fixture.equal(prior, bytes())
 assert(failed_save.stderr:find("injected exit save failure", 1, true))
-assert(not contains_saved())
+assert(not contains_saved("changed.txt"))
 local failed_write = launch(
     "",
     prepare .. inject(vim.fn.sha256(root) .. "%.json$", "injected workspace write failure"),
@@ -72,7 +75,7 @@ local failed_write = launch(
 )
 fixture.equal(prior, bytes())
 assert(failed_write.stderr:find("injected workspace write failure", 1, true))
-assert(contains_saved())
+assert(contains_saved("changed.txt"))
 
 -- Disabled/filtered autosave still publishes membership but not a snapshot.
 for _, options in ipairs({ "auto_save = false,", 'exclude_filetypes = { "skip" },' }) do
@@ -87,8 +90,8 @@ vim.bo.filetype = "skip"
 ]]
     )
     fixture.equal({ "a", "b" }, record().active_ids)
-    assert(contains_saved())
-    assert(not table.concat(vim.fn.readfile(saved_path), "\n"):find("not%-saved%.txt"))
+    assert(contains_saved("changed.txt"))
+    assert(not contains_saved("not-saved.txt"))
 end
 
 -- A committed snapshot's metadata warning still publishes; UI observers are

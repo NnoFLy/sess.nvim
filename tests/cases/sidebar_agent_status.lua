@@ -1,6 +1,7 @@
 fixture.setup()
 
 local api = require("sess.api")
+local editor = require("sess.editor")
 local display = require("sess.ui.display")
 local icons = require("sess.ui.icons")
 local rows = require("sess.ui.rows")
@@ -403,7 +404,9 @@ assert(require("sess.editor").protected(function()
     now = 181000
     return true
 end))
-assert(subscriber and lookup("needs input 3m"))
+assert(vim.wait(1000, function()
+    return subscriber and lookup("needs input 3m")
+end))
 
 -- Changing tabs drops the old subscription, then attaches the visible view.
 local left = false
@@ -416,9 +419,16 @@ vim.api.nvim_create_autocmd("TabLeave", {
 })
 local polls_before_tab = polls
 now = 241000
+local origin = vim.api.nvim_get_current_tabpage()
 vim.cmd.tabnew()
 assert(left and subscriber and lookup("needs input 4m"))
-vim.cmd.tabclose()
+local new_view = assert(editor.sidebar_window())
+assert(new_view ~= win)
+fixture.equal(vim.api.nvim_win_get_buf(win), vim.api.nvim_win_get_buf(new_view))
+fixture.equal(win, editor.sidebar_window(origin))
+vim.cmd.tabprevious()
+vim.cmd("2tabclose")
+fixture.equal(win, editor.sidebar_window())
 assert(subscriber and lookup("needs input 4m"))
 fixture.equal(polls_before_tab, polls)
 assert(sidebar.close())

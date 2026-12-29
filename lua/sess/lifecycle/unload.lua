@@ -96,20 +96,10 @@ function M.run(destination, options, context)
     elseif plan.decision == "save" then
         local view = state.get_view(item.id)
         if view then
-            local original = editor.capture()
-            local refreshed, refresh_err, refresh_diagnostics = rollback.change(function()
-                local restore_diagnostics = editor.restore(view)
-                local ok, snapshot_err = save.snapshot(item)
-                if not ok then
-                    error(snapshot_err)
-                end
-                vim.list_extend(restore_diagnostics, editor.restore(original))
-                return restore_diagnostics
-            end)
+            local refreshed, refresh_err = save.snapshot(item, view)
             if not refreshed then
                 return false, "failed to refresh unloaded session: " .. tostring(refresh_err)
             end
-            vim.list_extend(diagnostics, refresh_diagnostics or {})
         end
     end
 
@@ -126,7 +116,7 @@ function M.run(destination, options, context)
                 return false, lookup_err
             end
             if is_current then
-                editor.empty(vim.fn.getcwd())
+                editor.empty(editor.editing_cwd(), { drain_callbacks = true })
             end
             local ok, apply_err = terminals.apply(terminal_plan, effects)
             if not ok then

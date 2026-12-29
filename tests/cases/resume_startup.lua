@@ -18,6 +18,12 @@ local bytes =
 vim.fn.writefile({ bytes }, path, "b")
 vim.fn.writefile({ "explicit content" }, fixture.root .. "/explicit.txt")
 vim.fn.writefile({ "let g:script = 1" }, fixture.root .. "/explicit.vim")
+fixture.startup([[
+check(function()
+    vim.cmd.edit("explicit.txt")
+    vim.cmd.mksession("native.vim")
+end)
+]])
 local directory = fixture.root .. "/directory target"
 for _, case in ipairs({
     { { "explicit.txt" }, 'assert(vim.api.nvim_get_current_line() == "explicit content")' },
@@ -29,6 +35,13 @@ for _, case in ipairs({
     { { "+let g:explicit = 1" }, "assert(vim.g.explicit == 1)" },
     { { "--cmd", "let g:explicit = 1" }, "assert(vim.g.explicit == 1)" },
     { { "-S", "explicit.vim" }, "assert(vim.g.script == 1)" },
+    {
+        { "-S", "native.vim" },
+        [[
+assert(vim.api.nvim_get_current_line() == "explicit content")
+assert(vim.v.this_session == root .. "/native.vim")
+]],
+    },
     { { "-" }, 'assert(vim.api.nvim_get_current_line() == "stdin content")', "stdin content\n" },
     { {}, "", nil, 'vim.cmd("split")\n' },
     { {}, "", nil, nil, "auto_resume = false," },
@@ -39,7 +52,9 @@ for _, case in ipairs({
         .. [[
 assert(api.state.current() == nil)
 assert(#api.state.active() == 0)
+local native_session = vim.v.this_session
 assert(api.session.load("other"))
+assert(vim.v.this_session == native_session)
 vim.fn.writefile({ "manually managed" }, root .. "/saved-at-exit.txt")
 vim.cmd.edit(root .. "/saved-at-exit.txt")
 ]]
@@ -50,9 +65,10 @@ vim.cmd.edit(root .. "/saved-at-exit.txt")
     fixture.startup(code, case[1], case[3])
     fixture.equal({ bytes }, vim.fn.readfile(path, "b"))
     fixture.equal(1, #vim.fn.readdir(vim.fs.dirname(path)))
-    assert(
-        table
-            .concat(vim.fn.readfile(fixture.root .. "/store/sessions/other/session.vim"), "\n")
-            :find("saved%-at%-exit.txt")
+    local snapshot = vim.json.decode(
+        table.concat(vim.fn.readfile(fixture.root .. "/store/sessions/other/session.json"), "\n")
     )
+    assert(vim.iter(snapshot.buffers):any(function(buffer)
+        return buffer.kind == "file" and buffer.path == fixture.root .. "/saved-at-exit.txt"
+    end))
 end

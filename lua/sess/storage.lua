@@ -232,7 +232,10 @@ local SESSIONS_DIR = "sessions"
 local TRASH_DIR = "trash"
 
 local METADATA_FILE = "metadata.json"
-local SESSION_FILE = "session.vim"
+local SESSION_FILE = "session.json"
+local LEGACY_SESSION_FILE = "session.vim"
+local SNAPSHOT_MAX_BYTES = 8 * 1024 * 1024
+local SNAPSHOT_MAX_JSON_DEPTH = 128
 local CATALOG_FILE = "catalog.json"
 local CATALOG_VERSION = 1
 local WORKSPACE_MAX_BYTES = 1024 * 1024
@@ -318,9 +321,9 @@ local function file_exists(path)
 end
 
 local function trusted_dir(path, label)
-    local stat, err = vim.uv.fs_lstat(path)
+    local stat, err, code = vim.uv.fs_lstat(path)
     if not stat then
-        return false, "failed to access " .. label .. ": " .. tostring(err or path)
+        return false, "failed to access " .. label .. ": " .. tostring(err or path), code
     end
     if stat.type ~= "directory" then
         return false, "untrusted " .. label .. " (expected a directory): " .. path
@@ -384,6 +387,13 @@ local function same_file(left, right)
         and right.type == "file"
         and left.dev == right.dev
         and left.ino == right.ino
+end
+
+local function matches_directory(stat, identity)
+    return stat
+        and stat.type == "directory"
+        and stat.dev == identity.dev
+        and stat.ino == identity.ino
 end
 
 local function file_stamp(stat)
@@ -504,9 +514,9 @@ end
 
 local function open_storage_dir(path)
     if not descriptor_mode then
-        local trusted, trust_err = trusted_fallback_dir(path, "storage parent directory")
+        local trusted, trust_err, code = trusted_fallback_dir(path, "storage parent directory")
         if not trusted then
-            return nil, trust_err
+            return nil, trust_err, code
         end
         return path
     end
@@ -524,14 +534,16 @@ local function open_storage_dir(path)
         return nil, err
     end
     for component in relative:gmatch("[^/]+") do
-        local child, child_err =
+        local child, child_err, child_code =
             open_descriptor(descriptor_path(current, component), directory_open_flags, 0)
         local current_closed, current_close_err = close_descriptor(current, "storage directory")
         if current_closed then
             current = nil
         end
         if not child then
-            return nil, append_error(child_err, current_closed and nil or current_close_err)
+            return nil,
+                append_error(child_err, current_close_err),
+                current_closed and child_code or nil
         end
         if not current_closed then
             local child_closed, child_close_err = close_descriptor(child, "storage directory")
@@ -809,6 +821,134 @@ local function decode_json(content)
     return data
 end
 
+-- vim.json.decode accepts non-JSON number spellings and overwrites duplicate
+-- keys. Check those, UTF-8, and nesting before passing bytes to its parser.
+local function check_snapshot_json(content)
+    if not content:find("^[ \t\r\n]*{") then
+        return nil, "JSON root must be an object"
+    end
+
+    local stack = {}
+    local expect_key = false
+    local at = 1
+    while at <= #content do
+        local char = content:sub(at, at)
+        if char == "{" or char == "[" then
+            if #stack == SNAPSHOT_MAX_JSON_DEPTH then
+                return nil, "JSON nesting is too deep"
+            end
+            expect_key = char == "{"
+            stack[#stack + 1] = expect_key and {} or false
+            at = at + 1
+        elseif char == "}" or char == "]" then
+            if (char == "}" and not stack[#stack]) or (char == "]" and stack[#stack] ~= false) then
+                return nil, "mismatched JSON delimiters"
+            end
+            stack[#stack] = nil
+            expect_key = false
+            at = at + 1
+        elseif char == "," then
+            expect_key = type(stack[#stack]) == "table"
+            at = at + 1
+        elseif char == '"' then
+            local start = at
+            local escaped = false
+            while true do
+                local special = content:find('["\\%z\1-\31\128-\255]', at + 1)
+                if not special then
+                    return nil, "unterminated JSON string"
+                end
+                local byte = content:byte(special)
+                if byte == 34 then
+                    at = special + 1
+                    break
+                elseif byte == 92 then
+                    escaped = true
+                    at = special + 1
+                elseif byte < 32 then
+                    return nil, "unescaped control byte in JSON string"
+                else
+                    local width
+                    if byte < 224 then
+                        width = 2
+                    elseif byte < 240 then
+                        width = 3
+                    else
+                        width = 4
+                    end
+                    local second = content:byte(special + 1) or 0
+                    local lower = (byte == 224 and 160) or (byte == 240 and 144) or 128
+                    local upper = (byte == 237 and 159) or (byte == 244 and 143) or 191
+                    if byte < 194 or byte > 244 or second < lower or second > upper then
+                        return nil, "invalid UTF-8 in JSON string"
+                    end
+                    for next_byte = special + 2, special + width - 1 do
+                        local continuation = content:byte(next_byte) or 0
+                        if continuation < 128 or continuation > 191 then
+                            return nil, "invalid UTF-8 in JSON string"
+                        end
+                    end
+                    at = special + width - 1
+                end
+            end
+            if expect_key then
+                local key = content:sub(start + 1, at - 2)
+                if escaped then
+                    local ok, decoded = pcall(vim.json.decode, content:sub(start, at - 1))
+                    if not ok then
+                        return nil, "invalid JSON object key"
+                    end
+                    key = decoded
+                end
+                local keys = stack[#stack]
+                if keys[key] then
+                    return nil, "duplicate JSON object key"
+                end
+                keys[key] = true
+                expect_key = false
+            end
+        elseif char == "-" or char:match("%d") then
+            local start = at
+            local _, last = content:find("^-?%d+", at)
+            if not last then
+                return nil, "invalid JSON number"
+            end
+            local digits = char == "-" and at + 1 or at
+            if last > digits and content:sub(digits, digits) == "0" then
+                return nil, "leading zero in JSON number"
+            end
+            at = last + 1
+            if content:sub(at, at) == "." then
+                _, last = content:find("^%.%d+", at)
+                if not last then
+                    return nil, "invalid JSON fraction"
+                end
+                at = last + 1
+            end
+            if content:sub(at, at):match("[eE]") then
+                _, last = content:find("^[eE][+-]?%d+", at)
+                if not last then
+                    return nil, "invalid JSON exponent"
+                end
+                at = last + 1
+            end
+            local number = tonumber(content:sub(start, at - 1))
+            if not number or math.abs(number) == math.huge then
+                return nil, "JSON number is out of range"
+            end
+        elseif char == " " or char == "\t" or char == "\r" or char == "\n" or char == ":" then
+            at = at + 1
+        elseif content:sub(at, at + 3) == "true" or content:sub(at, at + 3) == "null" then
+            at = at + 4
+        elseif content:sub(at, at + 4) == "false" then
+            at = at + 5
+        else
+            return nil, "invalid JSON token"
+        end
+    end
+    return true
+end
+
 ---@param path string
 ---@param max_size integer?
 ---@return table?, string?
@@ -976,167 +1116,200 @@ validate_id = function(id)
     return true
 end
 
----@param id Sess.SessionId
----@param generate fun(path: string, fd: integer?)
----@return boolean, string?
-local function replace_snapshot_path(id, generate)
-    local paths = session_paths(id)
-    local trusted, trust_err = trusted_fallback_dir(paths.dir, "session directory")
-    if not trusted then
-        return false, trust_err
+-- Inventory both leaf names without following them or reading legacy Vimscript.
+local function snapshot_entry(paths, parent)
+    local destination = descriptor_mode and descriptor_path(parent, SESSION_FILE) or paths.session
+    local legacy = descriptor_mode and descriptor_path(parent, LEGACY_SESSION_FILE)
+        or join(parent, LEGACY_SESSION_FILE)
+    local stat, stat_err, stat_code = vim.uv.fs_lstat(destination)
+    local legacy_stat, legacy_err, legacy_code = vim.uv.fs_lstat(legacy)
+    if stat and legacy_stat then
+        return nil,
+            "ambiguous session snapshot: both session.json and session.vim exist",
+            "ambiguous"
+    end
+    if not stat and stat_code ~= "ENOENT" then
+        return nil, "unreadable session snapshot: " .. tostring(stat_err), "unavailable"
+    end
+    if not legacy_stat and legacy_code ~= "ENOENT" then
+        return nil, "could not inspect legacy snapshot: " .. tostring(legacy_err), "unavailable"
+    end
+    if legacy_stat then
+        return nil, "unsupported legacy session snapshot (session.vim)", "unsupported"
+    end
+    if not stat then
+        return nil, "missing session snapshot: " .. paths.session, "missing"
+    end
+    if stat.type ~= "file" then
+        return nil,
+            "unreadable session snapshot (expected a regular file): " .. paths.session,
+            "unavailable"
+    end
+    return stat
+end
+
+local function read_snapshot_at(paths, parent)
+    local entry, err, status = snapshot_entry(paths, parent)
+    if not entry then
+        return nil, err, status
+    end
+    if entry.size > SNAPSHOT_MAX_BYTES then
+        return nil, "invalid session snapshot: file is too large", "invalid"
     end
 
-    local fd, temporary = make_temporary(paths.session .. ".tmp-XXXXXX")
+    local content, read_err, _, stat = read_file(paths.session, SNAPSHOT_MAX_BYTES, parent, true)
+    if not content then
+        return nil, "unreadable session snapshot: " .. tostring(read_err), "unavailable"
+    end
+    local stamp = file_stamp(stat)
+    if not stamp_matches(file_stamp(entry), stamp) then
+        return nil, "unreadable session snapshot: file changed while opening", "unavailable"
+    end
+    local checked, check_err = check_snapshot_json(content)
+    if not checked then
+        return nil, "invalid session snapshot: " .. check_err, "invalid"
+    end
+    local record, decode_err = decode_json(content)
+    if not record then
+        return nil, "invalid session snapshot: " .. decode_err, "invalid"
+    end
+    local valid, validation_err, validation_status = require("sess.snapshot").validate(record)
+    if not valid then
+        return nil, validation_err, validation_status
+    end
+    return record, nil, nil, stamp
+end
+
+local function write_snapshot_at(paths, parent, content, previous)
+    local parent_path = descriptor_mode and descriptor_path(parent) or parent
+    local pattern = join(parent_path, "." .. SESSION_FILE .. ".tmp-XXXXXX")
+    local fd, temporary = make_temporary(pattern)
     if not fd then
         return false, temporary
     end
-
-    local called, generated, generate_err = pcall(generate, temporary, nil)
-    if not called or generated == false then
-        local closed, close_err = close_descriptor(fd, "temporary snapshot")
-        if closed then
-            fd = nil
-        end
-        local err = unlink_with_error(temporary, tostring(called and generate_err or generated))
-        return false, append_error(err, closed and nil or close_err)
+    if descriptor_mode then
+        temporary = descriptor_path(parent, vim.fs.basename(temporary))
     end
 
-    local temporary_stat = vim.uv.fs_lstat(temporary)
-    if not temporary_stat or temporary_stat.type ~= "file" then
-        local closed, close_err = close_descriptor(fd, "temporary snapshot")
-        if closed then
-            fd = nil
+    local created = vim.uv.fs_fstat(fd)
+    local err
+    if not created or created.type ~= "file" then
+        err = "could not identify temporary snapshot file"
+    else
+        local written, write_err = write_all(fd, content)
+        if not written then
+            err = write_err
+        else
+            local synced, sync_err = vim.uv.fs_fsync(fd)
+            if not synced then
+                err = sync_err or "failed to sync temporary snapshot"
+            end
         end
-        local err = unlink_with_error(temporary, "snapshot generator did not create a regular file")
-        return false, append_error(err, closed and nil or close_err)
+    end
+    local final = vim.uv.fs_fstat(fd)
+    local function matches_temporary(stat)
+        return same_file(created, final)
+            and same_file(final, stat)
+            and stamp_matches(file_stamp(final), file_stamp(stat))
+    end
+    local function fail(reason)
+        -- The name can be changed independently of the descriptor we wrote.
+        if matches_temporary(vim.uv.fs_lstat(temporary)) then
+            reason = unlink_with_error(temporary, reason)
+        end
+        return false, reason
     end
 
-    local synced, sync_err = vim.uv.fs_fsync(fd)
     local closed, close_err = close_descriptor(fd, "temporary snapshot")
-    if closed then
-        fd = nil
+    if not closed then
+        err = append_error(err, close_err)
     end
-    if not synced or not closed then
-        local err = sync_err or (not synced and "failed to sync temporary snapshot")
-        err = append_error(err, closed and nil or close_err)
-        return false, unlink_with_error(temporary, err)
+    if err then
+        return fail(err)
     end
 
-    local renamed, rename_err = vim.uv.fs_rename(temporary, paths.session)
+    -- Verify that the destination still matches the validated input before
+    -- replacing it. This is not a cross-process locking protocol.
+    local entry, entry_err, status = snapshot_entry(paths, parent)
+    if
+        (entry and not stamp_matches(previous, file_stamp(entry)))
+        or (not entry and status == "missing" and previous)
+    then
+        return fail("session snapshot changed before replacement")
+    end
+    if not entry and status ~= "missing" then
+        return fail(entry_err)
+    end
+
+    if not matches_temporary(vim.uv.fs_lstat(temporary)) then
+        return false, "snapshot temporary file was replaced or could not be verified"
+    end
+    if final.size ~= #content then
+        return fail("snapshot temporary file has an unexpected size")
+    end
+
+    local destination = descriptor_mode and descriptor_path(parent, SESSION_FILE) or paths.session
+    local renamed, rename_err = vim.uv.fs_rename(temporary, destination)
     if not renamed then
-        return false, unlink_with_error(temporary, rename_err)
+        return fail(rename_err)
     end
     return true
 end
 
 ---@param id Sess.SessionId
-function M.replace_snapshot(id, generate)
-    if not descriptor_mode then
-        return replace_snapshot_path(id, generate)
+---@param record table
+---@param create_identity? table Directory owned by an in-progress create; do not replace a snapshot.
+---@return boolean, string?, boolean? committed True on a post-rename close failure.
+function M.replace_snapshot(id, record, create_identity)
+    local valid, validation_err = require("sess.snapshot").validate(record)
+    if not valid then
+        return false, validation_err
     end
-
-    local trusted, trust_err = trusted_dir(sessions_path(), "sessions directory")
-    if not trusted then
-        return false, trust_err
+    local encoded, content = pcall(vim.json.encode, record)
+    if not encoded then
+        return false, "failed to encode session snapshot: " .. tostring(content)
+    end
+    if #content > SNAPSHOT_MAX_BYTES then
+        return false, "invalid session snapshot: file is too large"
+    end
+    -- The encoder already supplies the JSON grammar; check the byte-level
+    -- constraints (notably UTF-8 filenames) without decoding the new record.
+    local checked, check_err = check_snapshot_json(content)
+    if not checked then
+        return false, "invalid session snapshot: " .. check_err
     end
 
     local paths = session_paths(id)
-    local parent_fd, parent_err = open_storage_dir(paths.dir)
-    if not parent_fd then
+    local parent, parent_err = open_storage_dir(paths.dir)
+    if not parent then
         return false, parent_err
     end
 
-    local name = vim.fs.basename(paths.session)
-    local temporary_pattern = descriptor_path(parent_fd) .. "/." .. name .. ".tmp-XXXXXX"
-    local fd, temporary = make_temporary(temporary_pattern)
-    if not fd then
-        local parent_closed, parent_close_err = close_descriptor(parent_fd, "session directory")
-        if parent_closed then
-            parent_fd = nil
+    local err, committed = nil, false
+    local parent_stat
+    if create_identity then
+        local stat_parent = descriptor_mode and vim.uv.fs_fstat or vim.uv.fs_lstat
+        parent_stat = stat_parent(parent)
+    end
+    if create_identity and not matches_directory(parent_stat, create_identity) then
+        err = "created session directory changed: " .. id
+    else
+        local current, read_err, status, previous = read_snapshot_at(paths, parent)
+        if create_identity and current then
+            err = "session snapshot already exists: " .. id
+        elseif current or status == "missing" then
+            committed, err = write_snapshot_at(paths, parent, content, previous)
+        else
+            err = read_err
         end
-        return false, append_error(temporary, parent_closed and nil or parent_close_err)
     end
-
-    local temporary_name = vim.fs.basename(temporary)
-    temporary = descriptor_path(parent_fd, temporary_name)
-    local destination = descriptor_path(parent_fd, name)
-
-    -- Keep both descriptors open while the editor generates the snapshot. The
-    -- editor receives an already-created descriptor path, and replacement is
-    -- anchored to the opened session directory rather than its pathname.
-    local called, generated, generate_err = pcall(generate, temporary, fd)
-    if not called or generated == false then
-        local generation_err =
-            unlink_with_error(temporary, tostring(called and generate_err or generated))
-        local closed, close_err = close_descriptor(fd, "temporary snapshot")
-        if closed then
-            fd = nil
+    if descriptor_mode then
+        local closed, close_err = close_descriptor(parent, "session directory")
+        if not closed then
+            return false, append_error(err, close_err), committed
         end
-        generation_err = append_error(generation_err, closed and nil or close_err)
-        local parent_closed, parent_close_err = close_descriptor(parent_fd, "session directory")
-        if parent_closed then
-            parent_fd = nil
-        end
-        generation_err = append_error(generation_err, parent_closed and nil or parent_close_err)
-        return false, generation_err
     end
-
-    local temporary_stat = vim.uv.fs_fstat(fd)
-    local path_stat = vim.uv.fs_lstat(temporary)
-    if
-        not temporary_stat
-        or temporary_stat.type ~= "file"
-        or not same_file(temporary_stat, path_stat)
-    then
-        local validation_err =
-            unlink_with_error(temporary, "snapshot temporary file was replaced while generating")
-        local closed, close_err = close_descriptor(fd, "temporary snapshot")
-        if closed then
-            fd = nil
-        end
-        validation_err = append_error(validation_err, closed and nil or close_err)
-        local parent_closed, parent_close_err = close_descriptor(parent_fd, "session directory")
-        if parent_closed then
-            parent_fd = nil
-        end
-        validation_err = append_error(validation_err, parent_closed and nil or parent_close_err)
-        return false, validation_err
-    end
-
-    local synced, sync_err = vim.uv.fs_fsync(fd)
-    local closed, close_err = close_descriptor(fd, "temporary snapshot")
-    if closed then
-        fd = nil
-    end
-    if not synced or not closed then
-        local snapshot_err = sync_err or (not synced and "failed to sync temporary snapshot")
-        snapshot_err = append_error(snapshot_err, closed and nil or close_err)
-        snapshot_err = unlink_with_error(temporary, snapshot_err)
-        local parent_closed, parent_close_err = close_descriptor(parent_fd, "session directory")
-        if parent_closed then
-            parent_fd = nil
-        end
-        snapshot_err = append_error(snapshot_err, parent_closed and nil or parent_close_err)
-        return false, snapshot_err
-    end
-
-    local renamed, rename_err = vim.uv.fs_rename(temporary, destination)
-    local snapshot_err
-    if not renamed then
-        snapshot_err = unlink_with_error(temporary, rename_err)
-    end
-    local parent_closed, parent_close_err = close_descriptor(parent_fd, "session directory")
-    if parent_closed then
-        parent_fd = nil
-    end
-    if not renamed then
-        return false, append_error(snapshot_err, parent_closed and nil or parent_close_err)
-    end
-    if not parent_closed then
-        return false, parent_close_err
-    end
-
-    return true
+    return committed, err
 end
 
 -- Initialization
@@ -2132,6 +2305,28 @@ local function parse_trash_key(key)
     return id, deleted_at, nil
 end
 
+local function inspect_trash_record(path, parent, entry_stat)
+    if descriptor_mode and not matches_directory(vim.uv.fs_fstat(parent), entry_stat) then
+        return nil, "trash entry changed while opening: " .. path
+    end
+
+    local metadata, err = read_json(join(path, METADATA_FILE), nil, parent)
+    if not metadata then
+        return nil, err
+    end
+    local valid_metadata, validation_err = validate_metadata(metadata)
+    if not valid_metadata then
+        return nil, validation_err
+    end
+
+    local record, snapshot_err, _, stamp =
+        read_snapshot_at({ session = join(path, SESSION_FILE) }, parent)
+    if not record then
+        return nil, snapshot_err
+    end
+    return valid_metadata, nil, stamp
+end
+
 ---@param key string
 ---@return Sess.TrashEntry?, string?, uv.fs_stat.result?
 local function read_trash_entry(key)
@@ -2153,22 +2348,33 @@ local function read_trash_entry(key)
         return nil, "untrusted trash entry path: " .. key
     end
 
-    local metadata, err = read_json(join(path, METADATA_FILE))
+    local parent, parent_err = open_storage_dir(path)
+    if not parent then
+        return nil, parent_err
+    end
+    local metadata, err, stamp = inspect_trash_record(path, parent, entry_stat)
+    if descriptor_mode then
+        local closed, close_err = close_descriptor(parent, "trash entry directory")
+        if not closed then
+            return nil, append_error(err, close_err)
+        end
+    end
     if not metadata then
         return nil, err
-    end
-
-    local valid_metadata, validation_err = validate_metadata(metadata)
-    if not valid_metadata then
-        return nil, validation_err
     end
 
     return {
         key = key,
         id = id,
-        metadata = valid_metadata,
+        metadata = metadata,
         deleted_at = deleted_at,
-        identity = { entry_stat.dev, entry_stat.ino, entry_stat.ctime.sec, entry_stat.ctime.nsec },
+        identity = {
+            entry_stat.dev,
+            entry_stat.ino,
+            entry_stat.ctime.sec,
+            entry_stat.ctime.nsec,
+            stamp,
+        },
     },
         nil,
         entry_stat
@@ -2885,27 +3091,79 @@ function M.write_metadata(id, metadata)
     return true
 end
 
+-- Never unlink entries of a failed create. rmdir checks emptiness atomically.
+local function cleanup_created_directory(id, identity)
+    local parent, parent_err = open_storage_dir(sessions_path())
+    if not parent then
+        return false, parent_err
+    end
+
+    local dir = descriptor_mode and descriptor_path(parent, id) or session_paths(id).dir
+    local stat, err = vim.uv.fs_lstat(dir)
+    local removed
+    if matches_directory(stat, identity) then
+        removed, err = vim.uv.fs_rmdir(dir)
+    else
+        err = err or ("created session directory changed: " .. id)
+    end
+    if descriptor_mode then
+        local closed, close_err = close_descriptor(parent, "sessions directory")
+        if not closed then
+            err = append_error(err, close_err)
+        end
+    end
+    invalidate_catalog()
+    return not not removed and not err, err
+end
+
 ---@param id Sess.SessionId
 ---@param metadata Sess.SessionMetadata
+---@param initial_snapshot? table
 ---@return boolean, string?
-function M.create_with_metadata(id, metadata)
+function M.create_with_metadata(id, metadata, initial_snapshot)
     local ok, err = M.create(id)
 
     if not ok then
         return false, err
     end
 
-    local committed
-    ok, err, committed = M.write_metadata(id, metadata)
-    if not ok and not committed then
-        local deleted, delete_err = M.delete(id, true)
-        if not deleted then
+    local identity, identity_err = M.session_identity(id)
+    if not identity then
+        return false, identity_err
+    end
+    local function fail(reason)
+        local removed, cleanup_err = cleanup_created_directory(id, identity)
+        if not removed then
+            reason = append_error(
+                reason,
+                "failed to clean up created session: " .. tostring(cleanup_err)
+            )
+        end
+        return false, reason
+    end
+
+    if initial_snapshot then
+        local called, written, write_err = pcall(M.replace_snapshot, id, initial_snapshot, identity)
+        if not called or not written then
+            return fail(called and write_err or written)
+        end
+        local paths = session_paths(id)
+        if not matches_directory(vim.uv.fs_lstat(paths.dir), identity) then
+            return false, "created session directory changed: " .. id
+        end
+        if metadata_stamp(paths.metadata) ~= false then
             return false,
-                append_error(err, "failed to clean up created session: " .. tostring(delete_err))
+                "created session metadata already exists or could not be inspected: " .. id
         end
     end
 
-    -- An index or cleanup failure does not authorize deleting published data.
+    -- Metadata is the catalog publication step. Snapshot failure cannot leave
+    -- a published session behind, and failures never remove a nonempty directory.
+    local committed
+    ok, err, committed = M.write_metadata(id, metadata)
+    if not ok and not committed then
+        return fail(err)
+    end
     return ok, err
 end
 
@@ -2922,82 +3180,42 @@ function M.get_session_path(id)
 end
 
 ---@param id Sess.SessionId
----@return boolean, string?
-function M.validate_snapshot(id)
-    local path, err = M.get_session_path(id)
-    if not path then
-        return false, err
-    end
-
-    local stat = vim.uv.fs_lstat(path)
-    if not stat or stat.type ~= "file" then
-        return false, "session file is not readable: " .. path
-    end
-
-    local content, read_err = read_file(path)
-    if not content then
-        return false, "session file is not readable: " .. tostring(read_err)
-    end
-
-    return true
-end
-
--- Inspect the mksession envelope without sourcing or otherwise executing the
--- Vimscript. This is intentionally separate from validate_snapshot(), which
--- remains the lifecycle readability check.
----@param id Sess.SessionId
----@return "available"|"invalid"|"unavailable", string?
-function M.inspect_snapshot(id)
-    local path, path_err = M.get_session_path(id)
-    if not path then
-        return "unavailable", path_err
-    end
-
-    local stat = vim.uv.fs_lstat(path)
-    if not stat or stat.type ~= "file" then
-        return "unavailable", "session file is not a regular file: " .. path
-    end
-
-    local content, read_err = read_file(path)
-    if not content then
-        return "unavailable", "failed to read session file: " .. tostring(read_err)
-    end
-    if content:find("%z") then
-        return "invalid", "invalid session snapshot: contains NUL bytes"
-    end
-
-    local has_header = content:match("^let%s+SessionLoad%s*=%s*1%s*[\r\n]")
-        or content:match("\nlet%s+SessionLoad%s*=%s*1%s*[\r\n]")
-    local has_footer = content:match("^unlet%s+SessionLoad%s*$")
-        or content:match("\nunlet%s+SessionLoad%s*[\r\n]")
-    if not has_header or not has_footer then
-        return "invalid", "invalid session snapshot: missing Vim session envelope"
-    end
-
-    return "available"
-end
-
--- Session file
-
----@param id Sess.SessionId
----@return string?, string?
+---@return table?, string?, Sess.SnapshotStatus?
 function M.read_session(id)
-    if not M.exists(id) then
-        return nil, "session does not exist: " .. id
+    local paths = session_paths(id)
+    local parent, parent_err, code = open_storage_dir(paths.dir)
+    if not parent then
+        if code == "ENOENT" then
+            return nil, "missing session snapshot: " .. paths.session, "unavailable"
+        end
+        return nil, "unreadable session snapshot: " .. tostring(parent_err), "unavailable"
     end
 
-    return read_file(session_paths(id).session)
+    local record, err, status = read_snapshot_at(paths, parent)
+    if descriptor_mode then
+        local closed, close_err = close_descriptor(parent, "session directory")
+        if not closed then
+            return nil, append_error(err, close_err), "unavailable"
+        end
+    end
+    if status == "missing" then
+        status = "unavailable"
+    end
+    return record, err, status
 end
 
 ---@param id Sess.SessionId
----@param content string
----@return boolean, string?
-function M.write_session(id, content)
-    if not M.exists(id) then
-        return false, "session does not exist: " .. id
-    end
+---@return boolean, string?, Sess.SnapshotStatus?
+function M.validate_snapshot(id)
+    local record, err, status = M.read_session(id)
+    return record ~= nil, err, status
+end
 
-    return write_file_atomic(session_paths(id).session, content)
+---@param id Sess.SessionId
+---@return Sess.SnapshotStatus, string?
+function M.inspect_snapshot(id)
+    local record, err, status = M.read_session(id)
+    return record and "available" or status, err
 end
 
 -- Validate IDs before any path construction, even on less common entry points.
@@ -3013,21 +3231,16 @@ for _, name in ipairs({
     "write_metadata",
     "create_with_metadata",
     "get_session_path",
-    "validate_snapshot",
-    "inspect_snapshot",
     "read_session",
-    "write_session",
 }) do
     local operation = M[name]
     M[name] = function(id, ...)
         local valid, err = validate_id(id)
         if not valid then
-            if
-                name == "read_metadata"
-                or name == "get_session_path"
-                or name == "read_session"
-                or name == "inspect_snapshot"
-            then
+            if name == "read_session" then
+                return nil, err, "unavailable"
+            end
+            if name == "read_metadata" or name == "get_session_path" then
                 return nil, err
             end
 

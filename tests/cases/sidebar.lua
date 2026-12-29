@@ -115,67 +115,92 @@ assert(help_text:find("Accept clicked row", 1, true))
 assert(not help_text:find("<C-r>", 1, true))
 vim.fn.maparg("q", "n", false, true).callback()
 
--- A failed transient suspend keeps the visible owner active and polling.
 local editor = require("sess.editor")
-local suspend_window = vim.api.nvim_get_current_win()
-local original_win_close = vim.api.nvim_win_close
-vim.api.nvim_win_close = function(win, force)
-    if win == suspend_window then
-        error("injected sidebar close failure")
+local function check_attachment(win, ...)
+    fixture.equal(win, editor.sidebar_window())
+    local expected = win and { win, ... } or {}
+    local windows = {}
+    for _, candidate in ipairs(vim.api.nvim_list_wins()) do
+        if vim.api.nvim_win_get_buf(candidate) == sidebar_buf then
+            assert(editor.is_sidebar_window(candidate))
+            fixture.equal(candidate, editor.sidebar_window(vim.api.nvim_win_get_tabpage(candidate)))
+            windows[#windows + 1] = candidate
+        end
     end
-    return original_win_close(win, force)
+    table.sort(expected)
+    table.sort(windows)
+    fixture.equal(expected, windows)
 end
-local suspend_path = vim.fn.tempname()
-local suspended, suspend_err = editor.write_snapshot(suspend_path)
-vim.api.nvim_win_close = original_win_close
-assert(not suspended)
-assert(suspend_err and suspend_err:find("suspend", 1, true))
-assert(sidebar.is_open())
-assert(sidebar.refresh())
-vim.fn.delete(suspend_path)
 
--- A failed transient resume must keep the logical sidebar open so a later
--- refresh can recreate its window instead of forcing a fresh sidebar state.
-local failed_snapshot_path = vim.fn.tempname()
-local original_open_win = vim.api.nvim_open_win
-vim.api.nvim_open_win = function()
-    error("injected sidebar split failure")
-end
-local resumed, resume_err = editor.write_snapshot(failed_snapshot_path)
-vim.api.nvim_open_win = original_open_win
-assert(not resumed)
-assert(resume_err and resume_err:find("transient UI resume failed", 1, true))
-local retried, retry_err = sidebar.refresh()
-assert(retried, retry_err)
-vim.fn.delete(failed_snapshot_path)
+-- The editor guard dismisses help, not the native split, even when the
+-- transition aborts. The live capture excludes the attached split.
+local original_sidebar = vim.api.nvim_get_current_win()
+check_attachment(original_sidebar)
+vim.fn.maparg("gh", "n", false, true).callback()
+local help_win = vim.api.nvim_get_current_win()
+assert(help_win ~= original_sidebar)
+local closed = 0
+local watch_close = vim.api.nvim_create_autocmd("WinClosed", {
+    pattern = tostring(original_sidebar),
+    callback = function()
+        closed = closed + 1
+    end,
+})
+local guarded, guard_err = editor.protected(function()
+    assert(editor.is_transient_ui_suspended())
+    assert(not vim.api.nvim_win_is_valid(help_win))
+    check_attachment(original_sidebar)
+    assert(sidebar.refresh())
+    assert(not editor.capture().buffers[sidebar_buf])
+    return false, "blocked transition"
+end)
+assert(not guarded)
+fixture.equal("blocked transition", guard_err)
+check_attachment(original_sidebar)
+fixture.equal(0, closed)
 
-local snapshot_path = vim.fn.tempname()
-local snapshot_ok, snapshot_err = require("sess.editor").write_snapshot(snapshot_path)
-assert(snapshot_ok, snapshot_err)
-assert(sidebar.is_open())
-local snapshot = table.concat(vim.fn.readfile(snapshot_path), "\n")
-assert(not snapshot:find("ACTIVE SESSIONS", 1, true))
-vim.fn.delete(snapshot_path)
-
+-- New tabs have a distinct view immediately, without taking editing focus.
+local first_tab = vim.api.nvim_get_current_tabpage()
+local first_content = editor.editing_window(first_tab)
+vim.api.nvim_set_current_win(first_content)
+vim.api.nvim_win_set_width(original_sidebar, 21)
+vim.api.nvim_win_set_cursor(original_sidebar, { 1, 2 })
 vim.cmd("tabnew")
-assert(sidebar.is_open())
-local has_tab_sidebar = false
-local tab_sidebar_win
-for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-    local buf = vim.api.nvim_win_get_buf(win)
-    if vim.b[buf].sess_transient_ui then
-        has_tab_sidebar = true
-        tab_sidebar_win = win
-    end
-end
-assert(has_tab_sidebar)
--- Following a tab must not move focus away from the new tab's content window.
-assert(not vim.b[vim.api.nvim_win_get_buf(vim.api.nvim_get_current_win())].sess_transient_ui)
--- Restore the attachment if another plugin replaced the sidebar buffer.
+local second_tab = vim.api.nvim_get_current_tabpage()
+local second_content = vim.api.nvim_get_current_win()
+local second_sidebar = assert(editor.sidebar_window(second_tab))
+assert(second_sidebar ~= original_sidebar and second_sidebar ~= second_content)
+check_attachment(second_sidebar, original_sidebar)
+fixture.equal(21, vim.api.nvim_win_get_width(second_sidebar))
+fixture.equal({ 1, 2 }, vim.api.nvim_win_get_cursor(second_sidebar))
+vim.cmd("tabprevious")
+check_attachment(original_sidebar, second_sidebar)
+fixture.equal(first_content, vim.api.nvim_get_current_win())
+fixture.equal(first_tab, vim.api.nvim_win_get_tabpage(original_sidebar))
+vim.cmd("tabnext")
+check_attachment(second_sidebar, original_sidebar)
+fixture.equal(second_content, vim.api.nvim_get_current_win())
+vim.cmd("tabclose")
+fixture.equal(first_content, vim.api.nvim_get_current_win())
+check_attachment(original_sidebar)
+assert(not vim.api.nvim_win_is_valid(second_sidebar))
+fixture.equal(0, closed)
+vim.api.nvim_del_autocmd(watch_close)
+
+-- A repurposed split belongs to its new buffer; refreshing or reopening the
+-- sidebar never overwrites that buffer or closes the repurposed window.
 local replacement_buf = vim.api.nvim_create_buf(false, true)
-vim.api.nvim_win_set_buf(tab_sidebar_win, replacement_buf)
-assert(sidebar.refresh())
-assert(vim.api.nvim_win_get_buf(tab_sidebar_win) == sidebar_buf)
+vim.api.nvim_win_set_buf(original_sidebar, replacement_buf)
+assert(not editor.is_sidebar_window(original_sidebar))
+check_attachment(nil)
+assert(not sidebar.is_open())
+assert(not sidebar.refresh())
+assert(sidebar.open(false))
+local tab_sidebar_win = editor.sidebar_window()
+assert(tab_sidebar_win ~= original_sidebar)
+check_attachment(tab_sidebar_win)
+fixture.equal(replacement_buf, vim.api.nvim_win_get_buf(original_sidebar))
+vim.api.nvim_win_close(original_sidebar, false)
 -- Native split resizing survives refresh and later attachments.
 vim.api.nvim_win_call(tab_sidebar_win, function()
     vim.cmd("vertical resize 10")
@@ -192,12 +217,40 @@ for _, line in ipairs(sidebar_lines) do
     )
 end
 vim.api.nvim_win_set_width(tab_sidebar_win, 55)
-vim.cmd("tabclose")
-assert(sidebar.is_open())
-fixture.equal(55, vim.api.nvim_win_get_width(vim.fn.bufwinid("Sess Sidebar")))
+vim.cmd.tabnew()
+local wide_tab_sidebar = assert(editor.sidebar_window())
+fixture.equal(55, vim.api.nvim_win_get_width(wide_tab_sidebar))
+vim.cmd.tabclose()
+check_attachment(tab_sidebar_win)
+assert(not vim.api.nvim_win_is_valid(wide_tab_sidebar))
 
 local original_tab = vim.api.nvim_get_current_tabpage()
 local original_content = vim.api.nvim_get_current_win()
+
+-- A tab close retires only that view, even when it was focused.
+vim.cmd.tabnew()
+assert(sidebar.focus())
+local focused_sidebar = editor.sidebar_window()
+vim.cmd.tabclose()
+assert(vim.wait(1000, sidebar.is_open))
+assert(not vim.api.nvim_win_is_valid(focused_sidebar))
+check_attachment(tab_sidebar_win)
+
+-- An explicit sidebar close must stay closed even if its tab is then
+-- destroyed before the deferred WinClosed handler runs.
+vim.cmd.tabnew()
+assert(sidebar.focus())
+local close_first_tab = vim.api.nvim_get_current_tabpage()
+vim.cmd("close | tabclose")
+assert(not vim.api.nvim_tabpage_is_valid(close_first_tab))
+vim.wait(100)
+assert(not sidebar.is_open(), "explicitly closed sidebar reopened after its host closed")
+check_attachment(nil)
+fixture.equal(original_tab, vim.api.nvim_get_current_tabpage())
+fixture.equal(original_content, vim.api.nvim_get_current_win())
+assert(sidebar.open(false))
+
+local retained_sidebar = assert(editor.sidebar_window())
 local file = fixture.root .. "/sidebar-file.txt"
 vim.fn.writefile({ "file window" }, file)
 vim.cmd.tabedit(file)
@@ -205,59 +258,85 @@ local closing_tab = vim.api.nvim_get_current_tabpage()
 vim.cmd("split")
 vim.cmd("close")
 vim.wait(20)
-assert(vim.api.nvim_tabpage_is_valid(closing_tab))
-vim.api.nvim_win_set_width(vim.fn.bufwinid("Sess Sidebar"), 44)
-vim.cmd("quit")
+fixture.equal(2, #vim.api.nvim_tabpage_list_wins(closing_tab))
+local closing_sidebar = assert(editor.sidebar_window(closing_tab))
+vim.api.nvim_win_set_width(closing_sidebar, 44)
+assert(sidebar.refresh())
+local function check_editing_root(tab, win, ...)
+    assert(
+        vim.wait(1000, function()
+            return vim.api.nvim_tabpage_is_valid(tab) and editor.editing_window(tab) ~= nil
+        end),
+        "the remaining tab should have an editing root"
+    )
+    fixture.equal(tab, vim.api.nvim_get_current_tabpage())
+    fixture.equal(editor.editing_window(tab), vim.api.nvim_get_current_win())
+    local new_content = vim.api.nvim_get_current_buf()
+    assert(new_content ~= sidebar_buf and vim.api.nvim_buf_get_name(new_content) == "")
+    check_attachment(win, ...)
+end
+local hidden = vim.o.hidden
+vim.o.hidden = false
+vim.api.nvim_buf_set_lines(0, 0, -1, false, { "unsaved text" })
+assert(not pcall(vim.cmd.quit))
+vim.o.hidden = hidden
+fixture.equal(closing_tab, vim.api.nvim_get_current_tabpage())
+check_attachment(closing_sidebar, retained_sidebar)
+vim.cmd.edit({ bang = true })
+vim.cmd.quit()
 assert(
     vim.wait(1000, function()
-        return not vim.api.nvim_tabpage_is_valid(closing_tab)
+        return not vim.api.nvim_tabpage_is_valid(closing_tab) and sidebar.is_open()
     end),
-    "closing the last editing window should close its tab"
+    ":quit should close a tab whose only remaining window is the sidebar"
 )
-assert(sidebar.is_open())
 fixture.equal(original_tab, vim.api.nvim_get_current_tabpage())
 fixture.equal(original_content, vim.api.nvim_get_current_win())
-fixture.equal(44, vim.api.nvim_win_get_width(vim.fn.bufwinid("Sess Sidebar")))
+check_attachment(retained_sidebar)
+assert(not vim.api.nvim_win_is_valid(closing_sidebar))
 
 vim.cmd.tabedit(file)
 local overlay_tab = vim.api.nvim_get_current_tabpage()
+local overlay_sidebar = assert(editor.sidebar_window(overlay_tab))
+fixture.equal(44, vim.api.nvim_win_get_width(overlay_sidebar))
 local overlay_buf = vim.api.nvim_create_buf(false, true)
 vim.api.nvim_buf_set_lines(overlay_buf, 0, -1, false, { "overlay" })
-vim.api.nvim_open_win(overlay_buf, false, {
+local overlay = vim.api.nvim_open_win(overlay_buf, false, {
     relative = "editor",
     row = 0,
     col = 0,
     width = 8,
     height = 1,
-    focusable = false,
+    focusable = true,
 })
 vim.cmd("quit")
-assert(
-    vim.wait(1000, function()
-        return not vim.api.nvim_tabpage_is_valid(overlay_tab)
-    end),
-    "closing the last editing window should close its tab even with a display overlay"
-)
-assert(vim.api.nvim_buf_is_loaded(overlay_buf))
+check_editing_root(overlay_tab, overlay_sidebar, retained_sidebar)
+assert(vim.api.nvim_win_is_valid(overlay))
 fixture.equal({ "overlay" }, vim.api.nvim_buf_get_lines(overlay_buf, 0, -1, false))
-assert(sidebar.is_open())
-fixture.equal(original_content, vim.api.nvim_get_current_win())
-fixture.equal(44, vim.api.nvim_win_get_width(vim.fn.bufwinid("Sess Sidebar")))
 
+vim.api.nvim_set_current_tabpage(original_tab)
+vim.cmd("tabonly")
 vim.api.nvim_win_close(original_content, false)
-assert(
-    vim.wait(1000, function()
-        return #vim.api.nvim_tabpage_list_wins(original_tab) == 2
-    end),
-    "the last tab should have a new editing window"
-)
-assert(sidebar.is_open())
-local new_content = vim.api.nvim_get_current_buf()
-assert(new_content ~= sidebar_buf and vim.api.nvim_buf_get_name(new_content) == "")
-fixture.equal(44, vim.api.nvim_win_get_width(vim.fn.bufwinid("Sess Sidebar")))
+check_editing_root(original_tab, retained_sidebar)
 
-assert(sidebar.close())
-assert(not sidebar.is_open())
+-- Closing a sidebar split without destroying its tab closes every view.
+vim.cmd.tabnew()
+local last_tab = vim.api.nvim_get_current_tabpage()
+local last_content = vim.api.nvim_get_current_win()
+local last_sidebar = assert(editor.sidebar_window(last_tab))
+vim.api.nvim_win_close(last_sidebar, false)
+assert(vim.wait(1000, function()
+    return not sidebar.is_open() and not vim.api.nvim_win_is_valid(retained_sidebar)
+end))
+fixture.equal(last_tab, vim.api.nvim_get_current_tabpage())
+fixture.equal(last_content, vim.api.nvim_get_current_win())
+check_attachment(nil)
+vim.cmd("tabclose")
+check_attachment(nil)
+vim.cmd("tabnew")
+check_attachment(nil)
+vim.cmd("tabclose")
+check_attachment(nil)
 
 require("sess.ui.command").setup()
 assert(vim.list_contains(vim.fn.getcompletion("Sess ", "cmdline"), "sidebar"))
@@ -346,75 +425,33 @@ assert(sidebar.open())
 assert(sidebar.close())
 vim.cmd("close")
 
--- Wiping the sidebar buffer must close its owned window without leaving an
--- orphan split. A failed cleanup keeps ownership and reports the diagnostic.
+-- Wiping an attached buffer closes its owned split and rejects reentrant
+-- opens through the rest of the wipe event.
 assert(sidebar.open())
 local wiped_win = vim.api.nvim_get_current_win()
 local wiped_buf = vim.api.nvim_win_get_buf(wiped_win)
-local original_win_close = vim.api.nvim_win_close
-local replacement_buf = vim.api.nvim_create_buf(false, true)
-vim.api.nvim_win_set_buf(wiped_win, replacement_buf)
-vim.api.nvim_win_close = function(win, force)
-    if win == wiped_win then
-        error("injected buffer-wipe close failure")
-    end
-    return original_win_close(win, force)
-end
-local notifications = {}
-local original_notify = vim.notify
-vim.notify = function(message, level)
-    notifications[#notifications + 1] = { message = message, level = level }
-end
-local wiped, wipe_err = pcall(vim.api.nvim_buf_delete, wiped_buf, { force = true })
-vim.notify = original_notify
-vim.api.nvim_win_close = original_win_close
-assert(wiped, wipe_err)
-assert(sidebar.is_open())
-assert(vim.api.nvim_win_is_valid(wiped_win))
-local wipe_diagnostic = false
-for _, notification in ipairs(notifications) do
-    if notification.message:find("after buffer wipe", 1, true) then
-        wipe_diagnostic = true
-    end
-end
-assert(wipe_diagnostic, "buffer-wipe close failure should be reported")
-assert(sidebar.refresh())
-assert(sidebar.close())
-
-assert(sidebar.open())
-local orphan_check_win = vim.api.nvim_get_current_win()
-local orphan_check_buf = vim.api.nvim_win_get_buf(orphan_check_win)
-local orphan_replacement_buf = vim.api.nvim_create_buf(false, true)
-vim.api.nvim_win_set_buf(orphan_check_win, orphan_replacement_buf)
 local reentry_attempted = false
-local reentry_opened = false
-local reentry_autocmd = vim.api.nvim_create_autocmd("WinClosed", {
-    callback = function(args)
-        if tonumber(args.match) == orphan_check_win then
-            reentry_attempted = true
-            reentry_opened = sidebar.open() == true
-        end
-    end,
-})
 vim.api.nvim_create_autocmd("BufWipeout", {
-    buffer = orphan_check_buf,
+    buffer = wiped_buf,
     callback = function()
-        vim.api.nvim_exec_autocmds("WinClosed", { pattern = tostring(orphan_check_win) })
+        reentry_attempted = true
+        assert(not sidebar.open(), "sidebar cleanup must reject nested open")
     end,
 })
-vim.api.nvim_buf_delete(orphan_check_buf, { force = true })
-vim.api.nvim_del_autocmd(reentry_autocmd)
-assert(reentry_attempted, "WinClosed re-entry callback should run")
-assert(not reentry_opened, "sidebar cleanup must reject nested open")
-assert(not vim.api.nvim_win_is_valid(orphan_check_win))
+vim.api.nvim_buf_delete(wiped_buf, { force = true })
+assert(reentry_attempted, "BufWipeout re-entry callback should run")
+assert(not vim.api.nvim_win_is_valid(wiped_win))
+fixture.equal(nil, editor.sidebar_window())
 assert(not sidebar.is_open())
-local transient_windows = {}
-for _, tabpage in ipairs(vim.api.nvim_list_tabpages()) do
-    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tabpage)) do
-        local buf = vim.api.nvim_win_get_buf(win)
-        if vim.b[buf].sess_transient_ui then
-            transient_windows[#transient_windows + 1] = win
-        end
-    end
-end
-assert(#transient_windows == 0, "buffer wipe must not leave an orphan sidebar window")
+vim.wait(20)
+
+-- Wiping a retired sidebar buffer must not touch the repurposed window.
+assert(sidebar.open())
+local repurposed = editor.sidebar_window()
+local retired_buf = vim.api.nvim_win_get_buf(repurposed)
+local next_buf = vim.api.nvim_create_buf(false, true)
+vim.api.nvim_win_set_buf(repurposed, next_buf)
+vim.api.nvim_buf_delete(retired_buf, { force = true })
+assert(not sidebar.is_open())
+fixture.equal(nil, editor.sidebar_window())
+fixture.equal(next_buf, vim.api.nvim_win_get_buf(repurposed))

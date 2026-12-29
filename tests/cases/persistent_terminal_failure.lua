@@ -63,6 +63,21 @@ local ok, err = xpcall(function()
     fixture.equal(1, #diagnostics)
     assert(vim.fn.filereadable(cwd .. "/partial-workload") == 0)
     fixture.equal(0, system({ "tmux", "-L", "default", "kill-server" }):wait(1000).code)
+    -- kill-server can acknowledge the command before the server stops accepting
+    -- connections. Do not send new-session to the server that is shutting down.
+    assert(
+        vim.wait(1000, function()
+            local result =
+                system({ "tmux", "-L", "default", "display-message", "-p", "#{pid}" }):wait(100)
+            local message = result.stderr or ""
+            return result.code ~= 0
+                and (
+                    message:find("no server running", 1, true)
+                    or message:find("error connecting", 1, true)
+                )
+        end, 10),
+        "tmux test server still accepts connections after kill-server"
+    )
 
     vim.fn.jobstart = function(args, ...)
         return args[1] == "tmux" and -1 or start(args, ...)

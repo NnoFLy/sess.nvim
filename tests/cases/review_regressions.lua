@@ -31,15 +31,23 @@ local protected_ok, protected_err = editor.protected(function()
     return false, "explicit editor failure"
 end)
 assert(not protected_ok and protected_err:match("explicit editor failure"))
-local _, _, second = api.session.create(fixture.directory("second"))
-local original_load = editor.load
-editor.load = function()
-    return false, "injected editor load failure"
+local second_cwd = fixture.directory("second")
+local _, _, second = api.session.create(second_cwd)
+local original_restore = editor.restore
+local injected_restore = false
+editor.restore = function(...)
+    if injected_restore then
+        return original_restore(...)
+    end
+    injected_restore = true
+    assert(original_restore(...) ~= false)
+    return false, "injected editor restore failure"
 end
 ok, err = api.session.load(first)
-editor.load = original_load
-assert(not ok and err:match("injected editor load failure"))
+editor.restore = original_restore
+assert(injected_restore and not ok and err:match("injected editor restore failure"), tostring(err))
 fixture.equal(second.id, api.state.current().id)
+fixture.equal(second_cwd, vim.fn.getcwd())
 
 -- A valid deleted record retains diagnostics for unrelated corrupt trash.
 assert(api.session.delete(first))
@@ -57,41 +65,55 @@ for _, diagnostic in ipairs(diagnostics) do
 end
 assert(bad_count == 1)
 
--- A snapshot leaf symlink is rejected before any executable content is read.
+-- A snapshot leaf symlink is rejected even when its target is a valid record.
 local _, _, third = api.session.create(fixture.directory("third"))
 assert(api.session.load(second))
 local third_path = assert(storage.get_session_path(third.id))
-local outside_leaf = fixture.directory("outside_leaf") .. "/session.vim"
-vim.fn.writefile({ "let g:sess_leaf_attack = 1" }, outside_leaf)
+local outside_leaf = fixture.directory("outside_leaf") .. "/session.json"
+assert(vim.fn.writefile(vim.fn.readfile(third_path, "b"), outside_leaf, "b") == 0)
 assert(vim.fn.delete(third_path) == 0)
 assert(vim.uv.fs_symlink(outside_leaf, third_path))
+local record, read_err, read_status = storage.read_session(third.id)
+assert(
+    not record and read_status == "unavailable" and read_err:match("regular file"),
+    tostring(read_err)
+)
 ok, err = api.session.load(third)
-assert(not ok and err:match("not readable"))
+assert(not ok and err:match("regular file"), tostring(err))
 assert(api.state.current().id == second.id)
 assert(vim.fn.delete(third_path) == 0)
 assert(storage.delete(third.id, true))
 
--- Snapshot generation must use the securely-created inode. Replacing the
--- temporary leaf before :mksession must not write an outside target.
+-- Replacing the temporary leaf must not redirect writes outside the store
+-- or publish the substituted leaf.
 local _, _, fourth = api.session.create(fixture.directory("fourth"))
-local outside_snapshot = fixture.directory("outside_snapshot") .. "/session.vim"
+local fourth_path = assert(storage.get_session_path(fourth.id))
+local fourth_record = assert(storage.read_session(fourth.id))
+local fourth_bytes = vim.fn.readfile(fourth_path, "b")
+local outside_snapshot = fixture.directory("outside_snapshot") .. "/session.json"
 local outside_snapshot_content = { "outside-before" }
-vim.fn.writefile(outside_snapshot_content, outside_snapshot)
-local generated_fd
-ok, err = storage.replace_snapshot(fourth.id, function(path, fd)
-    generated_fd = fd
-    if fd then
+assert(vim.fn.writefile(outside_snapshot_content, outside_snapshot) == 0)
+local original_mkstemp = vim.uv.fs_mkstemp
+local swapped_temporary
+vim.uv.fs_mkstemp = function(pattern)
+    local fd, path = original_mkstemp(pattern)
+    if pattern:match("/%.session%.json%.tmp%-") then
+        assert(fd, path)
         assert(vim.uv.fs_unlink(path))
         assert(vim.uv.fs_symlink(outside_snapshot, path))
+        swapped_temporary = vim.fs.basename(path)
     end
-    return editor.write_snapshot(path, fourth, fd)
-end)
-if generated_fd then
-    assert(not ok and tostring(err):match("replaced"), tostring(err))
-    fixture.equal(outside_snapshot_content, vim.fn.readfile(outside_snapshot))
-else
-    assert(ok, tostring(err))
+    return fd, path
 end
+ok, err = storage.replace_snapshot(fourth.id, fourth_record)
+vim.uv.fs_mkstemp = original_mkstemp
+assert(swapped_temporary and not ok and tostring(err):match("replaced"), tostring(err))
+fixture.equal(
+    outside_snapshot,
+    vim.uv.fs_readlink(vim.fs.joinpath(vim.fs.dirname(fourth_path), swapped_temporary))
+)
+fixture.equal(outside_snapshot_content, vim.fn.readfile(outside_snapshot))
+fixture.equal(fourth_bytes, vim.fn.readfile(fourth_path, "b"))
 assert(api.session.load(second))
 assert(storage.delete(fourth.id, true))
 
@@ -100,7 +122,12 @@ local lock_path = storage.root() .. "/.create.lock"
 local owner_path = lock_path .. "/owner.json"
 assert(vim.fn.mkdir(lock_path, "p") == 1)
 vim.fn.writefile({ vim.json.encode({ pid = vim.uv.getpid(), token = "live" }) }, owner_path)
-local live_result, live_err = storage.with_create_lock(function() return true end)
+local function probe_create_lock()
+    return storage.with_create_lock(function()
+        return true
+    end)
+end
+local live_result, live_err = probe_create_lock()
 assert(not live_result and live_err:match("already in progress"))
 -- Exercise the foreign-PID probe as well as the same-process fast path.
 local foreign_job = vim.fn.jobstart({ "sleep", "30" })
@@ -109,7 +136,7 @@ if foreign_pid > 0 then
     vim.fn.delete(lock_path, "rf")
     assert(vim.fn.mkdir(lock_path, "p") == 1)
     vim.fn.writefile({ vim.json.encode({ pid = foreign_pid, token = "foreign-live" }) }, owner_path)
-    local foreign_result, foreign_err = storage.with_create_lock(function() return true end)
+    local foreign_result, foreign_err = probe_create_lock()
     assert(not foreign_result and foreign_err:match("already in progress"))
     vim.fn.jobstop(foreign_job)
 end
@@ -124,18 +151,18 @@ vim.uv.kill = function(pid, signal)
 end
 assert(vim.fn.mkdir(lock_path, "p") == 1)
 vim.fn.writefile({ vim.json.encode({ pid = 424242, token = "inaccessible-live" }) }, owner_path)
-local inaccessible_result, inaccessible_err = storage.with_create_lock(function() return true end)
+local inaccessible_result, inaccessible_err = probe_create_lock()
 vim.uv.kill = original_kill
 assert(not inaccessible_result and inaccessible_err:match("already in progress"))
 assert(vim.fn.delete(lock_path, "rf") == 0)
 assert(vim.fn.mkdir(lock_path, "p") == 1)
 vim.fn.writefile({ vim.json.encode({ pid = 99999999, token = "dead" }) }, owner_path)
-assert(storage.with_create_lock(function() return true end))
+assert(probe_create_lock())
 
 -- A fresh lock without an owner is never stolen while publication may still
 -- belong to a live process.
 assert(vim.fn.mkdir(lock_path, "p") == 1)
-local unpublished, unpublished_err = storage.with_create_lock(function() return true end)
+local unpublished, unpublished_err = probe_create_lock()
 assert(not unpublished and unpublished_err:match("owner"))
 assert(vim.fn.delete(lock_path, "rf") == 0)
 
@@ -153,7 +180,7 @@ local committed, _, _, release_diagnostic = storage.with_create_lock(function()
 end)
 vim.uv.fs_rmdir = original_rmdir
 assert(committed == "committed" and release_diagnostic:match("release"))
-assert(storage.with_create_lock(function() return true end))
+assert(probe_create_lock())
 
 local original_unlink = vim.uv.fs_unlink
 local inject_unlink_failure = true
@@ -169,7 +196,7 @@ local committed_unlink, _, _, unlink_diagnostic = storage.with_create_lock(funct
 end)
 vim.uv.fs_unlink = original_unlink
 assert(committed_unlink == "committed-unlink" and unlink_diagnostic:match("release"))
-assert(storage.with_create_lock(function() return true end))
+assert(probe_create_lock())
 
 -- A successful public create preserves the cleanup warning exactly once.
 local original_rmdir_for_create = vim.uv.fs_rmdir
@@ -179,9 +206,10 @@ vim.uv.fs_rmdir = function(path)
     end
     return original_rmdir_for_create(path)
 end
-local create_ok, create_err, _, create_diagnostics = api.session.create(fixture.directory("diagnostic"), {
-    name = "diagnostic",
-})
+local create_ok, create_err, _, create_diagnostics =
+    api.session.create(fixture.directory("diagnostic"), {
+        name = "diagnostic",
+    })
 vim.uv.fs_rmdir = original_rmdir_for_create
 assert(create_ok, create_err)
 local create_warning_count = 0
@@ -191,7 +219,7 @@ for _, diagnostic in ipairs(create_diagnostics or {}) do
     end
 end
 assert(create_warning_count == 1)
-assert(storage.with_create_lock(function() return true end))
+assert(probe_create_lock())
 
 -- A successful public restore preserves the lock-release warning exactly once.
 local _, _, restore_target = api.session.create(fixture.directory("restore_diagnostic"))
@@ -223,7 +251,7 @@ for _, diagnostic in ipairs(restore_diagnostics or {}) do
     end
 end
 assert(restore_warning_count == 1)
-assert(storage.with_create_lock(function() return true end))
+assert(probe_create_lock())
 
 -- Failed callbacks keep the primary error and append release failure exactly
 -- once, including when reached through public create and restore.
@@ -235,16 +263,21 @@ local function inject_lock_release_failure(label)
         end
         return rmdir(path)
     end
-    return function() vim.uv.fs_rmdir = rmdir end
+    return function()
+        vim.uv.fs_rmdir = rmdir
+    end
 end
 local restore_rmdir = inject_lock_release_failure("injected callback release failure")
 local callback_result, callback_err = storage.with_create_lock(function()
     return nil, "injected callback failure"
 end)
 restore_rmdir()
-assert(not callback_result and callback_err:match("injected callback failure"), tostring(callback_err))
+assert(
+    not callback_result and callback_err:match("injected callback failure"),
+    tostring(callback_err)
+)
 assert(select(2, callback_err:gsub("injected callback release failure", "")) == 1)
-assert(storage.with_create_lock(function() return true end))
+assert(probe_create_lock())
 
 restore_rmdir = inject_lock_release_failure("injected failed create release")
 local original_create_with_metadata = storage.create_with_metadata
@@ -258,12 +291,15 @@ local failed_create, failed_create_err, _, failed_create_diagnostics = catalog.c
 })
 storage.create_with_metadata = original_create_with_metadata
 restore_rmdir()
-assert(not failed_create and failed_create_err:match("injected create callback failure"), tostring(failed_create_err))
+assert(
+    not failed_create and failed_create_err:match("injected create callback failure"),
+    tostring(failed_create_err)
+)
 assert(select(2, failed_create_err:gsub("injected failed create release", "")) == 1)
 for _, diagnostic in ipairs(failed_create_diagnostics or {}) do
     assert(not diagnostic:match("injected failed create release"))
 end
-assert(storage.with_create_lock(function() return true end))
+assert(probe_create_lock())
 
 local _, _, failed_restore_target = api.session.create(fixture.directory("failed_restore"))
 assert(api.session.delete(failed_restore_target))
@@ -276,36 +312,55 @@ for _, entry in ipairs(deleted_entries) do
     end
 end
 assert(failed_restore_key)
-assert(api.session.create(fixture.directory("restore_conflict"), { name = failed_restore_target.metadata.name }))
+assert(
+    api.session.create(
+        fixture.directory("restore_conflict"),
+        { name = failed_restore_target.metadata.name }
+    )
+)
 restore_rmdir = inject_lock_release_failure("injected failed restore release")
-local failed_restore, failed_restore_err, _, failed_restore_diagnostics = api.session.restore(failed_restore_key)
+local failed_restore, failed_restore_err, _, failed_restore_diagnostics =
+    api.session.restore(failed_restore_key)
 restore_rmdir()
-assert(not failed_restore and failed_restore_err:match("session name already exists"), tostring(failed_restore_err))
+assert(
+    not failed_restore and failed_restore_err:match("session name already exists"),
+    tostring(failed_restore_err)
+)
 assert(select(2, failed_restore_err:gsub("injected failed restore release", "")) == 1)
 for _, diagnostic in ipairs(failed_restore_diagnostics or {}) do
     assert(not diagnostic:match("injected failed restore release"))
 end
-assert(storage.with_create_lock(function() return true end))
+assert(probe_create_lock())
 
 -- Keep the early close-failure regression, then reach the final snapshot
--- close after successful generation and verify that a failed handle is retried.
+-- close after a successful write and verify that a failed handle is retried.
+local original_snapshot = assert(storage.read_session(second.id))
+local updated_snapshot = vim.deepcopy(original_snapshot)
+updated_snapshot.tabs[1].name = "replacement"
+assert(not vim.deep_equal(original_snapshot, updated_snapshot))
 local original_close = vim.uv.fs_close
 local close_calls = 0
 vim.uv.fs_close = function()
     close_calls = close_calls + 1
     return false, "injected close failure"
 end
-local generated = false
-ok, err = storage.replace_snapshot(second.id, function()
-    generated = true
-end)
-vim.uv.fs_close = original_close
-assert(not ok and err:match("injected close failure"))
-assert(not generated and close_calls >= 1)
-assert(storage.init(storage.root())) -- retry the failed directory close
-
-local original_snapshot = assert(storage.read_session(second.id))
 local temporary_fd
+local function track_snapshot_temporary(pattern)
+    local fd, path = original_mkstemp(pattern)
+    if pattern:match("/%.session%.json%.tmp%-") then
+        temporary_fd = assert(fd, path)
+    end
+    return fd, path
+end
+vim.uv.fs_mkstemp = track_snapshot_temporary
+ok, err = storage.replace_snapshot(second.id, updated_snapshot)
+vim.uv.fs_close = original_close
+vim.uv.fs_mkstemp = original_mkstemp
+assert(not ok and err:match("injected close failure"), tostring(err))
+assert(not temporary_fd and close_calls >= 1)
+assert(storage.init(storage.root())) -- retry the failed directory close
+fixture.equal(original_snapshot, storage.read_session(second.id))
+
 local failed_closes = 0
 vim.uv.fs_close = function(fd)
     if fd == temporary_fd then
@@ -314,13 +369,14 @@ vim.uv.fs_close = function(fd)
     end
     return original_close(fd)
 end
-ok, err = storage.replace_snapshot(second.id, function(_, fd)
-    temporary_fd = fd
-    assert(vim.uv.fs_write(fd, "generated snapshot", -1))
-    return true
-end)
+vim.uv.fs_mkstemp = track_snapshot_temporary
+ok, err = storage.replace_snapshot(second.id, updated_snapshot)
 vim.uv.fs_close = original_close
-assert(temporary_fd and not ok and err:match("injected final snapshot close failure"), tostring(err))
+vim.uv.fs_mkstemp = original_mkstemp
+assert(
+    temporary_fd and not ok and err:match("injected final snapshot close failure"),
+    tostring(err)
+)
 assert(failed_closes == 3, "close failure was not retried a bounded number of times")
 fixture.equal(original_snapshot, storage.read_session(second.id))
 assert(storage.init(storage.root())) -- retry the still-open temporary descriptor
@@ -340,7 +396,8 @@ local queue_full_seen = false
 for _ = 1, 20 do
     local repeated_ok, repeated_err = storage.write_metadata(second.id, repeated_metadata)
     assert(not repeated_ok)
-    queue_full_seen = queue_full_seen or tostring(repeated_err):match("cleanup queue is full") ~= nil
+    queue_full_seen = queue_full_seen
+        or tostring(repeated_err):match("cleanup queue is full") ~= nil
 end
 assert(queue_full_seen, "descriptor cleanup queue never reported its bound")
 assert(repeated_close_calls <= 8 * 3, "descriptor close retries exceeded the bound")
@@ -357,7 +414,6 @@ vim.uv.fs_close = repeated_close
 assert(storage.init(saturated_root))
 
 -- A failed final parent close is reported even after the rename committed.
-local original_mkstemp = vim.uv.fs_mkstemp
 local parent_fd
 vim.uv.fs_mkstemp = function(pattern)
     parent_fd = tonumber(pattern:match("/fd/(%d+)/"))
@@ -369,14 +425,15 @@ vim.uv.fs_close = function(fd)
     end
     return original_close(fd)
 end
-ok, err = storage.replace_snapshot(second.id, function(_, fd)
-    assert(vim.uv.fs_write(fd, "committed snapshot", -1))
-    return true
-end)
+local snapshot_committed
+ok, err, snapshot_committed = storage.replace_snapshot(second.id, updated_snapshot)
 vim.uv.fs_close = original_close
 vim.uv.fs_mkstemp = original_mkstemp
-assert(parent_fd and not ok and err:match("injected final parent close failure"), tostring(err))
-fixture.equal("committed snapshot", storage.read_session(second.id))
+assert(
+    parent_fd and not ok and snapshot_committed and err:match("injected final parent close failure"),
+    tostring(err)
+)
+fixture.equal(updated_snapshot, storage.read_session(second.id))
 assert(storage.init(storage.root())) -- retry the still-open parent descriptor
 
 -- Root close failure cannot discard the active root or switch storage roots.

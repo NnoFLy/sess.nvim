@@ -50,14 +50,10 @@ function M.check()
     end
 
     for _, item in ipairs(items) do
-        local path, path_err = storage.get_session_path(item.id)
-        local stat = path and vim.uv.fs_stat(path)
-        if not stat or stat.type ~= "file" or vim.fn.filereadable(path) == 0 then
+        local status, snapshot_err = storage.inspect_snapshot(item.id)
+        if status ~= "available" then
             health.error(
-                "Missing/unreadable snapshot for "
-                    .. item.metadata.name
-                    .. ": "
-                    .. (path or path_err)
+                "Snapshot " .. status .. " for " .. item.metadata.name .. ": " .. snapshot_err
             )
         end
     end
@@ -67,7 +63,7 @@ function M.check()
     end
 
     health.info(
-        "Snapshots execute trusted Vimscript. Atomic replacement is not a multi-file transaction or crash-durability guarantee."
+        "Snapshots store layout data, not executable scripts. Atomic replacement is not a multi-file transaction or crash-durability guarantee."
     )
 end
 

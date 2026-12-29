@@ -71,8 +71,8 @@ assert_global_only_cwd()
 assert(api.session.load(a))
 assert_scoped_cwds()
 
--- A focused sidebar is removed and reopened during the switch; its own local
--- directory must not be captured as the working directory of an editing window.
+-- A focused sidebar is preserved during the switch, but its local directory
+-- must not be captured as the working directory of an editing window.
 local sidebar = require("sess.ui.sidebar")
 assert(sidebar.open())
 assert(vim.b.sess_transient_ui)

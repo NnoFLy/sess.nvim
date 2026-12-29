@@ -202,9 +202,8 @@ never rewritten or migrated. Existing saved sessions remain available.
 
 Workspaces share the catalog and latest snapshots, not historical versions.
 They don't isolate concurrent snapshot edits, recreate ordinary Neovim jobs
-or copy running terminal jobs. Neovim's 'sessionoptions' limits the editor
-layout restored. The workspace record is data-only; session snapshots are
-sourced Vimscript and must still come from a trusted store.
+or copy running terminal jobs. Workspace records and editing snapshots are
+data-only. Keep the store private. See |sess-persistence|.
 
 Manual switching ~
 
@@ -376,11 +375,13 @@ Commands                                                     *sess-commands*
 :Sess cleanup                                              *:Sess-cleanup*
     Permanently remove expired trash records using trash_retention_days.
     Does nothing when retention is disabled. Neither saved sessions nor
-    unexpired trash records are removed.
+    unexpired trash records are removed. Invalid, unsupported, or ambiguous
+    snapshots in trash are reported and left untouched.
 
 :Sess restore {target}                                       *:Sess-restore*
     Restore a deleted session by name, ID or trash key. Restoring puts it
     back in the catalog without loading it or changing the editor.
+    Only readable records with valid snapshots can be restored.
     To browse deleted snapshots, use :Sess trash:.
 
 :Sess mark @mark [target]                                     *:Sess-mark*
@@ -458,28 +459,37 @@ neither writes nor discards their text. It temporarily protects buffers with
 
 When you return to an active session, Sess reuses its live buffers and
 restores its layout, cursors, buffer listing and working directories. It
-does not source the snapshot or restart those terminal jobs. Sess reuses
-clean, unnamed buffers from transitions instead of accumulating them.
-Sessions can share a buffer for the same file. Window IDs can change, and
-Sess cannot restore every window-local or plugin setting. Autocommands and
-trusted sourced code can still explicitly destroy state.
+does not restart terminal jobs. Sessions can share a buffer for the same
+file. Editing window IDs can change, and Sess cannot restore every
+window-local or plugin setting. Autocommands can still destroy live state.
 
 Live views, unsaved text and ordinary Neovim jobs belong to this process.
-After a restart, Sess loads saved Vimscript and reconnects to persistent
-terminals in tmux. Buffers displaced by startup restoration are still
-available through :ls! and :buffer N while that process lives. They are
-not saved as a separate session. See |sess-startup|.
+After restart, Sess restores files, listed file buffers, tab order and
+names, split proportions, views, focus and cwd scopes from session.json.
+The saved working directories must still exist. If the incoming layout
+cannot fit the available editing area, the switch fails before replacing
+the outgoing windows. Directory, unnamed, and special buffers leave empty
+splits when visible and are otherwise omitted. This includes directory
+buffers older snapshots recorded as files. Sess saves
+references to owned tmux terminals, not commands to replay. If reconnection
+fails, Sess saves the reference with the empty split and retries on load unless
+you repurpose the buffer.
+Buffers displaced during startup remain available through :ls! and :buffer N
+while that process lives. See |sess-startup|.
 
 Saving and unloading ~
+
+If Sess cannot check the filesystem status of a file buffer, saving fails
+and leaves the previous snapshot unchanged. A new named buffer whose file
+has not been written yet can still be saved in the layout.
 
 A session stays active after you visit it until you unload or delete it.
 Unloading wipes buffers owned only by that session, stops their jobs and
 forgets its live view. Sess keeps buffers shared with another live session
 or the current editor. Ownership comes from those live views, not file paths.
-Loading an unloaded session sources its snapshot; Neovim may run terminal
-commands in it again, depending on 'sessionoptions'. Deleting a session
-forgets the live view but keeps ordinary buffers and jobs. If it was current,
-SessUnloaded reports the editor detachment.
+Loading an unloaded session restores its disk snapshot instead of a live
+view. Deleting a session forgets the live view but keeps ordinary buffers
+and jobs. If it was current, SessUnloaded reports the editor detachment.
 
 Commands and Telescope first offer Save/Discard/Cancel for modified
 exclusive buffers. Next they ask Stop/Cancel for running jobs, including
@@ -491,13 +501,13 @@ not track or stop unrelated background jobs; it cannot reliably assign
 them to a session.
 
 Sess saves the current layout before unloading it. Unloading a hidden
-session keeps its last snapshot and does not switch the editor. If you save
-a newly named buffer while unloading a hidden session, the file is written
-but the old snapshot does not gain a reference to it.
+session does not switch the editor. If you choose Save, Sess updates its
+snapshot from the live view after writing any affected files.
 
 Project lookup uses fs_realpath when available, so symlinks to an existing
-directory share an identity. Live views save the actual global, tab-local
-and window-local working directories. Disk snapshots follow 'sessionoptions'.
+directory share an identity. Both live views and disk snapshots capture
+global, tab-local and window-local working directories. Disk snapshots do
+not use 'sessionoptions', set v:this_session or emit SessionLoadPost.
 
 ==============================================================================
 Marks                                                            *sess-marks*
@@ -614,8 +624,8 @@ skips invalid settings records.
 Tab labels use a custom name, the agent name and status if present, or the
 editing window's buffer label. Use rr to name a tab in the current session.
 The name follows the layout on switches and persists for tabs included in
-snapshots. Tabs containing only managed terminal or history views keep their
-names during in-process switches. See also |sess-tabline|.
+snapshots, including tabs containing only managed terminal or history
+views. See also |sess-tabline|.
 
 An expanded session lists agents below its tabs if they are not shown on a
 tab row, including agents in hidden buffers or unfocused splits. Opening an
@@ -693,15 +703,25 @@ most recent editing window instead. Neovim's unsaved-file checks still
 apply. Scratch buffers, terminal jobs and buffers with a destructive
 'bufhidden' value stay loaded when their splits close.
 
-Sidebar and help windows are temporary. Sess excludes them from saved
-sessions, live layouts, focus restoration and resource cleanup. While open,
-the sidebar keeps its split in visited tabs so switching tabs does not resize
-their terminals. Closing the sidebar removes its splits from all tabs.
-Closing the last editing window closes a sidebar-only tab, including when
-any display-only floats can be hidden without losing their buffers. In the
-final tab, Sess opens a blank editing window. The sidebar survives session
-switches and failed transitions; a refresh failure does not close buffers
-or jobs.
+An open sidebar uses one shared buffer and a native split at the outer edge
+of each editing tab with room for it. Opening it prepares existing inactive
+tabs as well as the current tab. New tabs get their own split. Sess prepares
+its terminal tabs before starting the terminal, and prepares restored tabs
+before placing their editing windows. Switching between prepared tabs does
+not move a split, take editing focus, or resize a terminal. A manual resize
+sets the preferred sidebar width, subject to the room in each tab. Sess
+carries the sidebar cursor and scroll position across tabs where possible.
+
+When replacing an editing layout, Sess keeps the sidebar split in the
+reused tab when the incoming layout has room. Otherwise that tab has no
+sidebar split, but the sidebar stays open in eligible tabs. Sess excludes
+all sidebar views and temporary help from live layouts and disk snapshots.
+Explicitly closing a sidebar split closes the sidebar everywhere, and it
+stays closed across session switches. Closing a tab, including via
+:tabclose, removes only that tab's sidebar view. The sidebar does not keep
+an otherwise empty tab open when the last editing split closes (including
+when a terminal exits and its split closes). In the final tab, Sess leaves
+an empty editing window beside the sidebar.
 
 ==============================================================================
 Native tabline                                                 *sess-tabline*
@@ -1066,9 +1086,10 @@ show_action_hint control the snapshot summary, agent list, in-memory editor
 statistics and Enter hint separately. max_agents is a positive integer
 (default 8). The preview uses a scratch buffer cleaned up with the picker.
 It reads metadata without sourcing snapshots or running lifecycle actions.
-An unreadable or missing snapshot is unavailable; a corrupt or unsupported
-one is invalid. Deleted rows show the deletion time and restore key. Agent
-probe failures appear as diagnostics.
+A missing or unreadable snapshot is unavailable, a corrupt one is invalid,
+and an unrecognized version or legacy format is unsupported. A session with
+both snapshot files is ambiguous. Deleted rows show the deletion time and
+restore key. Agent probe failures appear as diagnostics.
 
 Actions ~
 
@@ -1260,9 +1281,10 @@ Left-click and left-drag keep their native behavior in the live terminal;
 Sess does not open scrollback for either gesture.
 
 Scrollback supports Normal and Visual motions, search and yank. Use i, I,
-a, A, or |:startinsert| to return to live input. Scrolling to the bottom
-alone stays in Normal mode. Each visit captures the visible pane plus up to
-history_limit retained rows, including output from before reconnecting.
+a, A, or |:startinsert| to return to live input. Switching back to scrollback
+from another terminal leaves you in Normal mode, as does scrolling to the
+bottom. Each visit captures the visible pane plus up to history_limit
+retained rows, including output from before reconnecting.
 The browsing window inherits the live terminal's effective gutter, wrapping,
 list-display, winbar, window-highlight and cursor-highlight options, rather
 than global defaults. This does not change the defaults for other buffers
@@ -1303,8 +1325,10 @@ Restore after reboot ~
 On Linux, integrations.tmux.restore_on_reboot (default true) opens fresh
 shells for recorded terminals when Sess loads a session after a reboot on
 the same host. Sess remembers the launch directory and updates it when a
-live view observes a change. Sess does not restore commands, terminal
-history, or split layouts. A recorded completion or stop prevents restore.
+live view observes a change. A recovered shell reconnects in its saved
+layout slots if present, or opens in a new tab otherwise. Sess does not
+replay commands or restore terminal history. A recorded completion or stop
+prevents restore.
 Records that belong to a different incarnation of the session are left
 untouched and skipped without a warning. A changed filesystem device number,
 missing directory, or failed reservation can produce a diagnostic without
@@ -1312,16 +1336,19 @@ failing the session load.
 Restore failures with the same reason are reported together.
 This setting controls fresh shells, not agent conversation recovery.
 
-Snapshots omit managed terminal and history views, including windows and
-tabs that only show them. While saving, Sess preserves ordinary window
-handles and reuses the live terminal windows; tabs containing only managed
-windows are recreated locally afterward. Live views used for switching and
-rollback keep those buffers. If you save with a persistent terminal focused,
-loading the snapshot reconnects and focuses it at its saved tab number (or
-in the last tab if fewer tabs are available). If Sess cannot reopen the
-terminal, focus stays on the window Neovim restored. Sess does not restore
-terminal splits or scrollback position. For existing panes, tmux owns their
-identity, status and output.
+Disk snapshots preserve the tab and split layout of live persistent
+terminal views, including unfocused windows and windows browsing output in
+place. They store a logical terminal ID, not terminal output, a job handle
+or a launch command. On load, Sess reconnects a matching running terminal
+in its saved slots. Windows for the same terminal share one live buffer.
+Missing or unavailable terminals leave empty slots and produce diagnostics
+without failing the session load. Running terminals without a saved slot
+can still open in their own tabs.
+
+Standalone history views restore as empty slots. Snapshots do not restore
+scrollback position or restart ordinary Neovim terminal jobs. Live views
+used for switching and rollback keep their buffers. For existing panes,
+tmux owns their identity, status and output.
 
 Stop or remove a workload ~
 
@@ -1695,10 +1722,10 @@ api.session.list()
 api.session.preview(target)
     Return (ok, err, result, diagnostics), where result contains session,
     snapshot_status, snapshot_available and snapshot_error. This never
-    sources the snapshot or runs a lifecycle operation. A missing or
-    unreadable snapshot is unavailable; a corrupt or incompatible snapshot
-    is invalid. snapshot_error explains why without turning the preview
-    query into a failure.
+    executes the snapshot or runs a lifecycle operation. snapshot_status
+    is available, unavailable (missing or unreadable), invalid (corrupt),
+    unsupported (legacy format or version), or ambiguous (both formats).
+    snapshot_error explains the status without failing the preview.
 
 State and active views                           *sess-api.state* *sess-api.active*
 
@@ -2008,33 +2035,37 @@ Example statusline/integration observation: >
 ==============================================================================
 Persistence and failures                                  *sess-persistence*
 
-Session snapshots are executable Vimscript. Never use a store writable by
-untrusted users. Session directories have mode 0700. Sess validates IDs
-before building paths and disables filename expansion and command-bar
-parsing in editor file commands. Core persistence does not build shell calls.
+Session snapshots are versioned session.json records. Sess validates IDs
+before building filesystem paths and validates the whole record before
+applying its layout. Live views take precedence over a valid disk record
+when both exist. Keep the store private; session directories use mode 0700.
+
+Sess does not source, migrate or overwrite legacy session.vim files. A
+legacy-only session is unsupported, and a session containing both files
+is ambiguous. Invalid and unsupported records are not replaced by a save.
+For a fresh store, set store_path to a different directory and leave the
+old store untouched.
 
 How writes work ~
 
-Sess writes snapshots to unique sibling temporary files and atomically
-renames them after mksession succeeds. A generation or rename failure
-keeps the old snapshot and cleans up the temporary file. v:this_session
-uses the final path. Metadata is also replaced atomically, but not in the
-same transaction. Concurrent writers can lose updates: the last write wins
-and there are no cross-process locks for snapshot and metadata updates.
-Sess fsyncs temporary files, not their containing directory, so an atomic
-rename is not a guarantee of durability after a crash.
+Sess writes snapshots to unique sibling temporary files, fsyncs them and
+renames them atomically. A failure before rename keeps the old snapshot.
+Metadata is also replaced atomically, but not in the same transaction.
+During creation, Sess writes the initial snapshot before publishing
+metadata. If creation fails, it removes only an empty directory it created;
+any files already present are retained and cleanup failures are reported.
+There is no lock between instances for snapshot updates. Sess fsyncs the
+temporary file, not its containing directory, so rename is not a guarantee
+of crash durability.
 
 On Linux, Darwin and FreeBSD with /proc/self/fd or /dev/fd, Sess walks
-opened storage-directory descriptors using O_DIRECTORY|O_NOFOLLOW and
-adds O_NOFOLLOW for regular-file reads. It writes mksession output through
-the securely created descriptor and executes loaded bytes from the
-same descriptor-relative boundary rather than reopening the snapshot path.
-On other platforms and restricted POSIX environments without those
-primitives, Sess checks existing path components and rejects symlinks. That
-fallback cannot prevent a concurrent replacement between path checks.
-Keep the store private. Filesystem failures are returned by the affected
-operation, as errors or diagnostics as appropriate, rather than making
-setup unusable.
+opened storage directories using O_DIRECTORY|O_NOFOLLOW and adds
+O_NOFOLLOW for regular-file reads. It writes through the newly created
+descriptor and restores only the validated record read through this boundary.
+On other platforms or without those primitives, Sess checks path components
+and rejects symlinks. This fallback cannot prevent a concurrent replacement
+between path checks. Filesystem failures are returned by the operation as
+errors or diagnostics.
 
 What a failed transition can leave behind ~
 
@@ -2043,7 +2074,7 @@ editor and rechecks them after before hooks. It publishes the new state
 only after the editor transition succeeds. On failure it tries to restore
 windows, working-directory scopes and buffer listing. A save of the outgoing
 session might already have succeeded. Cleanup errors are reported. Sess
-cannot undo arbitrary effects of sourced Vimscript or autocommands. A
+cannot undo arbitrary effects of user autocommands. A
 metadata error after a successful snapshot write or load is a diagnostic,
 not a rollback of the saved snapshot or editor change.
 

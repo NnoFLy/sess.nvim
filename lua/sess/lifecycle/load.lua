@@ -9,11 +9,12 @@ local rollback = require("sess.lifecycle.editor_rollback")
 local commit = require("sess.lifecycle.commit")
 local terminals = require("sess.terminal.views")
 local agent_resume = require("sess.terminal.agent_resume")
+local snapshot = require("sess.snapshot")
 
 local M = {}
 
-local function reconcile(item, diagnostics, terminal_focus)
-    local ok, err = pcall(terminals.reconcile, item.id, diagnostics, terminal_focus)
+local function reconcile(item, diagnostics)
+    local ok, err = pcall(terminals.reconcile, item.id, diagnostics)
     if not ok then
         diagnostics[#diagnostics + 1] = "could not reconcile persistent terminal views: "
             .. tostring(err)
@@ -26,7 +27,7 @@ function M.run(destination, options, context, tab_id)
 
     local item, err, lookup_diagnostics
     if destination == nil then
-        item, err, lookup_diagnostics = catalog.get_by_path(vim.fn.getcwd())
+        item, err, lookup_diagnostics = catalog.get_by_path(editor.editing_cwd())
     else
         local _reason
         item, err, _reason, lookup_diagnostics = target.resolve(destination)
@@ -114,7 +115,7 @@ function M.run(destination, options, context, tab_id)
         return false, err, nil, diagnostics
     end
 
-    valid, validation_err = M.validate(item)
+    local valid, validation_err, record = M.validate(item)
     if not valid then
         return false, validation_err, nil, diagnostics
     end
@@ -130,30 +131,23 @@ function M.run(destination, options, context, tab_id)
         return false, "startup editor changed before workspace restore", nil, diagnostics
     end
 
-    local terminal_focus
-    local changed, change_err, restore_diagnostics = rollback.change(function()
-        local view = selected_view or state.get_view(item.id)
-        if editor.load ~= editor._legacy_load then
-            return editor.load(item, view)
-        end
-        if view then
-            return editor.restore(view)
-        end
+    local view = selected_view or state.get_view(item.id)
+    local fits, fit_err, sidebar_widths = editor.check_layout(view and view.tabs or record.tabs)
+    if not fits then
+        return false, fit_err, nil, diagnostics
+    end
 
-        editor.empty(item.metadata.cwd, { reuse_clean = true })
-        local snapshot_path = assert(storage.get_session_path(item.id))
-        local snapshot_content, snapshot_err = storage.read_session(item.id)
-        if not snapshot_content then
-            return false, snapshot_err
-        end
-        local sourced, source_err = editor.source_snapshot(snapshot_path, snapshot_content)
-        if sourced == false then
-            return false, source_err
-        end
-        terminal_focus = editor.snapshot_terminal_focus(snapshot_content)
-        return {}
+    local scratch = {}
+    local changed, change_err, restore_diagnostics = rollback.change(function()
+        local cold = view == nil
+        view = view or snapshot.materialize(record, item.id, scratch, diagnostics)
+        return editor.restore(view, false, {
+            sidebar_widths = sidebar_widths,
+            strict_buffers = cold,
+        })
     end)
     if not changed then
+        snapshot.discard_unused_scratch(scratch, diagnostics)
         return false, change_err, nil, diagnostics
     end
 
@@ -177,7 +171,7 @@ function M.run(destination, options, context, tab_id)
     if not ok then
         diagnostics[#diagnostics + 1] = "agent recovery: " .. tostring(recovery_err)
     end
-    reconcile(item, diagnostics, terminal_focus)
+    reconcile(item, diagnostics)
 
     return observer.finish("load", item, callbacks, diagnostics)
 end
@@ -186,7 +180,17 @@ function M.validate(item)
     if vim.fn.isdirectory(item.metadata.cwd) == 0 then
         return false, "directory does not exist: " .. item.metadata.cwd
     end
-    return storage.validate_snapshot(item.id)
+    local record, err = storage.read_session(item.id)
+    if not record then
+        return false, err
+    end
+    if not state.has_view(item.id) then
+        local ready, check_err = snapshot.check_restore(record)
+        if not ready then
+            return false, check_err
+        end
+    end
+    return true, nil, record
 end
 
 function M.after_removal(removed, context, diagnostics)

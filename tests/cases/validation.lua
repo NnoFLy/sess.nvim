@@ -26,12 +26,14 @@ for _, id in ipairs({ "../escape", "a/b", "", "/tmp/escape", {}, false }) do
         "create_with_metadata",
         "get_session_path",
         "read_session",
-        "write_session",
+        "validate_snapshot",
     }) do
         rejected(function()
-            return storage[name](id, {})
+            return storage[name](id, name == "replace_snapshot" and snapshot or {})
         end)
     end
+    local status, inspect_err = storage.inspect_snapshot(id)
+    assert(status == "unavailable" and type(inspect_err) == "string", tostring(inspect_err))
 
     rejected(function()
         return storage.rename(item.id, id)
@@ -39,6 +41,17 @@ for _, id in ipairs({ "../escape", "a/b", "", "/tmp/escape", {}, false }) do
 
     rejected(function()
         return storage.rename(id, "valid")
+    end)
+end
+
+-- A valid ID must not permit malformed replacement content to overwrite a snapshot.
+for _, record in ipairs({
+    {},
+    vim.tbl_extend("force", snapshot, { version = snapshot.version + 1 }),
+    vim.tbl_extend("force", snapshot, { cwd = "relative/path" }),
+}) do
+    rejected(function()
+        return storage.replace_snapshot(item.id, record)
     end)
 end
 

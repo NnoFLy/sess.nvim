@@ -29,11 +29,25 @@ if actual_sysname == "FreeBSD" then
     local api = require("sess.api")
     local ok, err, item = api.session.create(fixture.directory("project"))
     assert(ok, tostring(err))
-    local metadata = assert(storage.get_session_path(item.id)):gsub("session%.vim$", "metadata.json")
+    local snapshot = assert(storage.get_session_path(item.id))
+    local metadata = vim.fs.joinpath(vim.fs.dirname(snapshot), "metadata.json")
     local outside = fixture.directory("outside") .. "/metadata.json"
     vim.fn.writefile({ vim.json.encode(item.metadata) }, outside)
     assert(vim.uv.fs_unlink(metadata))
     assert(vim.uv.fs_symlink(outside, metadata))
     local rejected, rejected_err = storage.read_metadata(item.id)
-    assert(not rejected and tostring(rejected_err):match("ELOOP"), "FreeBSD read followed a metadata symlink")
+    assert(
+        not rejected and tostring(rejected_err):match("ELOOP"),
+        "FreeBSD read followed a metadata symlink"
+    )
+
+    local outside_snapshot = vim.fs.joinpath(vim.fs.dirname(outside), "session.json")
+    assert(vim.fn.writefile(vim.fn.readfile(snapshot, "b"), outside_snapshot, "b") == 0)
+    assert(vim.uv.fs_unlink(snapshot))
+    assert(vim.uv.fs_symlink(outside_snapshot, snapshot))
+    local record, read_err, status = storage.read_session(item.id)
+    assert(
+        not record and status == "unavailable" and read_err:match("regular file"),
+        tostring(read_err)
+    )
 end

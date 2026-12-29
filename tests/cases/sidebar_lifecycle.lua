@@ -12,6 +12,12 @@ end
 local sidebar = require("sess.ui.sidebar")
 sidebar.configure({ refresh_interval = 60000, width = 40, cursor_follow = "tab" })
 assert(sidebar.open())
+local sidebar_win = editor.sidebar_window()
+local sidebar_buf = vim.api.nvim_win_get_buf(sidebar_win)
+local function assert_attachment()
+    fixture.equal(sidebar_win, editor.sidebar_window())
+    fixture.equal(1, #vim.fn.win_findbuf(sidebar_buf))
+end
 local function select(name)
     for _, win in ipairs(vim.api.nvim_list_wins()) do
         local buf = vim.api.nvim_win_get_buf(win)
@@ -40,10 +46,15 @@ local function assert_transient_excluded()
     for buf in pairs(view.buffers) do
         assert(not editor.is_transient_buffer(buf))
     end
-    local path = vim.fn.tempname()
-    assert(editor.write_snapshot(path))
-    assert(not table.concat(vim.fn.readfile(path), "\n"):find("Sess Sidebar", 1, true))
-    vim.fn.delete(path)
+    assert_attachment()
+    local current = api.state.current()
+    if current then
+        local ok, err = api.session.save()
+        assert(ok, err)
+        local path = assert(require("sess.storage").get_session_path(current.id))
+        assert(not table.concat(vim.fn.readfile(path), "\n"):find("Sess Sidebar", 1, true))
+        assert_attachment()
+    end
 end
 select("first")
 key("<CR>")
@@ -147,7 +158,7 @@ assert_transient_excluded()
 vim.fn.jobstop(job)
 assert(sidebar.close())
 
--- A committed safe unload stops only the approved job and reattaches.
+-- A committed safe unload stops only the approved job and retains the split.
 local _, _, third = api.session.create(fixture.directory("third"), { name = "third" })
 local third_buf = vim.api.nvim_get_current_buf()
 local third_job = vim.fn.jobstart({ "sh", "-c", "sleep 60" }, { term = true })
@@ -161,6 +172,7 @@ key("uu")
 fixture.equal(third.id, api.state.current().id)
 fixture.equal(-1, vim.fn.jobwait({ third_job }, 0)[1])
 assert(sidebar.open())
+sidebar_win = editor.sidebar_window()
 select("third")
 vim.fn.confirm = function(message, choices)
     assert(message:find("third", 1, true) and choices:find("Stop", 1, true))

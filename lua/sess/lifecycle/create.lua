@@ -1,6 +1,7 @@
 local catalog = require("sess.session")
 local editor = require("sess.editor")
 local state = require("sess.state")
+local snapshot = require("sess.snapshot")
 local observer = require("sess.lifecycle.observer")
 local save = require("sess.lifecycle.save")
 local rollback = require("sess.lifecycle.editor_rollback")
@@ -26,7 +27,7 @@ function M.run(cwd, options, context)
 
     local callbacks = context.hooks
 
-    local request = { cwd = cwd or vim.fn.getcwd(), name = options.name, id = options.id }
+    local request = { cwd = cwd or editor.editing_cwd(), name = options.name, id = options.id }
     local item, err = catalog.prepare_create(request)
     if not item then
         return false, err
@@ -66,30 +67,22 @@ function M.run(cwd, options, context)
         return false, "startup editor changed before workspace restore", nil, diagnostics
     end
 
-    local created
-    local create_diagnostics
+    local created, create_diagnostics
     local changed, change_err = rollback.change(function()
-        editor.empty(item.metadata.cwd, { reuse_clean = true })
+        -- A session owns its first buffer; only detached layouts reuse parking.
+        editor.empty(item.metadata.cwd)
 
+        local record = snapshot.project(editor.capture(), item.id)
         local create_err
-        created, create_err, create_diagnostics = catalog.create(request)
+        created, create_err, create_diagnostics = catalog.create(request, record)
         if not created then
             error(create_err)
-        end
-
-        local ok, snapshot_err = save.snapshot(created)
-        if not ok then
-            error(snapshot_err)
         end
     end)
     if not changed then
         if created then
-            local removed, remove_err = catalog.delete(created.id, true)
-            if not removed then
-                change_err = change_err .. "; cleanup failed: " .. tostring(remove_err)
-            end
+            change_err = change_err .. "; published session was retained: " .. created.id
         end
-
         return false, change_err
     end
 

@@ -85,9 +85,7 @@ local ok, failure = xpcall(function()
                     return false
                 end
                 local win = vim.fn.bufwinid(buf)
-                if win == -1 then
-                    return false -- the sidebar follows new terminal tabs asynchronously
-                end
+                assert(win ~= -1, "the terminal tab should already have its sidebar view")
                 vim.api.nvim_set_current_win(win)
                 vim.api.nvim_win_set_cursor(win, { line, 0 })
                 return assert(vim.fn.maparg(key, "n", false, true).callback, key)()

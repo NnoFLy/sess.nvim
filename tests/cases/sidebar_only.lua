@@ -21,6 +21,7 @@ end
 
 assert(sidebar.open())
 local win = sidebar_window()
+local original_sidebar = win
 local buf = vim.api.nvim_win_get_buf(win)
 vim.api.nvim_win_set_width(win, 24)
 vim.api.nvim_win_set_cursor(win, { 1, 3 })
@@ -34,6 +35,7 @@ press(key)
 assert(not vim.api.nvim_win_is_valid(content))
 fixture.equal(other, vim.api.nvim_get_current_win())
 win = sidebar_window()
+fixture.equal(original_sidebar, win)
 fixture.equal(buf, vim.api.nvim_win_get_buf(win))
 fixture.equal(24, vim.api.nvim_win_get_width(win))
 fixture.equal({ 1, 3 }, vim.api.nvim_win_get_cursor(win))
@@ -67,6 +69,10 @@ vim.cmd.new()
 local modified = vim.api.nvim_get_current_win()
 local modified_buf = vim.api.nvim_get_current_buf()
 vim.api.nvim_buf_set_lines(modified_buf, 0, -1, false, { "unsaved work" })
+local clean = vim.api.nvim_open_win(vim.api.nvim_create_buf(true, false), false, {
+    split = "below",
+    win = modified,
+})
 vim.o.hidden = false
 vim.api.nvim_set_current_win(counted)
 local notices = {}
@@ -75,11 +81,12 @@ vim.notify = function(message)
 end
 press(key)
 assert(vim.api.nvim_win_is_valid(modified))
+assert(not vim.api.nvim_win_is_valid(clean))
 assert(vim.bo[modified_buf].modified)
 fixture.equal({ "unsaved work" }, vim.api.nvim_buf_get_lines(modified_buf, 0, -1, false))
 fixture.equal(counted, vim.api.nvim_get_current_win())
 fixture.equal(24, vim.api.nvim_win_get_width(sidebar_window()))
-assert(table.concat(notices, "\n"):find("E445", 1, true))
+assert(table.concat(notices, "\n"):find("No write since last change", 1, true))
 
 vim.o.hidden = true
 assert(sidebar.close())

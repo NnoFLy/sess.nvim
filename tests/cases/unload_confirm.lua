@@ -110,7 +110,14 @@ assert(vim.fn.jobwait({ job }, 3000)[1] ~= -1)
 fixture.equal(-1, vim.fn.jobwait({ unrelated }, 0)[1])
 vim.fn.jobstop(unrelated)
 fixture.equal(nil, api.state.current())
-assert(storage.read_session(a.id))
+local saved = assert(storage.read_session(a.id))
+local saved_files = {}
+for _, buffer in ipairs(saved.buffers) do
+    if buffer.kind == "file" then
+        saved_files[buffer.path] = true
+    end
+end
+assert(saved_files[path] and saved_files[save_path])
 
 -- Saving a readonly buffer fails before deletion or process termination.
 local _, _, b = api.session.create(fixture.directory("b"))

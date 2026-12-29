@@ -249,7 +249,7 @@ assert(api.agent.unregister(one.id, "build-agent"))
 vim.api.nvim_buf_delete(terminal_buf, { force = true })
 
 assert(vim.wait(1000, function()
-    return act("<CR>", "1: one.lua")
+    return sidebar.is_open() and act("<CR>", "1: one.lua")
 end))
 fixture.equal(first_tab, vim.api.nvim_get_current_tabpage())
 fixture.equal(win, vim.api.nvim_get_current_win())
@@ -318,7 +318,9 @@ fixture.equal(2, vim.api.nvim_tabpage_get_number(0))
 sidebar.configure({ mode = "agents" })
 assert(sidebar.refresh())
 wait_row("helper")
-assert(not row("A%#B'") and not row("agents:"))
+assert(vim.wait(1000, function()
+    return not row("A%#B'") and not row("agents:")
+end))
 sidebar.configure({ mode = "tabs" })
 assert(sidebar.refresh())
 wait_row("2: A%#B'")
@@ -343,7 +345,8 @@ fixture.startup(string.format(
 assert(require("sess").setup(%s))
 local tabline = require("sess.ui.tabline")
 local observed
-vim.api.nvim_create_autocmd("SessionLoadPost", {
+vim.api.nvim_create_autocmd("User", {
+    pattern = "SessLoaded",
     once = true,
     callback = function()
         vim.cmd.tablast()

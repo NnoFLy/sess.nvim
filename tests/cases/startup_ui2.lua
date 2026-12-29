@@ -43,6 +43,7 @@ local function finish()
         end
         if _G.extra_window then assert(vim.api.nvim_win_is_valid(_G.extra_window)) end
         if _G.extra_buffer then assert(vim.api.nvim_buf_is_valid(_G.extra_buffer)) end
+        if _G.check_restore_failure then assert(_G.injected_restore_failure) end
         return { id = current and current.id or false,
             text = vim.api.nvim_buf_get_lines(0, 0, -1, false) }
     end, debug.traceback)
@@ -157,11 +158,22 @@ end })
     "late work"
 )
 
--- Generated :only may close UI2 floats before a later snapshot error. Rollback
--- must leave both the initial editor context and editor-owned UI operational.
-vim.fn.writefile(
-    { "throw 'UI2 snapshot failure'" },
-    fixture.root .. "/store/sessions/ui2-session/session.vim",
-    "a"
+-- A failed layout restore must roll back to the initial editing context and
+-- leave the editor-owned UI operational.
+startup(
+    [[
+local editor = require("sess.editor")
+local restore = editor.restore
+_G.check_restore_failure = true
+editor.restore = function(view, rollback)
+    local diagnostics = restore(view, rollback)
+    if not rollback then
+        _G.injected_restore_failure = vim.api.nvim_get_current_line() == "resumed with UI2"
+        error("injected UI2 restore failure")
+    end
+    return diagnostics
+end
+]],
+    false,
+    ""
 )
-startup(nil, false, "")

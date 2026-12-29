@@ -78,7 +78,7 @@ assert(ok, err)
 fixture.equal({}, diagnostics)
 fixture.equal({ "SessUnloaded" }, observed)
 
--- Returning after unload sources the persisted snapshot, not a stale live view.
+-- Returning after unload restores the persisted snapshot, not a stale live view.
 assert(api.session.load(a))
 assert(buf ~= vim.api.nvim_get_current_buf())
 buf = vim.api.nvim_get_current_buf()
@@ -89,12 +89,12 @@ fixture.equal(2, #api.state.active())
 
 -- Snapshot failure prevents teardown; success closes current buffers.
 observed = {}
-local snapshot = editor.snapshot
-editor.snapshot = function()
+local replace_snapshot = storage.replace_snapshot
+storage.replace_snapshot = function()
     return false, "snapshot failed"
 end
 ok, err = api.session.unload(a.metadata.cwd)
-editor.snapshot = snapshot
+storage.replace_snapshot = replace_snapshot
 assert(not ok and err:match("snapshot failed"))
 fixture.equal(a.id, api.state.current().id)
 fixture.equal(2, #api.state.active())

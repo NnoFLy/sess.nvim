@@ -1,14 +1,16 @@
 fixture.setup()
 
 local editor = require("sess.editor")
+vim.cmd("rightbelow vsplit")
 local view = editor.capture()
-local set_width = vim.api.nvim_win_set_width
-vim.api.nvim_win_set_width = function()
+view.tabs[1].layout[3] = { 1, 3 }
+local move_separator = vim.fn.win_move_separator
+vim.fn.win_move_separator = function()
     error("injected width failure")
 end
 
 local diagnostics = editor.restore(view)
-vim.api.nvim_win_set_width = set_width
+vim.fn.win_move_separator = move_separator
 
 assert(#diagnostics == 1, vim.inspect(diagnostics))
 assert(diagnostics[1]:match("failed to restore window"), diagnostics[1])

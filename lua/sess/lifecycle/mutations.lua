@@ -121,7 +121,7 @@ function M.delete(destination, options, context, expected_identity)
     local changed, change_err
     if is_current then
         changed, change_err = rollback.change(function()
-            editor.empty(vim.fn.getcwd())
+            editor.empty(editor.editing_cwd(), { drain_callbacks = true })
             local ok, delete_err = remove_session()
             if not ok then
                 error(delete_err)

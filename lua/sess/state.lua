@@ -24,8 +24,11 @@ function M.get_view(id)
     return views[id] and vim.deepcopy(views[id]) or nil
 end
 
--- Narrow read helpers for high-frequency runtime queries. Keep the full view
--- defensive-copying API above for callers that need the complete record.
+-- Narrow read helpers for runtime queries that do not need a defensive copy.
+function M.has_view(id)
+    return views[id] ~= nil
+end
+
 function M.get_view_buffers(id)
     local view = views[id]
     return vim.tbl_keys(view and view.buffers or {})

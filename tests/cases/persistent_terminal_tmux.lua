@@ -66,6 +66,7 @@ local ok, err = xpcall(function()
     require("sess.ui.command").setup()
     assert(api.session.create(cwd, { id = "owner" }))
     local sidebar = require("sess.ui.sidebar")
+    local editor = require("sess.editor")
     assert(sidebar.open())
     local sidebar_buf = vim.api.nvim_get_current_buf()
     local sidebar_win = vim.api.nvim_get_current_win()
@@ -73,9 +74,24 @@ local ok, err = xpcall(function()
     -- The terminal tab must get the sidebar even without a polling tick.
     sidebar.stop()
     local original_tab_count = #vim.api.nvim_list_tabpages()
-    vim.cmd(
+    local starting
+    local jobstart = vim.fn.jobstart
+    vim.fn.jobstart = function(argv, opts)
+        if opts and opts.term then
+            starting = {
+                panel = editor.sidebar_window(),
+                terminal = vim.api.nvim_get_current_win(),
+                width = vim.api.nvim_win_get_width(0),
+            }
+        end
+        return jobstart(argv, opts)
+    end
+    local launched, launch_err = pcall(
+        vim.cmd,
         [[Sess term printf '%s\n' 'MANAGED READY' | cat; while IFS= read -r dir; do cd -- "$dir" || exit; done]]
     )
+    vim.fn.jobstart = jobstart
+    assert(launched, launch_err)
     local running = assert(tmux.discover("owner"))[1]
     assert(running and running.running)
     assert(not tmux.capture(completed))
@@ -85,23 +101,28 @@ local ok, err = xpcall(function()
     local tabline = require("sess.ui.tabline")
     local short_id = running.id:sub(1, 8)
     local live_tab = vim.api.nvim_get_current_tabpage()
-    assert(
-        vim.wait(1000, function()
-            return vim.fn.bufwinid(sidebar_buf) ~= -1
-        end),
-        "the sidebar did not follow the new terminal tab"
-    )
     assert(vim.api.nvim_win_is_valid(sidebar_win))
     fixture.equal(live, vim.api.nvim_get_current_buf())
     local live_win = vim.api.nvim_get_current_win()
-    local live_sidebar = vim.fn.bufwinid(sidebar_buf)
+    local live_sidebar = assert(editor.sidebar_window(live_tab))
     local live_width = vim.api.nvim_win_get_width(live_win)
+    local live_job = vim.b[live].terminal_job_id
+    fixture.equal({ panel = live_sidebar, terminal = live_win, width = live_width }, starting)
+    -- Each tab keeps its own view of the shared buffer and avoids reflowing
+    -- the live terminal on tab entry or exit.
+    assert(sidebar_win ~= live_sidebar)
+    fixture.equal(sidebar_buf, vim.api.nvim_win_get_buf(live_sidebar))
     vim.api.nvim_set_current_tabpage(origin_tab)
+    fixture.equal(sidebar_win, vim.fn.bufwinid(sidebar_buf))
+    fixture.equal(live_sidebar, editor.sidebar_window(live_tab))
     fixture.equal(live_width, vim.api.nvim_win_get_width(live_win))
+    fixture.equal(live_job, vim.b[live].terminal_job_id)
+    fixture.equal(-1, vim.fn.jobwait({ live_job }, 0)[1])
     vim.api.nvim_set_current_tabpage(live_tab)
     fixture.equal(live_win, vim.api.nvim_get_current_win())
     fixture.equal(live_sidebar, vim.fn.bufwinid(sidebar_buf))
     fixture.equal(live_width, vim.api.nvim_win_get_width(live_win))
+    fixture.equal(live_job, vim.b[live].terminal_job_id)
     local root_label = " ./"
     assert(vim.wait(1000, function()
         return assert(tmux.capture(running)):find("MANAGED READY", 1, true)
@@ -178,15 +199,15 @@ local ok, err = xpcall(function()
     fixture.equal(history, vim.api.nvim_get_current_buf())
     fixture.equal(count, #vim.api.nvim_list_tabpages())
     local snapshot = assert(storage.read_session("owner"))
-    assert(
-        not snapshot:find("sess%-v2")
-            and not snapshot:find("Sess history")
-            and not snapshot:find("MANAGED READY")
-    )
+    local encoded = vim.json.encode(snapshot)
+    assert(not encoded:find("sess-v2", 1, true))
+    assert(not encoded:find("Sess history", 1, true))
+    assert(not encoded:find("MANAGED READY", 1, true))
 
-    -- A file and an ordinary terminal still round-trip when managed windows
-    -- appear both in their own tabs and beside an ordinary buffer.
-    vim.opt.sessionoptions:append({ "blank", "terminal" })
+    -- Files and logical tmux views round-trip in a mixed layout. An ordinary
+    -- terminal keeps its window, but no direct job command is durable, even
+    -- with Neovim's native terminal session option set.
+    vim.opt.sessionoptions:append("terminal")
     vim.cmd.tabfirst()
     local file = cwd .. "/ordinary.txt"
     vim.fn.writefile({ "preserve this file" }, file)
@@ -221,16 +242,36 @@ local ok, err = xpcall(function()
     assert(vim.wo[file_win].number and vim.api.nvim_win_is_valid(nested))
     fixture.equal(original_layout, vim.api.nvim_win_call(file_win, vim.fn.winlayout))
     fixture.equal(scoped, vim.api.nvim_win_call(file_win, vim.fn.getcwd))
-    local path = fixture.root .. "/missing-parent/session.vim"
-    local written = require("sess.editor").write_snapshot(path)
-    assert(not written)
+    local replace_snapshot = storage.replace_snapshot
+    storage.replace_snapshot = function()
+        return false, "injected snapshot write failure"
+    end
+    local written, write_err = api.session.save()
+    storage.replace_snapshot = replace_snapshot
+    assert(not written and write_err:find("injected snapshot write failure", 1, true))
     fixture.equal(ordinary, vim.api.nvim_get_current_buf())
     fixture.equal(original_layout, vim.api.nvim_win_call(file_win, vim.fn.winlayout))
     fixture.equal("window state", vim.w[file_win].persistent_snapshot)
+    local history_tab = vim.api.nvim_win_get_tabpage(vim.fn.win_findbuf(history)[1])
+    local history_index = vim.api.nvim_tabpage_get_number(history_tab)
+    local tab_count = #vim.api.nvim_list_tabpages()
     local mixed = assert(storage.read_session("owner"))
-    assert(mixed:find("ordinary.txt", 1, true) and mixed:find("/bin/sh", 1, true))
-    assert(not mixed:find("sess%-v2") and not mixed:find("Sess history", 1, true))
-    fixture.startup([[
+    fixture.equal(tab_count, #mixed.tabs)
+    local history_slot = mixed.tabs[history_index]
+    fixture.equal("empty", mixed.buffers[history_slot.windows[history_slot.selected].buffer].kind)
+    assert(vim.iter(mixed.buffers):any(function(buffer)
+        return buffer.kind == "file" and buffer.path == file
+    end))
+    assert(vim.iter(mixed.buffers):any(function(buffer)
+        return buffer.kind == "terminal" and buffer.id == (running.agent_terminal or running.id)
+    end))
+    local selected = mixed.tabs[mixed.selected]
+    fixture.equal("empty", mixed.buffers[selected.windows[selected.selected].buffer].kind)
+    encoded = vim.json.encode(mixed)
+    for _, text in ipairs({ "/bin/sh", "ORDINARY TERMINAL", "sess-v2", "Sess history" }) do
+        assert(not encoded:find(text, 1, true), text .. " leaked into the snapshot")
+    end
+    fixture.startup(([[
 check(function()
     assert(require("sess").setup({
         store_path = vim.env.SESS_TEST_ROOT .. "/store", auto_resume = false, auto_save = false,
@@ -238,21 +279,26 @@ check(function()
     local ok, err, _, diagnostics = require("sess.api").session.load("owner")
     assert(ok, err)
     assert(#diagnostics == 0, vim.inspect(diagnostics))
-    assert(#vim.api.nvim_list_tabpages() == 3)
-    assert(vim.bo.buftype == "terminal")
-    assert(not require("sess.terminal.views").is_managed(vim.api.nvim_get_current_buf()))
+    local tabs = vim.api.nvim_list_tabpages()
+    assert(#tabs == %d)
+    assert(vim.bo.buftype == "")
+    assert(vim.api.nvim_buf_get_name(0) == "")
+    assert(vim.b.terminal_job_id == nil)
+    local history = vim.api.nvim_win_get_buf(vim.api.nvim_tabpage_get_win(tabs[%d]))
+    assert(history ~= vim.api.nvim_get_current_buf())
+    assert(vim.bo[history].buftype == "" and vim.api.nvim_buf_get_name(history) == "")
     local found = false
     for _, win in ipairs(vim.api.nvim_list_wins()) do
         local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win))
         assert(not name:find("Sess history", 1, true))
-        if name:match("ordinary%.txt$") then
+        if name:match("ordinary%%.txt$") then
             assert(vim.api.nvim_win_call(win, vim.fn.getcwd) == vim.env.SESS_TEST_ROOT .. "/window cwd")
             found = true
         end
     end
     assert(found)
 end)
-    ]])
+    ]]):format(tab_count, history_index))
     for _, win in ipairs(vim.fn.win_findbuf(live)) do
         if vim.api.nvim_win_get_tabpage(win) ~= file_tab then
             vim.api.nvim_set_current_win(win)
@@ -276,14 +322,15 @@ check(function()
     assert(views.focus_identity(vim.api.nvim_get_current_buf(), "owner") == %q)
     assert(vim.bo.buftype == "terminal")
     assert(vim.fn.tabpagenr() == 2, vim.inspect(vim.api.nvim_list_tabpages()))
-    assert(#vim.api.nvim_list_tabpages() == 3)
+    assert(#vim.api.nvim_list_tabpages() == %d)
+    assert(#vim.fn.win_findbuf(vim.api.nvim_get_current_buf()) == 2)
 end)
-    ]]):format(running.agent_terminal or running.id))
+    ]]):format(running.agent_terminal or running.id, tab_count))
     vim.api.nvim_buf_delete(ordinary, { force = true })
     local history_window = vim.fn.win_findbuf(history)[1]
     vim.api.nvim_set_current_win(history_window)
 
-    -- A snapshot of a terminal-only editor still has a valid session envelope.
+    -- A terminal-only editor still has a valid data-only layout.
     vim.cmd.tabonly()
     assert(api.session.save())
     assert(storage.validate_snapshot("owner"))

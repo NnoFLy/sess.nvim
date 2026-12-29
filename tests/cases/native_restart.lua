@@ -9,6 +9,10 @@ vim.fn.writefile(
 vim.opt.runtimepath:prepend(vim.env.SESS_TEST_REPO)
 local root = vim.env.SESS_TEST_ROOT
 local api = require("sess.api")
+local native_loads = 0
+vim.api.nvim_create_autocmd("SessionLoadPost", { callback = function()
+    native_loads = native_loads + 1
+end })
 assert(require("sess").setup({
     store_path = root .. "/store",
     sidebar = { enabled = false },
@@ -32,16 +36,20 @@ vim.api.nvim_create_autocmd("VimEnter", {
             end, 100)
         else
             vim.defer_fn(function()
-                vim.fn.writefile({ vim.json.encode({
+                local result = {
                     reason = vim.v.startreason,
                     session = vim.v.this_session,
+                    native_loads = native_loads,
                     current = (api.state.current() or {}).id,
                     active = vim.tbl_map(function(item) return item.id end, api.state.active()),
                     line = vim.api.nvim_get_current_line(),
-                }) }, root .. "/result")
+                }
                 local first = vim.fn.readfile(root .. "/first")[1]
                 local ok, err = api.session.load(first)
                 if not ok then io.stderr:write(err); vim.cmd("cquit 1"); return end
+                assert(vim.v.this_session == result.session)
+                assert(native_loads == result.native_loads)
+                vim.fn.writefile({ vim.json.encode(result) }, root .. "/result")
                 vim.cmd.qa()
             end, 100)
         end
@@ -98,6 +106,7 @@ local function restart(name, external)
     local restored = vim.json.decode(vim.fn.readfile(result)[1])
     fixture.equal("restart", restored.reason)
     fixture.equal("last session", restored.line)
+    fixture.equal(1, restored.native_loads)
     return restored
 end
 
@@ -109,6 +118,8 @@ for _, external in ipairs({ false, true }) do
     local root = fixture.root .. "/" .. name
     if external then
         fixture.equal(root .. "/external/second/session.vim", native.session)
+    else
+        fixture.equal("", native.session)
     end
     local history =
         vim.json.decode(vim.fn.readfile(fixture.workspace_path(root, name .. "/store"))[1])

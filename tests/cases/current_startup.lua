@@ -39,12 +39,18 @@ assert(#select(3, api.session.list()) == 2)
 start(
     "store",
     [[
+vim.g.native_loads = 0
+vim.api.nvim_create_autocmd("SessionLoadPost", { callback = function()
+    vim.g.native_loads = vim.g.native_loads + 1
+end })
 assert(vim.uv.fs_symlink(root, root .. "/alias"))
 vim.cmd.cd(root .. "/alias/child/..")
 ]],
     [[
 assert(api.state.current().metadata.cwd == root)
 assert(#select(3, api.session.list()) == 2)
+assert(vim.v.this_session == "")
+assert(vim.g.native_loads == 0)
 ]]
 )
 
@@ -86,7 +92,7 @@ assert(ambiguous.stderr:find("ambiguous", 1, true))
 -- A matched session with a missing snapshot is an error, never a replacement.
 local record = vim.json.decode(table.concat(vim.fn.readfile(fixture.workspace_path()), "\n"))
 local id = record.current_id
-assert(vim.uv.fs_unlink(fixture.root .. "/store/sessions/" .. id .. "/session.vim"))
+assert(vim.uv.fs_unlink(fixture.root .. "/store/sessions/" .. id .. "/session.json"))
 local unavailable = start(
     "store",
     "",
@@ -95,7 +101,7 @@ assert(api.state.current() == nil)
 assert(#select(3, api.session.list()) == 2)
 ]]
 )
-assert(unavailable.stderr:find("session.vim", 1, true), unavailable.stderr)
+assert(unavailable.stderr:find("session.json", 1, true), unavailable.stderr)
 
 local launch = fixture.directory("launch")
 local target = fixture.directory("target space")

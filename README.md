@@ -64,10 +64,18 @@ Switching saves a snapshot of the outgoing session but keeps its buffers and
 jobs alive in Neovim. `:Sess workspace {dir}` also saves the outgoing workspace's
 session list before switching; `:Sess load` only switches sessions within the
 current workspace. Unloading is different: Sess asks before discarding
-unsaved edits or stopping jobs. Sess reports corrupt or incompatible records
-without deleting them. Keep the session store private and load only snapshots
-you trust: they execute Vimscript. Run `:checkhealth sess` if setup or loading
-fails.
+unsaved edits or stopping jobs. `session.json` stores the editing layout as
+versioned data, not Vimscript. On restart, Sess restores files, tabs, splits,
+views and working directories, and reconnects owned tmux terminals. It does
+not save unsaved text or restart ordinary terminal jobs. Directory buffers
+aren't reopened: visible ones leave an empty split, and hidden ones are skipped.
+This also applies to older snapshots that recorded directories as files.
+
+Sess reports corrupt and unsupported snapshots without replacing them. It
+never sources or migrates legacy `session.vim` snapshots. Directories with
+both formats are ambiguous. Trash retention leaves these records untouched.
+To start fresh without touching old data, point `store_path` at a new directory.
+Keep the store private and run `:checkhealth sess` if setup or loading fails.
 
 ## Sidebar and tabline
 
@@ -83,8 +91,18 @@ agents not already on a tab row. Set `sidebar.mode = "agents"` to hide tab rows.
 Sess reopens the sidebar on startup only if it was saved as open and you're
 not launching Neovim with a file (existing or new). Starting with a file leaves
 that preference unchanged. You can still open it with `:Sess sidebar`.
-The open sidebar keeps a split in each visited tab so switching tabs doesn't
-resize terminals. Closing the sidebar removes those splits.
+An open sidebar uses one shared buffer and one native split per editing tab
+with room. Opening it also prepares inactive tabs. New tabs get their own
+split; switching between prepared tabs does not move the sidebar or resize
+their editing windows. A sidebar resize sets the preferred width, but
+each tab can use a narrower width if needed. Sess carries the sidebar selection
+and scroll position between tabs when possible.
+
+Closing a sidebar split closes the sidebar everywhere and keeps it closed across
+session switches. Closing a tab removes only its own view. The sidebar does not
+keep a tab open after its last editing split closes, including when a terminal
+exits and closes its split. In the final tab, Sess leaves an empty editing window
+beside the sidebar.
 
 Press `<CR>` or double-click an agent row to focus its window, even in
 another tab. If the buffer is hidden, Sess opens it in a new tab without
@@ -463,14 +481,17 @@ Sess matches the basename of the unquoted executable at the start of the
 command, and only for newly created panes. Explicit commands and confirmed
 stops still retain completed output in tmux.
 
-When you reload a session, Sess focuses the previously focused persistent
-terminal at its saved tab position if it can reconnect. It does not restore
-the terminal's split layout or scrollback position.
+When you reload a session, Sess reconnects running persistent terminals in
+their saved tabs and splits, including unfocused splits. Splits that showed
+the same terminal share one live buffer. If a terminal can't be reconnected,
+its slot stays empty and Sess reports why. Standalone history views restore
+as empty slots; snapshots do not save terminal output or scrollback position.
 
-On Linux, loading a session after a reboot reopens its previously running
-terminals in fresh tabs at their saved directories. It doesn't replay commands
-or restore scrollback, and silently skips records from an older session
-with the same ID. Set `integrations.tmux.restore_on_reboot = false` to turn
+On Linux, loading a session after a reboot can start fresh shells in their
+saved directories. Sess uses the saved layout when a shell matches a saved
+slot, and opens it in a new tab otherwise. It doesn't replay commands or
+restore scrollback, and silently skips records from an older session with
+the same ID. Set `integrations.tmux.restore_on_reboot = false` to turn
 off fresh-shell restore. Unloading asks before stopping workloads;
 deleting asks before removing their history.
 

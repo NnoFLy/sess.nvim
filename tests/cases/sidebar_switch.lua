@@ -23,6 +23,8 @@ end
 sidebar.configure({ refresh_interval = 60000, cursor_follow = "tab" })
 assert(sidebar.open())
 local sidebar_buf = vim.api.nvim_get_current_buf()
+local original_sidebar = vim.api.nvim_get_current_win()
+local editor = require("sess.editor")
 local function press(id)
     local win = vim.fn.bufwinid(sidebar_buf)
     assert(win > 0)
@@ -40,7 +42,8 @@ end
 
 local function assert_current_tab()
     local win = vim.fn.bufwinid(sidebar_buf)
-    assert(win > 0)
+    fixture.equal(original_sidebar, win)
+    fixture.equal(original_sidebar, editor.sidebar_window())
     local row = vim.api.nvim_win_get_cursor(win)[1]
     local text = vim.api.nvim_buf_get_lines(sidebar_buf, row - 1, row, false)[1]
     assert(text:find("> 1:", 1, true), text)
@@ -92,6 +95,7 @@ fixture.equal("bravo", api.state.current().id)
 assert(refreshes[3].cancelled)
 wait_for_refresh(4)
 assert(sidebar.is_open())
+fixture.equal(original_sidebar, editor.sidebar_window())
 assert(vim.bo[original_buf].modified)
 fixture.equal({ "unsaved work" }, vim.api.nvim_buf_get_lines(original_buf, 0, -1, false))
 assert(sidebar.close())

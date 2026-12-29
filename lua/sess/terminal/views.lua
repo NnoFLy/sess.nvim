@@ -1,4 +1,5 @@
 local activity = require("sess.terminal.activity")
+local buffer = require("sess.buffer")
 local recovery = require("sess.terminal.agent_resume")
 local log = require("sess.log")
 local opts = require("sess.api.opts")
@@ -9,6 +10,7 @@ local tmux = require("sess.terminal.tmux")
 
 local M = {}
 local views = {}
+local layout_targets = {}
 local function foreground_program(record)
     local command = record and record.command
     -- tmux may report its own name while the pane is starting. This is a
@@ -102,7 +104,9 @@ local function remember_view(buf, association)
         buffer = buf,
         once = true,
         callback = function()
-            forget_view(buf)
+            if views[buf] == association then
+                forget_view(buf)
+            end
         end,
     })
     views[buf] = association
@@ -201,17 +205,96 @@ local function notify_view(pattern, data)
     end
 end
 
+local function pristine_placeholder(buf)
+    return buffer.is_pristine(buf)
+        and vim.bo[buf].buftype == "nofile"
+        and vim.bo[buf].bufhidden == "hide"
+end
+
+local function unchanged_placeholder(buf, target)
+    return layout_targets[buf] == target
+        and pristine_placeholder(buf)
+        and vim.api.nvim_buf_get_changedtick(buf) == target.changedtick
+end
+
+function M.remember_layout_target(buf, owner, id)
+    vim.api.nvim_create_autocmd("BufWipeout", {
+        buffer = buf,
+        once = true,
+        callback = function()
+            layout_targets[buf] = nil
+        end,
+    })
+    layout_targets[buf] = {
+        owner = owner,
+        id = id,
+        changedtick = pristine_placeholder(buf) and vim.api.nvim_buf_get_changedtick(buf) or nil,
+    }
+end
+
+function M.snapshot_identity(buf, owner)
+    local target = layout_targets[buf]
+    if target and target.owner == owner and unchanged_placeholder(buf, target) then
+        return target.id
+    end
+    return M.focus_identity(buf, owner)
+end
+
 local function display(action, record, kind, existing, reconnect, placement)
     local origin = vim.api.nvim_get_current_win()
-    local buf, opened_win, opened_tab
+    local buf, opened_win, opened_tab, editor, association
+    local reconnect_tick, reconnect_installed
+    local reconnect_listed, reconnect_hidden = false, ""
+    local function owns_reconnect_buffer()
+        if not vim.api.nvim_buf_is_loaded(buf) or views[buf] ~= association then
+            return false
+        end
+        local options = vim.bo[buf]
+        if options.buflisted ~= reconnect_listed or options.bufhidden ~= reconnect_hidden then
+            return false
+        end
+        if association and association.job then
+            return options.buftype == "terminal"
+                and options.channel == association.job
+                and not options.modified
+                and not options.modifiable
+                and not options.readonly
+        end
+        return buffer.is_pristine(buf)
+            and options.buftype == ""
+            and vim.api.nvim_buf_get_changedtick(buf) == reconnect_tick
+    end
+    local function check_reconnect_buffer()
+        if not owns_reconnect_buffer() then
+            error("the new terminal attachment buffer changed")
+        end
+        for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+            if not reconnect_installed or win ~= reconnect.win then
+                error("the new terminal attachment buffer is in use")
+            end
+        end
+    end
     local ok, err = pcall(function()
         if reconnect then
-            vim.api.nvim_set_current_win(reconnect.win)
-            if vim.api.nvim_win_get_buf(reconnect.win) ~= reconnect.buf then
+            if not reconnect.placeholder then
+                vim.api.nvim_set_current_win(reconnect.win)
+            end
+            -- Record the scratch tick before making it listed triggers BufAdd.
+            buf = vim.api.nvim_create_buf(false, false)
+            reconnect_tick = vim.api.nvim_buf_get_changedtick(buf)
+            check_reconnect_buffer()
+            reconnect_listed = true
+            vim.bo[buf].buflisted = true
+            if
+                vim.api.nvim_win_get_buf(reconnect.win) ~= reconnect.buf
+                or (reconnect.placeholder and not reconnect.placeholder())
+            then
                 error("the previous terminal view changed")
             end
-            buf = vim.api.nvim_create_buf(true, false)
+            check_reconnect_buffer()
+            reconnect_installed = true
             vim.api.nvim_win_set_buf(reconnect.win, buf)
+            check_reconnect_buffer()
         else
             vim.cmd({
                 cmd = placement and "new" or "tabnew",
@@ -226,6 +309,14 @@ local function display(action, record, kind, existing, reconnect, placement)
                 opened_tab = vim.api.nvim_get_current_tabpage()
             end
             buf = vim.api.nvim_get_current_buf()
+            editor = require("sess.editor")
+            local prepared, prepare_err = editor.prepare_sidebar()
+            if not prepared then
+                error(prepare_err, 0)
+            end
+            if vim.api.nvim_get_current_win() ~= win or vim.api.nvim_get_current_buf() ~= buf then
+                error("the terminal window changed before attachment")
+            end
         end
         if existing then
             vim.api.nvim_win_set_buf(0, existing)
@@ -235,17 +326,31 @@ local function display(action, record, kind, existing, reconnect, placement)
         end
         local session = state.get_current_session()
         local root = session and session.id == record.owner and session.metadata.cwd or nil
-        remember_view(buf, {
+        association = {
             record = record,
             kind = kind,
             root = root,
             cwd = record.cwd or record.start_cwd or root,
-        })
+        }
+        remember_view(buf, association)
+        reconnect_hidden = "hide"
         vim.bo[buf].bufhidden = "hide"
-        if vim.api.nvim_get_current_buf() ~= buf then
-            error("the terminal view changed before attachment")
+        local function run_action()
+            if vim.api.nvim_get_current_buf() ~= buf then
+                error("the terminal view changed before attachment")
+            end
+            if reconnect then
+                check_reconnect_buffer()
+            end
+            action(buf, association)
         end
-        action(buf, views[buf])
+        if reconnect and reconnect.placeholder then
+            -- Install the buffer before nvim_win_call: changing buffers inside
+            -- that call can change the selected window of an inactive tab.
+            vim.api.nvim_win_call(reconnect.win, run_action)
+        else
+            run_action()
+        end
         if
             reconnect
             and (
@@ -258,9 +363,10 @@ local function display(action, record, kind, existing, reconnect, placement)
     end)
     if not ok then
         if
-            reconnect
+            reconnect_installed
             and vim.api.nvim_win_is_valid(reconnect.win)
             and vim.api.nvim_win_get_buf(reconnect.win) == buf
+            and owns_reconnect_buffer()
         then
             pcall(vim.api.nvim_win_set_buf, reconnect.win, reconnect.buf)
         end
@@ -269,10 +375,44 @@ local function display(action, record, kind, existing, reconnect, placement)
             and vim.api.nvim_win_is_valid(opened_win)
             and vim.api.nvim_win_get_buf(opened_win) == buf
         then
-            pcall(vim.api.nvim_win_close, opened_win, true)
+            if
+                opened_tab
+                and vim.api.nvim_win_get_tabpage(opened_win) == opened_tab
+                and editor
+                and editor.sidebar_window(opened_tab)
+                and #vim.api.nvim_tabpage_list_wins(opened_tab) == 2
+            then
+                -- Both splits belong to this operation. Close the tab rather
+                -- than leave its sidebar as the only window during rollback.
+                pcall(vim.cmd, {
+                    cmd = "tabclose",
+                    count = vim.api.nvim_tabpage_get_number(opened_tab),
+                })
+            end
+            if
+                vim.api.nvim_win_is_valid(opened_win)
+                and vim.api.nvim_win_get_buf(opened_win) == buf
+            then
+                pcall(vim.api.nvim_win_close, opened_win, true)
+            end
         end
         if buf and vim.api.nvim_buf_is_valid(buf) then
-            pcall(vim.api.nvim_buf_delete, buf, { force = true })
+            if not reconnect then
+                pcall(vim.api.nvim_buf_delete, buf, { force = true })
+            elseif owns_reconnect_buffer() and #vim.fn.win_findbuf(buf) == 0 then
+                local force = association ~= nil and association.job ~= nil
+                local removed, delete_err = pcall(vim.api.nvim_buf_delete, buf, { force = force })
+                if not removed then
+                    err = tostring(err)
+                        .. "; could not remove terminal attachment buffer: "
+                        .. tostring(delete_err)
+                end
+            else
+                if association and not association.job and views[buf] == association then
+                    forget_view(buf)
+                end
+                err = tostring(err) .. "; retained changed terminal attachment buffer " .. buf
+            end
         end
         if vim.api.nvim_win_is_valid(origin) then
             pcall(vim.api.nvim_set_current_win, origin)
@@ -281,6 +421,7 @@ local function display(action, record, kind, existing, reconnect, placement)
     end
     if
         reconnect
+        and not reconnect.placeholder
         and vim.api.nvim_buf_is_valid(reconnect.buf)
         and #vim.fn.win_findbuf(reconnect.buf) == 0
     then
@@ -1129,6 +1270,16 @@ local function browse_history(win, live, association, content, anchor, wheel, le
         for _, key in ipairs({ "i", "I", "a", "A" }) do
             vim.keymap.set("n", key, resume, { buffer = buf, desc = "Resume live terminal input" })
         end
+        vim.api.nvim_create_autocmd({ "WinEnter", "BufEnter" }, {
+            buffer = buf,
+            callback = function()
+                -- Switching from another terminal can carry Terminal mode into
+                -- history without TermEnter. Input would wipe its closed renderer.
+                if vim.api.nvim_get_mode().mode == "t" then
+                    vim.cmd.stopinsert()
+                end
+            end,
+        })
         vim.api.nvim_create_autocmd("TermEnter", {
             buffer = buf,
             callback = function()
@@ -1414,24 +1565,61 @@ function M.snapshot_output(record, validate)
     return show_capture(record, record.running and "output" or "history", nil, validate)
 end
 
-local function restore_focus(record, tab_number)
+local function restore_target(expected, placeholder)
     local api = vim.api
-    for _, win in ipairs(api.nvim_list_wins()) do
-        local association = views[api.nvim_win_get_buf(win)]
-        if association and association.kind == "live" and tmux.same(record, association.record) then
-            api.nvim_set_current_win(win)
-            local current = vim.fn.tabpagenr()
-            local target = math.min(tab_number, #api.nvim_list_tabpages())
-            if current ~= target then
-                -- :tabmove inserts after the given tab, then removes the current one.
-                vim.cmd.tabmove(current < target and target or target - 1)
-            end
-            return
+    local target = layout_targets[placeholder]
+    local function unchanged()
+        return unchanged_placeholder(placeholder, target)
+    end
+    local function still_placeholder(win)
+        return api.nvim_win_is_valid(win)
+            and api.nvim_win_get_buf(win) == placeholder
+            and unchanged()
+    end
+    local win = api.nvim_get_current_win()
+    if api.nvim_win_get_buf(win) ~= placeholder then
+        win = vim.fn.win_findbuf(placeholder)[1]
+    end
+    if not win or not still_placeholder(win) then
+        return false, "the terminal layout placeholder is no longer available"
+    end
+
+    local record, err = tmux.resolve(expected)
+    if not record or not record.running then
+        return false, err or "the persistent terminal is no longer running"
+    end
+    local buf, _, probe_err = existing_view(record)
+    if probe_err then
+        return false, probe_err
+    end
+    if not buf then
+        local opened, attach_err =
+            attach(record, { buf = placeholder, win = win, placeholder = unchanged }, nil, true)
+        if not opened then
+            return false, attach_err
+        end
+        buf = api.nvim_win_get_buf(win)
+    end
+
+    for _, target_win in ipairs(vim.fn.win_findbuf(placeholder)) do
+        if not still_placeholder(target_win) or not api.nvim_buf_is_loaded(buf) then
+            return false, "the terminal layout placeholder or view changed during attachment"
+        end
+        api.nvim_win_set_buf(target_win, buf)
+        if not api.nvim_win_is_valid(target_win) or api.nvim_win_get_buf(target_win) ~= buf then
+            return false, "the terminal layout window changed during attachment"
         end
     end
+    if api.nvim_buf_is_loaded(buf) then
+        vim.bo[buf].buflisted = true
+    end
+    if unchanged() and #vim.fn.win_findbuf(placeholder) == 0 then
+        api.nvim_buf_delete(placeholder, {})
+    end
+    return true
 end
 
-function M.reconcile(owner, diagnostics, focus)
+function M.reconcile(owner, diagnostics)
     local records, err, warnings = tmux.discover(owner)
     if not records then
         diagnostics[#diagnostics + 1] = "persistent terminal discovery failed: " .. err
@@ -1442,20 +1630,51 @@ function M.reconcile(owner, diagnostics, focus)
         return tonumber(a.session:sub(2)) < tonumber(b.session:sub(2))
     end)
     local original = vim.api.nvim_get_current_win()
-    local known = {}
-    local focused_record
+    local targets = {}
+    for buf, target in pairs(layout_targets) do
+        if target.owner == owner and #vim.fn.win_findbuf(buf) > 0 then
+            -- Keep changed targets in this lookup too: don't turn a retry into
+            -- a new tab just because the user repurposed the saved slot.
+            targets[target.id] = targets[target.id] == nil and buf or false
+        end
+    end
+    local known, matched = {}, {}
     for _, record in ipairs(records) do
-        known[record.id] = true
-        if record.running then
-            local ok, open_err = M.open(record)
-            if not ok then
-                diagnostics[#diagnostics + 1] = "could not open persistent terminal "
-                    .. record.id
-                    .. ": "
-                    .. open_err
-            elseif focus and focus_identity(record) == focus.id then
-                focused_record = record
+        if record.owner == owner then
+            known[record.id] = true
+            if record.running then
+                local id = focus_identity(record)
+                local placeholder = targets[id]
+                local ok, open_err
+                if placeholder == nil then
+                    ok, open_err = M.open(record)
+                elseif not matched[id] then
+                    matched[id] = true
+                    if placeholder == false then
+                        ok, open_err = false, "multiple visible terminal layout placeholders"
+                    else
+                        local called
+                        called, ok, open_err = pcall(restore_target, record, placeholder)
+                        if not called then
+                            open_err, ok = ok, false
+                        end
+                    end
+                end
+                if ok == false then
+                    diagnostics[#diagnostics + 1] = "could not open persistent terminal "
+                        .. (placeholder ~= nil and id or record.id)
+                        .. ": "
+                        .. tostring(open_err)
+                end
             end
+        end
+    end
+    local ids = vim.tbl_keys(targets)
+    table.sort(ids)
+    for _, id in ipairs(ids) do
+        if not matched[id] then
+            diagnostics[#diagnostics + 1] = "persistent terminal layout target is missing or not running: "
+                .. id
         end
     end
     local missing = {}
@@ -1474,9 +1693,6 @@ function M.reconcile(owner, diagnostics, focus)
     end
     if vim.api.nvim_win_is_valid(original) then
         vim.api.nvim_set_current_win(original)
-    end
-    if focused_record then
-        restore_focus(focused_record, focus.tab)
     end
 end
 

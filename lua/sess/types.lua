@@ -66,9 +66,11 @@
 ---@field deleted_at Sess.Timestamp
 ---@field identity integer[] Opaque identity for restoring this exact trash listing entry.
 
+---@alias Sess.SnapshotStatus "available"|"invalid"|"unsupported"|"ambiguous"|"unavailable"
+
 ---@class Sess.Preview
 ---@field session Sess.Session
----@field snapshot_status "available"|"invalid"|"unavailable"
+---@field snapshot_status Sess.SnapshotStatus
 ---@field snapshot_available boolean
 ---@field snapshot_error string?
 

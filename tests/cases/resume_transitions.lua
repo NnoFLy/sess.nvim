@@ -70,29 +70,32 @@ assert(before.stderr:find("before veto", 1, true))
 assert(before.stderr:find("workspace changes will not be remembered", 1, true))
 assert(before.stderr:find("committed load warning", 1, true))
 
--- A snapshot can pass preflight but fail execution. Earlier commits stay active;
--- failing transition rolls back its reversible layout, continues with C/D, and
--- retains diagnostics from the ordinary outgoing save preceding execution.
-local snapshot = root .. "/store/sessions/b/session.vim"
-local old = vim.fn.readfile(snapshot)
-vim.fn.writefile(
-    { "let SessionLoad = 1", "throw 'execution failure'", "unlet SessionLoad" },
-    snapshot
-)
-local execution = restore(
+-- A snapshot can pass preflight but fail during restore. Earlier commits stay
+-- active, replay continues with C/D, and outgoing save diagnostics survive.
+local failed_restore = restore(
     [[{
     after_operation = function(event)
         if event.operation == "save" then error("outgoing save warning") end
     end,
 }]],
-    partial
+    partial,
+    [[
+local editor = require("sess.editor")
+local restore_view = editor.restore
+editor.restore = function(view, rollback)
+    local diagnostics = restore_view(view, rollback)
+    if not rollback and view.cwd == root .. "/b" then
+        error("injected restore failure")
+    end
+    return diagnostics
+end
+]]
 )
-assert(execution.stderr:find("execution failure", 1, true), execution.stderr)
-assert(execution.stderr:find("outgoing save warning", 1, true), execution.stderr)
-assert(execution.stderr:find("workspace changes will not be remembered", 1, true))
-vim.fn.writefile(old, snapshot)
+assert(failed_restore.stderr:find("injected restore failure", 1, true), failed_restore.stderr)
+assert(failed_restore.stderr:find("outgoing save warning", 1, true), failed_restore.stderr)
+assert(failed_restore.stderr:find("workspace changes will not be remembered", 1, true))
 
--- If the recorded current fails execution, choose the first successful member.
+-- If the recorded current fails to load, choose the first successful member.
 -- The fallback is a committed live-view selection with the recorded previous.
 local fallback = restore(
     [[{

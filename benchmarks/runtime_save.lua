@@ -9,6 +9,7 @@ return function(config, bench)
     local api = require("sess.api")
     local editor = require("sess.editor")
     local storage = require("sess.storage")
+    local snapshot = require("sess.snapshot")
     local resume = require("sess.api.resume")
 
     local function seed(name)
@@ -62,7 +63,7 @@ return function(config, bench)
     end
     local spans = {
         { editor, "capture", "capture" },
-        { editor, "write_snapshot", "serialize" },
+        { snapshot, "project", "serialize" },
         { storage, "replace_snapshot", "replace" },
         { storage, "write_metadata", "metadata" },
         { storage, "write_workspace", "workspace" },
@@ -84,7 +85,7 @@ return function(config, bench)
             local cleanup = prepare and prepare()
             take(name, api.session.save)
             local data, err = storage.read_session(a)
-            assert(data and #data > 0, err)
+            assert(data and #data.tabs > 0, err)
             if cleanup then
                 cleanup()
                 -- Reset both the live layout and the previous persisted input.

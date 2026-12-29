@@ -27,9 +27,7 @@ local state = {
     was_opened = false,
     buf = nil,
     installed_keys = {},
-    win = nil,
-    tab = nil,
-    windows = {}, -- Owned splits, including those in inactive tabs.
+    windows = {},
     rendered_tab = nil,
     snapshot = nil,
     row_inputs = nil,
@@ -57,13 +55,11 @@ local state = {
     switch_focus = nil,
     refresh_diagnostics = {},
     rendering = false,
-    window_lost = false,
-    closing_window = false,
+    closing_windows = false,
+    preparing_window = false,
     cleanup_in_progress = false,
     operation = nil,
     width = nil,
-    window_width = nil,
-    window_columns = nil,
     rendered_width = nil,
     rendered_buffer = nil,
     rendered_tick = nil,
@@ -152,22 +148,69 @@ local function valid_window(win)
     return type(win) == "number" and vim.api.nvim_win_is_valid(win)
 end
 
-local function capture_width()
-    if not valid_window(state.win) or vim.api.nvim_win_get_buf(state.win) ~= state.buf then
+local function attached_window(tab)
+    return editor.sidebar_window(tab)
+end
+
+local function render_window(new_window)
+    local win = attached_window()
+    if win or not new_window then
+        return win
+    end
+    -- A background open can start in a tab with no room for a view.
+    for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+        win = attached_window(tab)
+        if win then
+            return win
+        end
+    end
+    return nil
+end
+
+local function attached_tab()
+    return attached_window() and vim.api.nvim_get_current_tabpage() or nil
+end
+
+local function retire_window(tab)
+    editor.set_sidebar_window(tab, nil)
+    state.windows[tab] = nil
+end
+
+local function explicitly_closed(tab, pane)
+    return attached_window(tab) ~= pane.win
+        and (pane.closed_before_tab or vim.api.nvim_tabpage_is_valid(tab))
+end
+
+local function remember_width(view)
+    view.width = vim.api.nvim_win_get_width(view.win)
+    view.columns = vim.o.columns
+end
+
+local function capture_width(propagate)
+    local tab = vim.api.nvim_get_current_tabpage()
+    local win, view = attached_window(tab), state.windows[tab]
+    if not win or not view then
         return
     end
-    local width, columns = vim.api.nvim_win_get_width(state.win), vim.o.columns
-    -- A smaller UI can squeeze the split without changing the saved preference.
-    -- Closing the last editing window can temporarily give it the full width.
-    if
-        columns == state.window_columns
-        and width > 0
-        and width < columns
-        and width ~= state.window_width
-    then
-        state.width = width
+    local width, columns = vim.api.nvim_win_get_width(win), vim.o.columns
+    local changed = columns == view.columns and width < columns and width ~= view.width
+    remember_width(view)
+    -- A smaller UI or closing the last editing window is not a user resize.
+    if not changed or not editor.editing_window(tab) then
+        return
     end
-    state.window_width, state.window_columns = width, columns
+    state.width = width
+    if propagate == false then
+        return
+    end
+    for other, pane in pairs(state.windows) do
+        if other ~= tab and attached_window(other) == pane.win and editor.editing_window(other) then
+            pcall(vim.api.nvim_win_set_width, pane.win, width)
+            if attached_window(other) == pane.win then
+                remember_width(pane)
+            end
+        end
+    end
 end
 
 local function close_window(win)
@@ -185,33 +228,22 @@ local function close_owned_windows()
     capture_width()
     local was_cleaning_up = state.cleanup_in_progress
     state.cleanup_in_progress = true
-    state.closing_window = true
-    local function close_split(tab, win)
-        if valid_window(win) then
-            local closed, err = close_window(win)
+    state.closing_windows = true
+    local first_err
+    for tab, view in pairs(state.windows) do
+        if attached_window(tab) == view.win then
+            local closed, err = close_window(view.win)
             if not closed then
-                return false, err
+                first_err = first_err or err
             end
         end
-        state.windows[tab] = nil
-        return true
-    end
-    -- Keep the active attachment if closing an inactive split fails.
-    local closed, err = true, nil
-    for tab, win in pairs(state.windows) do
-        if tab ~= state.tab then
-            closed, err = close_split(tab, win)
-            if not closed then
-                break
-            end
+        if attached_window(tab) ~= view.win then
+            retire_window(tab)
         end
     end
-    if closed and state.tab then
-        closed, err = close_split(state.tab, state.win)
-    end
-    state.closing_window = false
+    state.closing_windows = false
     state.cleanup_in_progress = was_cleaning_up
-    return closed, err
+    return first_err == nil, first_err
 end
 
 local function run_operation(name, callback)
@@ -269,12 +301,7 @@ local function presentation_intact()
 end
 
 local function row_at_line(line)
-    if
-        state.rendering
-        or not valid_window(state.win)
-        or vim.api.nvim_win_get_buf(state.win) ~= state.buf
-        or not presentation_intact()
-    then
+    if state.rendering or not attached_window() or not presentation_intact() then
         return nil
     end
     local index = state.line_rows[line]
@@ -282,15 +309,10 @@ local function row_at_line(line)
 end
 
 local function save_view()
-    if
-        state.rendering
-        or not state.open
-        or not valid_window(state.win)
-        or vim.api.nvim_win_get_buf(state.win) ~= state.buf
-    then
+    if state.rendering or not state.open or not attached_window() then
         return
     end
-    local ok, view = pcall(vim.api.nvim_win_call, state.win, vim.fn.winsaveview)
+    local ok, view = pcall(vim.api.nvim_win_call, attached_window(), vim.fn.winsaveview)
     if not ok then
         return
     end
@@ -372,7 +394,12 @@ local function start_polling()
     state.timer = timer
     timer:start(state.options.refresh_interval, state.options.refresh_interval, function()
         vim.schedule(function()
-            if state.open and state.timer == timer and state.switch_refresh ~= state.instance then
+            if
+                state.open
+                and state.timer == timer
+                and state.switch_refresh ~= state.instance
+                and not editor.is_transient_ui_suspended()
+            then
                 M.refresh(false) -- the periodic agent/Git refresh is not terminal discovery
             end
         end)
@@ -586,9 +613,10 @@ local function restore_highlights(marks)
     end
 end
 
-local function restore_view(view)
-    if view then
-        pcall(vim.api.nvim_win_call, state.win, function()
+local function restore_view(view, win)
+    win = win or attached_window()
+    if view and win then
+        pcall(vim.api.nvim_win_call, win, function()
             vim.fn.winrestview(view)
         end)
     end
@@ -699,11 +727,12 @@ local function update_buffer(lines, highlights, replace, repair_highlights)
 end
 
 local function render(candidate, selected, force_selection, scroll_row, new_window)
-    if not valid_buffer(state.buf) or not valid_window(state.win) then
+    local win = render_window(new_window)
+    if not valid_buffer(state.buf) or not win then
         return false, "sidebar window is unavailable"
     end
     local show_heading = not tabline.heading_visible()
-    local width = vim.api.nvim_win_get_width(state.win)
+    local width = vim.api.nvim_win_get_width(win)
     local same_layout = show_heading == state.buffer_heading_visible
         and width == state.rendered_width
     local intact = presentation_intact()
@@ -723,7 +752,7 @@ local function render(candidate, selected, force_selection, scroll_row, new_wind
         end
         if scroll_row then
             state.rendering = true
-            pcall(vim.api.nvim_win_set_cursor, state.win, { state.row_lines[scroll_row], 0 })
+            pcall(vim.api.nvim_win_set_cursor, win, { state.row_lines[scroll_row], 0 })
             state.rendering = false
         end
         return true
@@ -738,7 +767,7 @@ local function render(candidate, selected, force_selection, scroll_row, new_wind
     end
     state.rendering = true
     if scroll_row then
-        pcall(vim.api.nvim_win_set_cursor, state.win, { row_lines[scroll_row], 0 })
+        pcall(vim.api.nvim_win_set_cursor, win, { row_lines[scroll_row], 0 })
     else
         local cursor = 1
         if selected then
@@ -770,17 +799,14 @@ local function render(candidate, selected, force_selection, scroll_row, new_wind
             target = #lines
         end
         view.topline = math.min(view.topline, #lines)
-        if
-            target >= view.topline
-            and target < view.topline + vim.api.nvim_win_get_height(state.win)
-        then
+        if target >= view.topline and target < view.topline + vim.api.nvim_win_get_height(win) then
             view.lnum = target
             if force_selection or (on_row and selected ~= state.selected_key) then
                 view.col, view.coladd, view.curswant = 0, 0, 0
             end
         end
         view.lnum = math.min(view.lnum, #lines)
-        restore_view(view)
+        restore_view(view, win)
     end
     state.row_lines, state.line_rows = row_lines, line_rows
     state.rendered_width = width
@@ -793,17 +819,12 @@ local function render(candidate, selected, force_selection, scroll_row, new_wind
 end
 
 local function visible_ages()
-    if
-        not state.open
-        or state.tab ~= vim.api.nvim_get_current_tabpage()
-        or not valid_window(state.win)
-        or vim.api.nvim_win_get_buf(state.win) ~= state.buf
-        or not presentation_intact()
-    then
+    local win = attached_window()
+    if not state.open or not win or not presentation_intact() then
         return
     end
     local first, last
-    for line = vim.fn.line("w0", state.win), vim.fn.line("w$", state.win) do
+    for line = vim.fn.line("w0", win), vim.fn.line("w$", win) do
         local index = state.line_rows[line]
         if index and state.rows[index].attention_age_index then
             first, last = first or index, index
@@ -839,7 +860,7 @@ local function tick_attention(now)
 end
 
 local function sync_attention(reveal)
-    if state.rendering then
+    if state.rendering or editor.is_transient_ui_suspended() then
         return
     end
     local first, last = visible_ages()
@@ -945,7 +966,11 @@ local function build(snapshot, new_window)
     if type(snapshot) ~= "table" then
         return nil, "active snapshot is malformed"
     end
-    local width = vim.api.nvim_win_get_width(state.win)
+    local win = render_window(new_window)
+    if not win then
+        return nil, "sidebar window is unavailable"
+    end
+    local width = vim.api.nvim_win_get_width(win)
     local options = row_options(width)
     if state.git_enabled then
         options.details_by_id = {}
@@ -1061,7 +1086,7 @@ local function commit(snapshot, new_window, session_loaded, alive, captured_targ
             session_loaded
             or not state.snapshot
             or state.snapshot.current_id ~= snapshot.current_id
-            or (mode == "tab" and state.rendered_tab ~= state.tab)
+            or (mode == "tab" and state.rendered_tab ~= attached_tab())
         )
     if follow then
         selected = require("sess.ui.rows").session_key(snapshot.current_id)
@@ -1121,7 +1146,7 @@ local function commit(snapshot, new_window, session_loaded, alive, captured_targ
     if candidate ~= state.rows then
         state.snapshot, state.rows, state.row_inputs = vim.deepcopy(snapshot), candidate, inputs
     end
-    state.rendered_tab = state.tab
+    state.rendered_tab = attached_tab()
     state.selected_key = selected
     save_view()
     sync_attention()
@@ -1133,6 +1158,9 @@ local function report_error(err)
 end
 
 local function redraw_view(snapshot, session_loaded)
+    if editor.is_transient_ui_suspended() then
+        return
+    end
     snapshot = snapshot or state.snapshot
     local committed, render_err = commit(snapshot, false, session_loaded)
     if not committed then
@@ -1155,7 +1183,7 @@ local function redraw_git_status()
 end
 
 local function on_git_session_enter(event)
-    if not state.options.enabled or not state.git_enabled then
+    if not state.options.enabled or not state.git_enabled or editor.is_transient_ui_suspended() then
         return
     end
     local session = runtime.get_current_session()
@@ -1167,7 +1195,12 @@ local function on_git_session_enter(event)
 end
 
 local function queue_git_refresh(event)
-    if not state.options.enabled or not state.git_enabled or not M.is_open() then
+    if
+        not state.options.enabled
+        or not state.git_enabled
+        or not M.is_open()
+        or editor.is_transient_ui_suspended()
+    then
         return
     end
     local session = runtime.get_current_session()
@@ -1314,14 +1347,17 @@ local function queue_terminal_refresh(workloads, marks)
 end
 
 request_refresh = function(options)
-    if not state.open or not valid_window(state.win) or state.refreshing then
+    if not M.is_open() or state.refreshing or editor.is_transient_ui_suspended() then
         return false
     end
     state.refreshing = true
     local token, instance = {}, state.instance
     state.refresh_token = token
     local function alive()
-        return state.open and state.instance == instance and state.refresh_token == token
+        return M.is_open()
+            and state.instance == instance
+            and state.refresh_token == token
+            and not editor.is_transient_ui_suspended()
     end
     local function finish()
         state.refreshing = false
@@ -1406,14 +1442,27 @@ local function preferred_split_width()
     return math.min(state.width or state.options.width, available)
 end
 
-local function create_window(enter)
-    local win
+local function create_window(tab, root, width)
+    local win, buf
+    local function owns_split()
+        return valid_window(win)
+            and vim.api.nvim_win_get_tabpage(win) == tab
+            and vim.api.nvim_win_get_buf(win) == buf
+            and vim.api.nvim_win_get_config(win).relative == ""
+    end
     local ok, create_err = pcall(function()
-        win = vim.api.nvim_open_win(get_buffer(), enter, {
-            win = -1,
-            split = state.options.position,
-            width = preferred_split_width(),
-        })
+        buf = get_buffer()
+        win = vim.api.nvim_win_call(root, function()
+            return vim.api.nvim_open_win(buf, false, {
+                win = -1,
+                split = state.options.position,
+                width = width or preferred_split_width(),
+                noautocmd = true,
+            })
+        end)
+        if not owns_split() then
+            error("sidebar split changed during creation")
+        end
         vim.wo[win].number = false
         vim.wo[win].relativenumber = false
         vim.wo[win].signcolumn = "no"
@@ -1427,90 +1476,109 @@ local function create_window(enter)
         vim.wo[win].winfixwidth = true
         vim.wo[win].statusline = ""
     end)
-    if not ok then
-        if valid_window(win) then
-            pcall(vim.api.nvim_win_close, win, true)
+    local owned = owns_split()
+    if not ok or not owned then
+        if owned then
+            close_window(win)
         end
-        state.win, state.tab = nil, nil
-        return nil, tostring(create_err)
+        return nil, not ok and tostring(create_err) or "sidebar split changed during creation"
     end
-    state.win, state.tab = win, vim.api.nvim_get_current_tabpage()
-    state.windows[state.tab] = win
-    state.window_width, state.window_columns = vim.api.nvim_win_get_width(win), vim.o.columns
-    state.window_lost = false
+    local pane = { win = win }
+    state.windows[tab] = pane
+    editor.set_sidebar_window(tab, win, buf)
+    remember_width(pane)
+    restore_view(state.view, win)
     return win
 end
 
-local function attach_current(force, operation)
-    if state.cleanup_in_progress then
-        return false, "sidebar cleanup in progress"
-    end
-    if state.operation and state.operation ~= operation then
-        return false, "sidebar " .. tostring(state.operation) .. " operation already in progress"
-    end
-    if state.window_lost then
-        return false, "sidebar window is unavailable"
-    end
-    if not state.open or (editor.is_transient_ui_suspended() and not force) then
+local function finish_close()
+    state.open = false
+    state.instance, state.pending_action = nil, nil
+    stop_polling()
+    tabline.redraw_labels()
+end
+
+local function prepare_tab(tab, width)
+    if not state.open then
         return true
     end
-    local tab = vim.api.nvim_get_current_tabpage()
-    if valid_window(state.win) and state.tab == tab then
-        local sidebar_buf = get_buffer()
-        local replaced = vim.api.nvim_win_get_buf(state.win) ~= sidebar_buf
-        if replaced then
-            local attached, attach_err = pcall(vim.api.nvim_win_set_buf, state.win, sidebar_buf)
-            if not attached then
-                return false, "failed to restore sidebar buffer: " .. tostring(attach_err)
-            end
-            state.window_lost = false
-            if state.snapshot then
-                local committed, render_err = commit(state.snapshot, true)
-                if not committed then
-                    return false, render_err
-                end
-            end
-        end
-        return true
-    end
-    local old_win, old_tab = state.win, state.tab
-    if valid_window(old_win) then
-        save_view()
-        capture_width()
-    end
-    -- Keep existing splits in place: removing one from a terminal tab
-    -- resizes its PTY even while that tab is in the background.
-    local win = state.windows[tab]
-    if not valid_window(win) then
-        local err
-        win, err = create_window(false)
+    local win = attached_window(tab)
+    if width == false then
         if not win then
-            state.win, state.tab = old_win, old_tab
-            stop_polling()
-            return false, err
+            return true
         end
-    else
-        local sidebar_buf = get_buffer()
-        if vim.api.nvim_win_get_buf(win) ~= sidebar_buf then
-            local ok, err = pcall(vim.api.nvim_win_set_buf, win, sidebar_buf)
-            if not ok then
-                return false, "failed to restore sidebar buffer: " .. tostring(err)
-            end
+        -- The incoming editing layout fits only without a sidebar in this tab.
+        local was_closing = state.closing_windows
+        state.closing_windows = true
+        local closed, err = close_window(win)
+        state.closing_windows = was_closing
+        if attached_window(tab) ~= win then
+            retire_window(tab)
         end
-        local width = preferred_split_width()
-        if state.width and vim.api.nvim_win_get_width(win) ~= width then
-            local ok, err = pcall(vim.api.nvim_win_set_width, win, width)
-            if not ok then
-                report_error(err)
-            end
-        end
-        state.win, state.tab = win, tab
-        state.window_width, state.window_columns = vim.api.nvim_win_get_width(win), vim.o.columns
+        return closed, err
     end
-    if state.snapshot then
-        local committed, render_err = commit(state.snapshot, true)
-        if not committed then
-            report_error(render_err)
+    if win then
+        if width then
+            vim.api.nvim_win_set_width(win, width)
+            if attached_window(tab) ~= win then
+                return false, "sidebar split changed during resize"
+            end
+            remember_width(state.windows[tab])
+        end
+        return true
+    end
+    if state.cleanup_in_progress or state.preparing_window or state.windows[tab] then
+        return false, "sidebar view is changing"
+    end
+    local root = editor.editing_window(tab)
+    if not root then
+        return true
+    end
+    state.preparing_window = true
+    local win, err = create_window(tab, root, width)
+    state.preparing_window = false
+    if not win and not width and err:find("E36:", 1, true) then
+        -- An existing layout can be too crowded for even the smallest pane.
+        -- Leave that tab intact without preventing other tabs from opening.
+        return true
+    end
+    return win ~= nil, err
+end
+
+-- Explicit layout builders can prepare a tab while ordinary UI events are paused.
+editor.set_sidebar_layout({
+    prepare = prepare_tab,
+    preferred_width = function()
+        if not state.open then
+            return nil
+        end
+        local tab = vim.api.nvim_get_current_tabpage()
+        local win, pane = attached_window(tab), state.windows[tab]
+        if win and pane and pane.columns == vim.o.columns then
+            local width = vim.api.nvim_win_get_width(win)
+            if width ~= pane.width and width < vim.o.columns then
+                -- Preflight may run before WinResized has observed a manual resize.
+                return width
+            end
+        end
+        return state.width or state.options.width
+    end,
+})
+
+local function prepare_current()
+    if editor.is_transient_ui_suspended() then
+        return true
+    end
+    return prepare_tab(vim.api.nvim_get_current_tabpage())
+end
+
+local function prepare_tabs()
+    for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+        if vim.api.nvim_tabpage_is_valid(tab) then
+            local prepared, err = prepare_tab(tab)
+            if not prepared then
+                return false, err
+            end
         end
     end
     return true
@@ -1518,10 +1586,11 @@ end
 
 -- A remembered selection is only for refresh/navigation, never an action target.
 local function selected_row()
-    if not state.open or not valid_window(state.win) then
+    local win = attached_window()
+    if not state.open or not win then
         return nil
     end
-    local row = row_at_line(vim.api.nvim_win_get_cursor(state.win)[1])
+    local row = row_at_line(vim.api.nvim_win_get_cursor(win)[1])
     if row and row.session_id then
         return row
     end
@@ -1556,12 +1625,14 @@ local function queue_switch_refresh(loaded)
         state.switch_refresh = nil
         local session_loaded = state.switch_focus == instance
         state.switch_focus = nil
-        local attached, err = attach_current()
-        if not attached then
+        local prepared, err = prepare_tabs()
+        if not prepared then
             report_error(err)
-            return
         end
         cancel_refresh()
+        if not attached_window() then
+            return
+        end
         local ok, snapshot = pcall(api().active.initial_snapshot)
         if ok then
             redraw_view(snapshot, session_loaded)
@@ -1570,6 +1641,7 @@ local function queue_switch_refresh(loaded)
         end
         capture_width()
         request_refresh({ marks = true, workloads = true })
+        sync_attention(true)
     end
     vim.schedule(refresh)
 end
@@ -1646,12 +1718,7 @@ local function run_action(start, switch)
             return false
         end
         if ok and not switch and state.open and state.instance == instance then
-            local attached, attach_err = attach_current()
-            if not attached then
-                report_error(attach_err)
-            else
-                M.refresh()
-            end
+            M.refresh()
         end
         return ok ~= false
     end
@@ -2116,7 +2183,7 @@ end
 
 local function sidebar_focused()
     return state.open
-        and state.win == vim.api.nvim_get_current_win()
+        and attached_window() == vim.api.nvim_get_current_win()
         and state.buf == vim.api.nvim_get_current_buf()
 end
 
@@ -2193,13 +2260,14 @@ end
 
 local function select_mouse()
     local position = vim.fn.getmousepos()
-    if position.winid ~= state.win then
+    local win = attached_window()
+    if position.winid ~= win then
         return false
     end
     local row = row_at_line(position.line)
     if row then
         state.selected_key = row.key
-        vim.api.nvim_win_set_cursor(state.win, { position.line, 0 })
+        vim.api.nvim_win_set_cursor(win, { position.line, 0 })
         return true
     end
     return false
@@ -2344,12 +2412,8 @@ end
 local function only_with_sidebar(lhs)
     local count = vim.v.count
     local tab = vim.api.nvim_get_current_tabpage()
-    if
-        not state.options.enabled
-        or not M.is_open()
-        or state.tab ~= tab
-        or vim.api.nvim_win_get_buf(state.win) ~= state.buf
-    then
+    local win = attached_window(tab)
+    if not state.options.enabled or not state.open or not win then
         local keys = (count > 0 and tostring(count) or "") .. vim.keycode(lhs)
         vim.cmd.normal({ args = { keys }, bang = true })
         return
@@ -2357,7 +2421,7 @@ local function only_with_sidebar(lhs)
 
     local target = count > 0 and vim.fn.win_getid(math.min(count, vim.fn.winnr("$")))
         or vim.api.nvim_get_current_win()
-    if target == state.win then
+    if target == win then
         target = editor.editing_window(tab)
     end
     if target then
@@ -2413,7 +2477,15 @@ function M.setup_preferences(group, exclude_filetypes)
                 return
             end
             capture_width()
-            local open = state.open and not state.window_lost
+            local open = state.open
+            -- :close may have invalidated a view just before :quit, without
+            -- giving the deferred WinClosed reconciliation time to run.
+            for tab, pane in pairs(state.windows) do
+                if explicitly_closed(tab, pane) then
+                    open = false
+                    break
+                end
+            end
             local changes = {}
             if open ~= saved.open then
                 changes.open = open
@@ -2471,10 +2543,7 @@ local function close_sidebar()
         sync_attention()
         return false, "failed to close sidebar window: " .. tostring(err)
     end
-    state.open = false
-    state.instance, state.pending_action = nil, nil
-    state.win, state.tab = nil, nil
-    tabline.redraw_labels()
+    finish_close()
     return true
 end
 
@@ -2487,11 +2556,7 @@ function M.open(enter)
             return false, "sidebar is disabled"
         end
         if state.open then
-            local attached, attach_err = attach_current(nil, "open")
-            if not attached then
-                return false, attach_err
-            end
-            return true
+            return prepare_tabs()
         end
         local snapshot_ok, snapshot = pcall(api().active.initial_snapshot)
         if not snapshot_ok then
@@ -2501,12 +2566,14 @@ function M.open(enter)
         state.refresh_diagnostics, state.workload_diagnostics = {}, {}
         state.completed_by_id, state.workloads_by_id = {}, {}
         git.clear_cache()
-        local win, err = create_window(enter ~= false)
-        if not win then
-            state.open, state.win, state.tab = false, nil, nil
-            return false, err
-        end
         state.open = true
+        local prepared, err = prepare_tabs()
+        local win = attached_window()
+        if not prepared or not (win or (enter == false and render_window(true))) then
+            local closed, close_err = close_sidebar()
+            return false,
+                (err or "sidebar has no editing window") .. (closed and "" or ("; " .. close_err))
+        end
         local installed, map_err = pcall(install_mappings)
         if not installed then
             local closed, close_err = close_sidebar()
@@ -2516,6 +2583,13 @@ function M.open(enter)
         if not committed then
             close_sidebar()
             return false, render_err
+        end
+        if enter ~= false then
+            local focused, focus_err = pcall(vim.api.nvim_set_current_win, win)
+            if not focused then
+                local closed, close_err = close_sidebar()
+                return false, tostring(focus_err) .. (closed and "" or ("; " .. close_err))
+            end
         end
         state.was_opened = true
         start_polling()
@@ -2531,10 +2605,11 @@ function M.focus()
         return false, err
     end
     return run_operation("focus", function()
-        if not M.is_open() or state.tab ~= vim.api.nvim_get_current_tabpage() then
+        local win = attached_window()
+        if not state.open or not win then
             return false, "sidebar window is unavailable in the current tab"
         end
-        return pcall(vim.api.nvim_set_current_win, state.win)
+        return pcall(vim.api.nvim_set_current_win, win)
     end)
 end
 
@@ -2556,19 +2631,13 @@ function M.toggle()
 end
 
 function M.is_open()
-    return state.open and valid_window(state.win) or false
+    return state.open and attached_window() ~= nil
 end
 
 -- Return the committed agent only while the same editing view owns the row.
 function M.tabline_agent(session, tab, win, buf)
     local agent = state.tabline_agents[tab]
-    if
-        not agent
-        or not M.is_open()
-        or state.tab ~= vim.api.nvim_get_current_tabpage()
-        or session ~= state.snapshot.current_id
-        or win ~= agent.win
-    then
+    if not agent or not M.is_open() or session ~= state.snapshot.current_id or win ~= agent.win then
         return
     end
     local terminal_views = require("sess.terminal.views")
@@ -2597,26 +2666,27 @@ end
 
 -- Internal UI seam: report only an attached edge split in the current tab.
 function M.tabline_geometry()
-    if
-        not M.is_open()
-        or state.tab ~= vim.api.nvim_get_current_tabpage()
-        or vim.api.nvim_win_get_buf(state.win) ~= state.buf
-    then
+    local win = attached_window()
+    if not state.open or not win then
         return nil
     end
-    local col = vim.api.nvim_win_get_position(state.win)[2]
-    local width = vim.api.nvim_win_get_width(state.win)
+    local col = vim.api.nvim_win_get_position(win)[2]
+    local width = vim.api.nvim_win_get_width(win)
     local at_edge = col == 0 or col + width == vim.o.columns
     if not at_edge or width >= vim.o.columns - 1 then
         return nil
     end
-    return { win = state.win, col = col, width = width }
+    return { win = win, col = col, width = width }
 end
 
 -- Called outside tabline evaluation; never probes metadata or mutates sessions.
 function M.redraw_heading()
     local buffer_heading_visible = not tabline.heading_visible()
-    if not M.is_open() or state.buffer_heading_visible == buffer_heading_visible then
+    if
+        not M.is_open()
+        or editor.is_transient_ui_suspended()
+        or state.buffer_heading_visible == buffer_heading_visible
+    then
         return
     end
     save_view()
@@ -2633,7 +2703,10 @@ function M.refresh(workloads)
     if state.pending_action then
         return false, "sidebar action in progress"
     end
-    local attached, attach_err = attach_current()
+    if editor.is_transient_ui_suspended() then
+        return true
+    end
+    local attached, attach_err = prepare_current()
     if not attached then
         return false, attach_err
     end
@@ -2655,79 +2728,68 @@ function M.stop()
 end
 
 local function suspend_transient()
-    if not state.open then
-        return true
-    end
     if not help.close() then
         return false, "failed to close sidebar help"
     end
+    if state.open then
+        capture_width(false)
+    end
     stop_polling()
-    local editing_win = state.win == vim.api.nvim_get_current_win()
-        and editor.editing_window(state.tab)
-    save_view()
-    local closed, err = close_owned_windows()
-    if not closed then
-        -- Keep the active attachment and polling on a failed transition.
-        start_polling()
-        sync_attention()
-        return false, "failed to suspend sidebar window: " .. tostring(err)
-    end
-    if valid_window(editing_win) then
-        local focused, focus_err = pcall(vim.api.nvim_set_current_win, editing_win)
-        if not focused then
-            report_error(focus_err)
-        end
-    end
-    state.win, state.tab = nil, nil
     return true
 end
 
 local function resume_transient()
-    if not state.open then
-        return true
-    end
-    local attached, attach_err = attach_current(true)
-    if not attached then
-        stop_polling()
-        local err = "sidebar could not attach after editor transition"
-        if attach_err then
-            err = err .. ": " .. tostring(attach_err)
+    if state.open then
+        -- Layout-driven width changes are not updates to the user's preference.
+        for tab, pane in pairs(state.windows) do
+            if attached_window(tab) == pane.win then
+                remember_width(pane)
+            end
         end
-        report_error(err)
-        return false, err
+        start_polling()
+        queue_switch_refresh()
     end
-    start_polling()
     return true
 end
 
-local function owned_window_closed(win)
-    if state.closing_window or state.win ~= win then
+local function reconcile_lost_window(tab, pane)
+    if state.windows[tab] ~= pane or attached_window(tab) == pane.win then
         return
     end
-    save_view()
-    capture_width()
-    state.windows[state.tab] = nil
-    state.win, state.tab = nil, nil
-    state.window_lost = true
-    stop_polling()
-    -- A tab close emits WinClosed before TabEnter for the replacement tab.
-    -- Defer deciding whether this was an external close until that callback.
-    vim.schedule(function()
-        if not state.window_lost then
-            return
-        end
-        state.window_lost = false
-        local closed, err = close_sidebar()
+    retire_window(tab)
+    -- Losing a tab retires just its view. Losing the pane in a surviving tab
+    -- (including repurposing its window) is a global sidebar close.
+    if state.open and explicitly_closed(tab, pane) then
+        local closed, err = M.close()
         if not closed then
             report_error(err)
         end
-    end)
+    end
 end
 
-local function close_sidebar_only_tab(tab, sidebar_win)
+local function has_other_content(tab, sidebar_win)
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
+        if win ~= sidebar_win then
+            local config = vim.api.nvim_win_get_config(win)
+            local buffer = vim.bo[vim.api.nvim_win_get_buf(win)]
+            -- Display-only overlays with retained buffers need not keep a tab open.
+            if
+                config.relative == ""
+                or config.focusable ~= false
+                or buffer.buftype ~= "nofile"
+                or buffer.bufhidden ~= "hide"
+            then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function reconcile_sidebar_only_tab(tab, sidebar_win)
     if
         not state.open
-        or state.windows[tab] ~= sidebar_win
+        or attached_window(tab) ~= sidebar_win
         or editor.is_transient_ui_suspended()
         or not vim.api.nvim_tabpage_is_valid(tab)
         or not valid_window(sidebar_win)
@@ -2736,35 +2798,31 @@ local function close_sidebar_only_tab(tab, sidebar_win)
         return
     end
 
-    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-        if win ~= sidebar_win then
-            local config = vim.api.nvim_win_get_config(win)
-            local buffer = vim.bo[vim.api.nvim_win_get_buf(win)]
-            -- Ignore display-only overlays whose buffers stay loaded on close.
-            if
-                config.relative == ""
-                or config.focusable ~= false
-                or buffer.buftype ~= "nofile"
-                or buffer.bufhidden ~= "hide"
-            then
-                return
-            end
-        end
+    if editor.editing_window(tab) then
+        return
     end
 
-    local ok, err
-    if #vim.api.nvim_list_tabpages() > 1 then
-        ok, err = pcall(vim.api.nvim_win_close, sidebar_win, false)
-    else
-        -- Leave an editing window in the final tab without exiting Neovim.
-        local side = state.options.position == "left" and "rightbelow" or "leftabove"
-        local content_width = vim.o.columns - 1 - preferred_split_width()
-        ok, err = pcall(vim.cmd, ("%s %dvnew"):format(side, content_width))
-        if ok and state.win == sidebar_win and valid_window(sidebar_win) then
-            state.window_width, state.window_columns =
-                vim.api.nvim_win_get_width(sidebar_win), vim.o.columns
+    if #vim.api.nvim_list_tabpages() > 1 and not has_other_content(tab, sidebar_win) then
+        -- Let the native close destroy the empty tab without affecting other views.
+        local ok, err = pcall(vim.api.nvim_win_close, sidebar_win, false)
+        if not ok then
+            report_error(err)
         end
+        return
     end
+
+    -- Keep an editing root in the final tab or beside remaining content.
+    local ok, err = pcall(function()
+        local buf = vim.api.nvim_create_buf(true, false)
+        vim.api.nvim_open_win(buf, tab == vim.api.nvim_get_current_tabpage(), {
+            win = sidebar_win,
+            split = state.options.position == "left" and "right" or "left",
+            width = vim.o.columns - 1 - preferred_split_width(),
+        })
+        if attached_window(tab) == sidebar_win then
+            remember_width(state.windows[tab])
+        end
+    end)
     if not ok then
         report_error(err)
     end
@@ -2812,7 +2870,12 @@ vim.api.nvim_create_autocmd("User", {
         end
         local instance = state.instance
         vim.schedule(function()
-            if state.open and state.instance == instance and state.switch_refresh ~= instance then
+            if
+                state.open
+                and state.instance == instance
+                and state.switch_refresh ~= instance
+                and not editor.is_transient_ui_suspended()
+            then
                 if M.is_open() then
                     local ok, snapshot = pcall(api().active.initial_snapshot)
                     if ok then
@@ -2827,51 +2890,65 @@ vim.api.nvim_create_autocmd("User", {
     end,
 })
 
-local function follow_current_tab()
-    if state.open and not editor.is_transient_ui_suspended() then
-        if not help.close() then
-            report_error("failed to close sidebar help on tab change")
-            return
-        end
-        state.window_lost = false
-        local tab = vim.api.nvim_get_current_tabpage()
-        local content_win = vim.api.nvim_get_current_win()
-        if tab ~= state.tab and state.windows[tab] == content_win then
-            content_win = editor.editing_window(tab)
-        end
-        local attached, attach_err = attach_current()
-        if
-            attached
-            and valid_window(content_win)
-            and content_win ~= vim.api.nvim_get_current_win()
-        then
-            pcall(vim.api.nvim_set_current_win, content_win)
-        elseif attach_err then
-            report_error(attach_err)
-        end
-    end
-end
-
 vim.api.nvim_create_autocmd("TabLeave", {
     group = sidebar_group,
-    callback = stop_attention,
-})
-vim.api.nvim_create_autocmd("TabEnter", {
-    group = sidebar_group,
     callback = function()
-        follow_current_tab()
         if not editor.is_transient_ui_suspended() then
-            sync_attention(true)
+            save_view()
+            capture_width()
+        end
+        stop_attention()
+    end,
+})
+vim.api.nvim_create_autocmd({ "WinEnter", "TabEnter", "BufWinEnter" }, {
+    group = sidebar_group,
+    callback = function(event)
+        if not state.open or editor.is_transient_ui_suspended() then
+            return
+        end
+        local tab = vim.api.nvim_get_current_tabpage()
+        local pane = state.windows[tab]
+        if event.event == "BufWinEnter" and pane and valid_window(pane.win) then
+            reconcile_lost_window(tab, pane)
+            if not state.open then
+                return
+            end
+        end
+        -- WinEnter precedes TabEnter. BufWinEnter handles :tabnew inheriting a
+        -- transient buffer until its real editing buffer is installed.
+        if not pane then
+            local prepared, err = prepare_tab(tab)
+            if not prepared then
+                report_error(err)
+            end
+        end
+        local win = attached_window(tab)
+        if event.event == "TabEnter" then
+            if not help.close() then
+                report_error("failed to close sidebar help on tab change")
+            end
+            restore_view(state.view, win)
+            if not win then
+                cancel_refresh()
+            end
+        end
+        if win and (event.event == "TabEnter" or not pane) then
+            if state.snapshot and vim.api.nvim_win_get_width(win) ~= state.rendered_width then
+                redraw_view()
+            else
+                sync_attention(true)
+            end
         end
     end,
 })
 vim.api.nvim_create_autocmd("WinScrolled", {
     group = sidebar_group,
     callback = function(event)
-        local win = state.win and tostring(state.win)
+        local win = attached_window()
+        local key = win and tostring(win)
         if
-            win
-            and (event.match == win or vim.v.event[win])
+            key
+            and (event.match == key or vim.v.event[key])
             and not editor.is_transient_ui_suspended()
         then
             sync_attention(true)
@@ -2882,7 +2959,6 @@ vim.api.nvim_create_autocmd("User", {
     group = sidebar_group,
     pattern = "SessTerminalViewOpened",
     callback = function()
-        follow_current_tab()
         queue_terminal_refresh(true)
     end,
 })
@@ -2905,60 +2981,98 @@ vim.api.nvim_create_autocmd("User", {
         queue_terminal_refresh()
     end,
 })
+vim.api.nvim_create_autocmd("TabClosedPre", {
+    group = sidebar_group,
+    callback = function()
+        local pane = state.windows[vim.api.nvim_get_current_tabpage()]
+        if pane and not valid_window(pane.win) then
+            -- Distinguish :close | tabclose from a pane destroyed by tabclose.
+            pane.closed_before_tab = true
+        end
+    end,
+})
 vim.api.nvim_create_autocmd("WinClosed", {
     group = sidebar_group,
     callback = function(args)
         local win = tonumber(args.match)
-        if not win or state.closing_window then
+        if not win or not state.open or state.closing_windows then
             return
         end
-        if win == state.win then
-            owned_window_closed(win)
-        elseif state.open and valid_window(win) and not editor.is_transient_ui_suspended() then
-            local tab = vim.api.nvim_win_get_tabpage(win)
-            local sidebar_win = state.windows[tab]
-            if win == sidebar_win then
-                state.windows[tab] = nil
-            elseif sidebar_win then
-                if tab == state.tab then
+        for tab, pane in pairs(state.windows) do
+            if pane.win == win then
+                if tab == vim.api.nvim_get_current_tabpage() then
+                    save_view()
                     capture_width()
                 end
-                -- WinClosed runs before Neovim removes the closing window.
+                -- WinClosed precedes native tab removal. Wait to distinguish
+                -- an explicit split close from a tab that is being destroyed.
                 vim.schedule(function()
-                    close_sidebar_only_tab(tab, sidebar_win)
+                    reconcile_lost_window(tab, pane)
                 end)
+                return
             end
         end
+        if valid_window(win) and not editor.is_transient_ui_suspended() then
+            local tab = vim.api.nvim_win_get_tabpage(win)
+            local sidebar_win, instance = attached_window(tab), state.instance
+            vim.schedule(function()
+                if state.instance ~= instance or editor.is_transient_ui_suspended() then
+                    return
+                end
+                if sidebar_win then
+                    reconcile_sidebar_only_tab(tab, sidebar_win)
+                elseif vim.api.nvim_tabpage_is_valid(tab) and not state.windows[tab] then
+                    -- An editing split closing may free room for the view.
+                    local prepared, err = prepare_tab(tab)
+                    if not prepared then
+                        report_error(err)
+                    elseif attached_window(tab) and tab == vim.api.nvim_get_current_tabpage() then
+                        queue_switch_refresh()
+                    end
+                end
+            end)
+        end
+    end,
+})
+vim.api.nvim_create_autocmd("BufWinLeave", {
+    group = sidebar_group,
+    callback = function(event)
+        if not state.open or state.closing_windows or event.buf ~= state.buf then
+            return
+        end
+        local instance = state.instance
+        vim.schedule(function()
+            if state.instance == instance then
+                for tab, pane in pairs(state.windows) do
+                    reconcile_lost_window(tab, pane)
+                end
+            end
+        end)
     end,
 })
 vim.api.nvim_create_autocmd("BufWipeout", {
     group = sidebar_group,
     callback = function(args)
-        if state.buf == args.buf then
-            save_view()
-            state.cleanup_in_progress = true
-            state.buf = nil
-            if state.open and not state.closing_window then
-                local closed, close_err = close_owned_windows()
-                if not closed then
-                    state.cleanup_in_progress = false
-                    report_error(
-                        "failed to close sidebar window after buffer wipe: " .. tostring(close_err)
-                    )
-                    return
-                end
-                state.open, state.win, state.tab = false, nil, nil
-                state.instance, state.pending_action = nil, nil
-                help.close()
-                stop_polling()
-            end
-            -- Keep the guard through the rest of the current autocmd event:
-            -- a nested user callback must not reopen the sidebar after the
-            -- owned window is closed but before this cleanup returns.
-            vim.schedule(function()
-                state.cleanup_in_progress = false
-            end)
+        if state.buf ~= args.buf then
+            return
         end
+        save_view()
+        state.cleanup_in_progress = true
+        if state.open and not state.closing_windows then
+            local closed, err = close_owned_windows()
+            finish_close()
+            if not help.close() then
+                report_error("failed to close sidebar help after buffer wipe")
+            end
+            if not closed then
+                report_error("failed to close sidebar window after buffer wipe: " .. tostring(err))
+            end
+        end
+        state.buf = nil
+        -- Reject nested open through the rest of the wipe event.
+        vim.schedule(function()
+            state.cleanup_in_progress = false
+        end)
     end,
 })
 
@@ -2977,10 +3091,22 @@ vim.api.nvim_create_autocmd({ "TermOpen", "TermClose", "BufUnload" }, {
 
 vim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, {
     group = sidebar_group,
-    callback = function()
-        if M.is_open() and not editor.is_transient_ui_suspended() then
+    callback = function(event)
+        if not state.open or editor.is_transient_ui_suspended() then
+            return
+        end
+        if event.event == "VimResized" then
+            local prepared, err = prepare_tabs()
+            if not prepared then
+                report_error(err)
+            end
+        end
+        if M.is_open() then
             capture_width()
-            if state.snapshot and state.window_width ~= state.rendered_width then
+            if
+                state.snapshot
+                and vim.api.nvim_win_get_width(attached_window()) ~= state.rendered_width
+            then
                 redraw_view()
             else
                 sync_attention(true)

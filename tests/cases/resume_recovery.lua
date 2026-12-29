@@ -138,23 +138,25 @@ publish({ "a", "b", "c" }, "b")
 local missing_cwd = resume(nil, assert_order({ "a", "c" }, "a"), "a")
 assert(missing_cwd.stderr:find("directory does not exist", 1, true))
 assert(vim.uv.fs_rename(fixture.root .. "/b-away", fixture.root .. "/b"))
-assert(vim.uv.fs_unlink(fixture.root .. "/store/sessions/b/session.vim"))
+local snapshot_path = fixture.root .. "/store/sessions/b/session.json"
+local original = vim.fn.readfile(snapshot_path)
+assert(vim.uv.fs_unlink(snapshot_path))
 publish({ "a", "b", "c" }, "b")
 local missing_snapshot = resume(nil, assert_order({ "a", "c" }, "a"), "a")
 assert(missing_snapshot.stderr:find("cannot resume b", 1, true))
 
--- Structurally corrupt snapshots are diagnosed in preflight, never sourced.
-vim.fn.writefile(
-    { "let g:corrupt_snapshot_was_sourced = 1" },
-    fixture.root .. "/store/sessions/b/session.vim"
-)
+-- A JSON document with an invalid cross-reference is skipped in preflight.
+local corrupt_record = vim.json.decode(table.concat(original, "\n"))
+corrupt_record.tabs[1].windows[1].buffer = #corrupt_record.buffers + 1
+local corrupt_bytes = { vim.json.encode(corrupt_record) }
+vim.fn.writefile(corrupt_bytes, snapshot_path)
 publish({ "a", "b", "c" }, "b")
-local corrupt_snapshot = resume(nil, assert_order({ "a", "c" }, "a") .. [[
-assert(vim.g.corrupt_snapshot_was_sourced == nil)
-]], "a")
+local corrupt_snapshot = resume(nil, assert_order({ "a", "c" }, "a"), "a")
 assert(corrupt_snapshot.stderr:find("cannot resume b", 1, true))
+assert(corrupt_snapshot.stderr:find("invalid session snapshot", 1, true))
+fixture.equal(corrupt_bytes, vim.fn.readfile(snapshot_path))
 
--- Unsafe resume paths and snapshot symlinks never source outside the store.
+-- Unsafe resume paths and snapshot symlinks never read records outside the store.
 local outside = fixture.root .. "/outside.json"
 vim.fn.writefile({ '{"version":1,"active_ids":["a"],"current_id":"a"}' }, outside)
 assert(vim.uv.fs_unlink(path))
@@ -163,16 +165,11 @@ local unsafe = resume(nil, [[assert(api.state.current() == nil)]])
 assert(unsafe.stderr:find("failed to read workspace record", 1, true))
 assert(vim.uv.fs_lstat(path).type == "link")
 assert(vim.uv.fs_unlink(path))
-local snapshot_path = fixture.root .. "/store/sessions/b/session.vim"
 assert(vim.uv.fs_unlink(snapshot_path))
-local outside_snapshot = fixture.root .. "/outside.vim"
-vim.fn.writefile(
-    { "let SessionLoad = 1", "let g:outside_sourced = 1", "unlet SessionLoad" },
-    outside_snapshot
-)
+local outside_snapshot = fixture.root .. "/outside-session.json"
+vim.fn.writefile(original, outside_snapshot)
 assert(vim.uv.fs_symlink(outside_snapshot, snapshot_path))
 publish({ "a", "b", "c" }, "b")
-local unsafe_snapshot =
-    resume(nil, assert_order({ "a", "c" }, "a") .. [[assert(vim.g.outside_sourced == nil)]], "a")
+local unsafe_snapshot = resume(nil, assert_order({ "a", "c" }, "a"), "a")
 assert(unsafe_snapshot.stderr:find("cannot resume b", 1, true))
 assert(vim.uv.fs_lstat(snapshot_path).type == "link")

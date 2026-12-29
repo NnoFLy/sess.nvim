@@ -130,18 +130,13 @@ local function add_snapshot(lines, context)
     lines[#lines + 1] = "Stored state"
     if context.new then
         lines[#lines + 1] = "  Snapshot: none (no saved session yet)"
-    elseif context.snapshot_status == "invalid" then
-        lines[#lines + 1] = "  Snapshot: invalid"
-        lines[#lines + 1] = "  Warning: "
-            .. tostring(context.snapshot_error or "invalid session snapshot")
-    elseif context.snapshot_available == true then
-        lines[#lines + 1] = "  Snapshot: available"
-        lines[#lines + 1] = "  Details: not inspected"
-    elseif context.snapshot_error then
-        lines[#lines + 1] = "  Snapshot: unavailable"
-        lines[#lines + 1] = "  Warning: " .. tostring(context.snapshot_error)
     else
-        lines[#lines + 1] = "  Snapshot: unavailable"
+        local status = context.snapshot_status
+            or (context.snapshot_available == true and "available" or "unavailable")
+        lines[#lines + 1] = "  Snapshot: " .. status
+        if status ~= "available" and context.snapshot_error then
+            lines[#lines + 1] = "  Warning: " .. tostring(context.snapshot_error)
+        end
     end
 end
 
@@ -265,12 +260,7 @@ local function add_snapshot_status(context, value)
     -- resolving the ID through the persistent catalog for every preview.
     if context.active then
         local called, status, snapshot_err = pcall(function()
-            local storage = require("sess.storage")
-            local valid, valid_err = storage.validate_id(value.id)
-            if not valid then
-                return "unavailable", valid_err
-            end
-            return storage.inspect_snapshot(value.id)
+            return require("sess.storage").inspect_snapshot(value.id)
         end)
         if called then
             context.snapshot_status = status or "unavailable"

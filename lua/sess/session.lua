@@ -219,18 +219,18 @@ function M.prepare_create(opts)
     return { id = id, metadata = metadata }, nil, diagnostics
 end
 
-function M.create(opts)
+function M.create(opts, initial_snapshot)
     local item, create_err, diagnostics, lock_diagnostic = storage.with_create_lock(function()
         local prepared, prepare_err, scan_diagnostics = M.prepare_create(opts)
         if not prepared then
             return nil, prepare_err
         end
 
-        local ok, metadata_err = storage.create_with_metadata(prepared.id, prepared.metadata)
+        local ok, metadata_err =
+            storage.create_with_metadata(prepared.id, prepared.metadata, initial_snapshot)
         if not ok then
             return nil, metadata_err
         end
-
         return prepared, nil, scan_diagnostics
     end)
     if not item then

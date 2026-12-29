@@ -104,7 +104,7 @@ vim.api.nvim_create_autocmd("User", {
                 assert(api.session.load("a"))
                 assert(api.session.load("b"))
                 local storage = require("sess.storage")
-                assert(storage.write_session("a", "invalid snapshot"))
+                assert(vim.fn.writefile({ "invalid snapshot" }, assert(storage.get_session_path("a"))) == 0)
             end) end)
             return true
         end

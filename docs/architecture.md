@@ -52,7 +52,7 @@ The lifecycle API is a thin facade over focused modules under `lua/sess/lifecycl
 - `editor_rollback` captures, protects, and restores reversible editor state;
 - `commit` applies runtime activation after persistence and editor changes succeed;
 - `transaction` is only a compatibility facade for those focused modules;
-- `save` coordinates storage-selected snapshot callbacks (including optional descriptors), usage metadata, outgoing saves, and save diagnostics;
+- `save` captures the live view, projects its durable layout, and coordinates atomic snapshot replacement, usage metadata, outgoing saves, and diagnostics;
 - `resume` owns startup current/all orchestration and normal-exit publication, using ordinary `create`, `load`, and `save` operations under one scope. `api.resume` resolves setup/configuration/hooks for public calls; `startup` owns launch-intent/session eligibility, a temporary typed-input cancellation listener, and deferred revalidation; `autocmd` delegates and reports. Programmatic buffer/layout/cwd activity does not veto active-set replay or loading a saved explicit `current` match. The lifecycle protects unmanaged startup buffers/jobs across those resume operations; ordinary hide leaves them unlisted and manually recoverable with `:ls!` / `:buffer N`, outside outgoing views and snapshots unless explicitly displayed later. No unnamed context or startup snapshot is created. Current mode applies the editor adapter's stricter empty-state check only to unmatched creation. All-mode preflight skips unusable catalog/cwd/snapshot entries, then ordinary loads revalidate each survivor. A failed transition stops with partial committed progress and diagnostics; after-observer warnings remain nonfatal.
 - `create`, `load`, `unload`, `mutations`, and `marks` own operation-specific catalog/editor/runtime mutations. They receive an operation context and never import the public options API. Mark operations only update the registry and publish observers; loading a mark delegates to `load`.
 
@@ -68,7 +68,7 @@ Operation modules follow this ordering:
 8. Run post-operation hooks and emit events.
 9. Return errors and diagnostics separately.
 
-The guard remains held through post-operation observers. Rollback is limited to reversible editor changes and never claims to undo arbitrary sourced Vimscript or user callbacks.
+The guard remains held through post-operation observers. Rollback restores reversible editor state; it cannot undo user callbacks or revive stopped jobs.
 
 Current-session unload and delete commit removal, clear the previous selection,
 and use the load lifecycle to restore that session before publishing removal
@@ -78,11 +78,38 @@ transition establishes a new previous selection.
 
 ### Runtime state
 
-Runtime state is the in-memory source of truth for the current and previous sessions, ordered active sessions, and per-session views. It remembers whether this instance has ever managed a session, independently of current membership. Resume selection is a defensive data-only projection; an exact-permutation helper restores recorded active order after loading the visible selection last (including partial progress). It also owns process-local agent records and focused-agent IDs keyed by canonical session ID. Reads and writes should use defensive copies so callers cannot mutate internal state accidentally. Agents are not initialized from disk and never enter metadata, snapshots, or Vim session files.
+Runtime state is the in-memory source of truth for the current and previous sessions, ordered active sessions, and per-session views. It remembers whether this instance has ever managed a session, independently of current membership. Resume selection is a defensive data-only projection; an exact-permutation helper restores recorded active order after loading the visible selection last (including partial progress). It also owns process-local agent records and focused-agent IDs keyed by canonical session ID. Reads and writes should use defensive copies so callers cannot mutate internal state accidentally. Runtime agent records do not enter session metadata or layout snapshots.
 
 ### Editor adapter
 
-The editor layer translates between session operations and Neovim state. It captures and restores buffers, windows, tabpages, cursor positions, working-directory scopes, terminal jobs, and editor snapshots. Storage selects a unique temporary path for snapshots; on descriptor-capable platforms `write_snapshot(temp_path, fd)` receives the still-open descriptor and writes through `/proc/self/fd` or `/dev/fd` so a replaced temporary leaf cannot redirect `:mksession`. The path-only fallback uses an ordinary trusted-store temporary path and passes no descriptor. Snapshot loading receives bytes already read by storage through its descriptor-relative/no-follow boundary; the editor never reopens the snapshot pathname. The editor does not resolve session IDs, replace files, validate persisted records, or make persistence/UI policy decisions. Its focus helper only validates and focuses buffers already visible in the current session's tabs; it never creates windows or reveals hidden buffers. The adapter keeps UI2 window/buffer identity queries internal; startup restoration does not classify plugins. Snapshot execution reconciles active UI2 targets after generated commands may close them, including before propagating an execution failure. Nested protection frames retain original buffer/option values and refresh protection after callback drains and before teardown, so newly created wipe-on-hide buffers survive too. Restored sessions own the visible layout; the displaced startup layout is not retained after success. Per-transition rollback restores reversible live state only, not arbitrary destructive sourced Vimscript/autocmd effects. Input cancellation trusts Neovim's `vim.on_key` typed argument: non-typed plugin feedkeys do not cancel, but input injected through typed-input APIs is indistinguishable from user input.
+The editor adapter owns the editing layout. `sidebar_window(tab?)` (default:
+current tab) and `is_sidebar_window(win)` verify sidebar view ownership.
+Captures exclude all owned sidebar views, UI2 and transient UI from the layout
+and buffer listing. A capture holds live buffer IDs, ordered tabs, editing
+focus, per-window views and cwd scopes, and sibling proportions in the pruned
+split tree. Restore reuses the host tab for the
+incoming selected tab and replaces its editing windows around its existing
+sidebar view. It reconstructs the other tabs in saved order and prepares
+sidebar views in them before placing their editing windows. Loads check that
+the incoming split tree fits before replacing editing windows. Rollback uses the
+same restore path and reports captured buffers it cannot recover. Buffer
+protection covers wipe-on-hide buffers, including those created by callbacks
+during teardown.
+
+`snapshot.lua` projects that capture to versioned `session.json`: portable
+buffer references and layout data, without runtime handles, unsaved text or
+executable commands. Storage reads and validates the whole record through the
+trusted filesystem boundary and writes with a unique, fsynced sibling temporary
+file and atomic rename. It rejects legacy-only records and mixed-format
+directories. Create writes the initial snapshot before publishing metadata
+under the creation lock; failure cleanup can only remove an empty directory.
+Load prefers a live view. Otherwise it materializes the snapshot already
+validated before editor mutation. The editor applies either view without
+resolving a session ID or reopening the snapshot file.
+
+Input cancellation trusts Neovim's `vim.on_key` typed argument: non-typed plugin
+feedkeys do not cancel, but APIs that inject typed input are indistinguishable
+from user input.
 
 ### Persistent terminals
 
@@ -112,12 +139,14 @@ client attached. It replays the same capture on window-width changes and
 verifies or reconnects the client before resuming input. Agent discovery and
 focus resolve the scrollback buffer to that live client. Only the live client
 participates in tmux sizing.
-The editor adapter keeps managed buffers in live captures. For disk saves it
-projects a layout without them, writes through the
-existing descriptor boundary using `:mksession`, and restores the original live
-windows. Tabs containing only managed windows are temporarily removed and
-recreated around their original windows. The snapshot contains no terminal
-registry or managed terminal references.
+Live captures keep managed buffers. Disk snapshots store a logical terminal ID
+for a view owned by the session, not a job handle, title or launcher command.
+After commit, reconciliation attaches the matching running tmux terminal to its
+restored editing slots, sharing one live buffer. Missing targets leave empty
+slots and add diagnostics. A standalone history view retains only its slot.
+Ordinary Neovim terminal buffers remain live across warm switches, but cannot
+be restarted from a snapshot. See
+[ADR 0002](adr/0002-preserve-persistent-terminal-layout.md).
 
 `terminal/operations.lua` shares the lifecycle mutation guard and the storage
 creation lock. It checks catalog ownership under the lock before terminal
@@ -337,7 +366,7 @@ Telescope share read-only directory enumeration.
 
 The optional Telescope preview pane formats a defensive selected-entry value and
 read-only active snapshot. `api.session.preview()` checks metadata and snapshot
-availability without sourcing the Vimscript snapshot or entering lifecycle code.
+availability without applying the layout or entering lifecycle code.
 The preview uses Telescope's private nofile scratch buffer, and Telescope owns
 its cleanup with the picker. Agent hydration is shown as loading or stale; a
 preview error is content in the pane and never prevents picker filtering or
@@ -394,9 +423,9 @@ The event adapter restores width at setup and visibility after session startup.
 Once the sidebar has opened successfully, exit saves changed preferences. The
 sidebar consumes shared active snapshots and semantic rows in snapshot order.
 It skips rebuilding rows when the inputs are unchanged. With stable row positions,
-it updates only lines whose text or highlights changed. Reattachment restores the
-view without rewriting intact text, and a cleared sidebar namespace is restored
-without rebuilding rows. Header navigation moves the cursor directly when the
+it updates only lines whose text or highlights changed. Entering a prepared tab
+restores the sidebar view without rewriting intact text, and a cleared sidebar
+namespace is restored without rebuilding rows. Header navigation moves the cursor directly when the
 rendered view is intact; if it is not, it uses the usual repair path. Row
 actions resolve the actual cursor row and revalidate
 live parent IDs; a failed redraw leaves those actions disabled until repair.
@@ -405,17 +434,26 @@ and invalidate late callbacks on close/reopen. Mutations remain
 API/lifecycle-owned. Shared mark assignment
 and safe-unload confirmation adapters accept an optional owner-liveness check
 before accepting prompt results. `ui/sidebar_help.lua` owns only the temporary
-native scrollable help window and origin-focus restoration. The sidebar shares
-one buffer across its splits in visited tabs. Keeping those splits in place
-prevents tab changes from resizing terminal PTYs. Transient suspension
-dismisses help and removes all sidebar splits before captures or layout changes.
-After commit or rollback, resume reattaches the sidebar in the current tab if
-still open.
-Persistent terminal views suppress window autocmds during creation.
-After a view opens, the sidebar follows the new tab when it is current and
-requests a fresh active snapshot. The existing managed-pane watcher also
-requests a sidebar refresh when it observes a new buffer revision, pane title,
-or workload. Lifecycle events refresh current session rows after commit.
+native scrollable help window and origin-focus restoration. The sidebar owns
+rendering, keymaps and polling for one logical sidebar and shared buffer. It
+prepares a native view in each eligible editing tab, including inactive tabs
+when opening. The preferred width is shared, but is bounded by each tab's
+layout. Tab entry synchronizes the logical cursor and scroll position on a
+best-effort basis without moving a split or resizing editing windows. Closing
+an individual sidebar split explicitly closes the logical sidebar; tab
+destruction retires only that tab's view. When the last editing window closes,
+Sess removes a sidebar-only tab or creates an editing root in the final tab.
+During editor mutation the sidebar dismisses help and pauses refresh work.
+Preflight reserves space for the sidebar independently in each incoming tab.
+Restore keeps the host view when it fits and prepares new views before
+placing editing buffers. A tab with no room can restore without a view; it
+does not close the logical sidebar. A coalesced refresh reads committed state
+after the operation settles.
+Persistent terminal views suppress window autocmds during creation. Sess
+prepares a new terminal tab's sidebar view before starting the terminal, then
+requests a fresh active snapshot once the view opens. The existing managed-pane
+watcher also requests a sidebar refresh when it observes a new buffer revision,
+pane title, or workload. Lifecycle events refresh current session rows after commit.
 When the Git integration is enabled, the sidebar observes session creation
 and load events and asks the Git module to update the session summary
 asynchronously. The module supersedes pending probes for the same session.

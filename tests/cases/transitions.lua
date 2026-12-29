@@ -5,8 +5,14 @@ local editor = require("sess.editor")
 local storage = require("sess.storage")
 
 local _, _, a = api.session.create(fixture.directory("a"))
+local a_buffer = vim.api.nvim_get_current_buf()
 local _, _, b = api.session.create(fixture.directory("b"))
+local b_buffer = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(b_buffer, 0, -1, false, { "only in b" })
 assert(api.session.load(a))
+fixture.equal(a_buffer, vim.api.nvim_get_current_buf())
+fixture.equal({ "" }, vim.api.nvim_buf_get_lines(a_buffer, 0, -1, false))
+fixture.equal({ "only in b" }, vim.api.nvim_buf_get_lines(b_buffer, 0, -1, false))
 
 local path = assert(storage.get_session_path(b.id))
 local original = assert(storage.read_session(b.id))
@@ -14,9 +20,9 @@ vim.uv.fs_unlink(path)
 
 local before = assert(storage.read_session(a.id))
 local ok, err = api.session.load(b)
-assert(not ok and err:match("not readable"))
+assert(not ok and err:match("missing session snapshot"))
 fixture.equal(before, storage.read_session(a.id))
-assert(storage.write_session(b.id, original))
+assert(storage.replace_snapshot(b.id, original))
 
 local function reentrant()
     local nested, nested_err = api.session.load(b)
@@ -35,9 +41,9 @@ ok, err = api.session.load(b, {
     },
 })
 
-assert(not ok and err:match("not readable"))
+assert(not ok and err:match("missing session snapshot"))
 fixture.equal(a.id, api.state.current().id)
-assert(storage.write_session(b.id, original))
+assert(storage.replace_snapshot(b.id, original))
 
 -- Build mixed cwd scopes, then fail after a destructive view change.
 local global = fixture.directory("global")
@@ -52,14 +58,17 @@ vim.cmd.lcd(a.metadata.cwd)
 vim.cmd("tabprevious")
 
 local view = editor.capture()
-local load = editor.load
-editor.load = function()
-    editor.empty(b.metadata.cwd)
-    error("injected transition failure")
+local restore = editor.restore
+editor.restore = function(target, rollback)
+    local diagnostics = restore(target, rollback)
+    if not rollback then
+        error("injected transition failure")
+    end
+    return diagnostics
 end
 
 ok, err = api.session.load(b)
-editor.load = load
+editor.restore = restore
 assert(not ok and err:match("injected transition failure"))
 fixture.equal(a.id, api.state.current().id)
 
@@ -90,29 +99,29 @@ for buf, listed in pairs(view.listing) do
 end
 
 -- Unexpected exceptions release the guard; same-session loads don't run hooks.
-local snapshot = editor.snapshot
-editor.snapshot = function()
+local replace_snapshot = storage.replace_snapshot
+storage.replace_snapshot = function()
     error("unexpected")
 end
 
 ok, err = api.session.save()
-editor.snapshot = snapshot
+storage.replace_snapshot = replace_snapshot
 assert(not ok and err:match("unexpected"))
 assert(api.session.save())
 
 local sessions_before = select(3, api.session.list())
 
 -- Let the outgoing save succeed, then fail the new session's snapshot.
-editor.snapshot = function(item)
-    if item.id == a.id then
-        return snapshot(item)
+storage.replace_snapshot = function(id, record)
+    if id == a.id then
+        return replace_snapshot(id, record)
     end
 
     return false, "create snapshot failed"
 end
 
 ok, err = api.session.create(fixture.directory("failed-create"))
-editor.snapshot = snapshot
+storage.replace_snapshot = replace_snapshot
 assert(not ok and err:match("create snapshot failed"))
 fixture.equal(a.id, api.state.current().id)
 fixture.equal(#sessions_before, #select(3, api.session.list()))
@@ -135,12 +144,16 @@ assert(api.session.load(a, {
     },
 }))
 
--- A partially executed cold snapshot can only receive best-effort cleanup.
+-- Cold loads use the same editor restore without a native session event.
 require("sess.state").set_view(b.id, nil)
-assert(storage.write_session(b.id, "let g:sess_partial_effect = 1\nthrow 'source failure'\n"))
-ok, err = api.session.load(b)
-assert(not ok and err:match("source failure"))
-fixture.equal(a.id, api.state.current().id)
-fixture.equal(1, vim.g.sess_partial_effect)
-assert(storage.write_session(b.id, original))
+local native_loads = 0
+vim.api.nvim_create_autocmd("SessionLoadPost", {
+    callback = function()
+        native_loads = native_loads + 1
+    end,
+})
 assert(api.session.load(b))
+fixture.equal(b.metadata.cwd, vim.fn.getcwd())
+fixture.equal(b.id, api.state.current().id)
+fixture.equal("", vim.v.this_session)
+fixture.equal(0, native_loads)
