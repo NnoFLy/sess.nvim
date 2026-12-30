@@ -1154,8 +1154,8 @@ A persistent terminal runs in tmux. Neovim's terminal buffer is a client of
 that pane. Hiding or deleting the buffer, switching sessions, or closing or
 crashing Neovim does not stop the workload or lose its output. The tmux
 server must stay up to preserve the workload and its history. After a
-verified Linux reboot, Sess can reopen the terminal as a fresh shell. It
-never resumes an agent conversation. See |sess-agent-resume|.
+verified Linux reboot, Sess can reopen the terminal with a fresh agent or
+shell, without resuming a conversation. See |sess-agent-resume|.
 
 Setup ~
 
@@ -1333,19 +1333,27 @@ terminal size. Open it again for a fresh capture.
 
 Restore after reboot ~
 
-On Linux, integrations.tmux.restore_on_reboot (default true) opens fresh
-shells for recorded terminals when Sess loads a session after a reboot on
-the same host. Sess remembers the launch directory and updates it when a
-live view observes a change. A recovered shell reconnects in its saved
-layout slots if present, or opens in a new tab otherwise. Sess does not
-replay commands or restore terminal history. A recorded completion or stop
-prevents restore.
+On Linux, integrations.tmux.restore_on_reboot (default true) lets Sess
+replace lost terminals when loading a session after reboot on the same
+host. Sess reconnects surviving panes instead of replacing them. While a
+live view is attached, Sess records the pane's working directory and
+observes which agent is in the foreground. For a lost pane, it starts a
+fresh agent or shell in the recorded directory and attaches it to its
+saved layout slots, or opens a new tab if there is no saved slot. A normal
+pane exit or confirmed Stop prevents restart. Sess does not replay
+commands or restore terminal history.
+
+With auto_save enabled, Sess also checkpoints layouts with persistent
+terminal slots as tabs, splits, sizes, focus, and directories change.
+Checkpoints use the normal snapshot format without saving buffer contents
+or running save hooks. As with quit-time autosave, Sess skips checkpoints
+for excluded filetypes. Without auto_save, Sess still checkpoints the
+workload but restores the last saved layout.
+
 Records that belong to a different incarnation of the session are left
-untouched and skipped without a warning. A changed filesystem device number,
-missing directory, or failed reservation can produce a diagnostic without
-failing the session load.
-Restore failures with the same reason are reported together.
-This setting controls fresh shells, not agent conversation recovery.
+untouched and skipped without a warning. An unavailable directory or a
+failed reservation may produce a diagnostic, but won't fail the session
+load. Sess groups restore failures that share a reason.
 
 Disk snapshots preserve the tab and split layout of live persistent
 terminal views, including unfocused windows and windows browsing output in
@@ -1528,10 +1536,13 @@ between polls may not be reported.
 ==============================================================================
 Agents in persistent terminals                             *sess-agent-resume*
 
-Sess does not wrap Pi, Claude Code, or Codex, add launch arguments, or
-install hooks, extensions, or settings. Sess detects agent status but does
-not resume conversations. To reopen a conversation, use the provider's own
-resume or history command.
+After a verified reboot, Sess can start a fresh Pi (pi), Claude Code
+(claude), Codex (codex), or a custom agent listed in agent_programs. Sess
+searches only absolute directories in Neovim's PATH and passes no saved
+arguments. If the executable is unavailable, Sess reports a diagnostic and
+opens a shell. If the agent exits with a non-signal error, the same pane
+shows the exit status and opens a shell. To reopen a conversation, use the
+provider's resume or history command.
 
 The former integrations.tmux.agent_resume and agent_resume_on_reboot
 booleans are accepted for compatibility but have no effect. If a shell

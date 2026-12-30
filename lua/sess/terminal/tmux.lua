@@ -637,7 +637,8 @@ local launch = [=[
 cwd=${1%x}
 rc=${2%x}
 startup=${3%x}
-shift 3
+agent=${4%x}
+shift 4
 unset NVIM NVIM_LISTEN_ADDRESS
 unset SESS_AGENT_ROOT SESS_AGENT_REPORT SESS_AGENT_NVIM SESS_AGENT_BIN
 cd "$cwd" || exit 126
@@ -648,6 +649,16 @@ while [ "$count" -gt 0 ]; do
     set -- "$@" "$arg"
     count=$((count - 1))
 done
+if [ -n "$agent" ]; then
+    # Launch only the trusted executable, with no workload arguments. A
+    # startup failure falls through to the shell in this same pane.
+    "$agent"
+    status=$?
+    if [ "$status" -eq 0 ] || [ "$status" -gt 128 ]; then
+        exit "$status"
+    fi
+    printf '\nSess: agent exited with status %s; opening a shell.\n' "$status" >&2
+fi
 case "$startup" in
 bash)
     exec "$@" 3<<SESS_BASHRC
@@ -669,7 +680,7 @@ exec "$@"
 ]=]
 
 local env_with_chdir
-local function launch_args(cwd, startup)
+local function launch_args(cwd, startup, agent)
     if env_with_chdir == nil then
         local ok, supported = pcall(function()
             local process = vim.system({ "/usr/bin/env", "-C", "/", "/bin/sh", "-c", ":" })
@@ -686,6 +697,7 @@ local function launch_args(cwd, startup)
         cwd .. "x",
         (startup and startup.script or "") .. "x",
         (startup and startup.mode or "") .. "x",
+        (agent or "") .. "x",
     }
     if env_with_chdir then
         -- tmux 3.8 can fork from a deleted server cwd. Enter the project before
@@ -829,7 +841,7 @@ local function create(owner, cwd, command, shell_args, startup, recovery)
         "-t",
         target .. "{start}",
     })
-    vim.list_extend(args, launch_args(cwd, startup))
+    vim.list_extend(args, launch_args(cwd, startup, recovery and recovery.executable))
     vim.list_extend(
         args,
         vim.tbl_map(function(arg)

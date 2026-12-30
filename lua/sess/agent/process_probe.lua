@@ -408,6 +408,7 @@ local function tty_process(pid)
     end
     return {
         comm = comm,
+        state = parts[1],
         group = tonumber(parts[3]),
         session = parts[4],
         tty = parts[5],
@@ -472,10 +473,21 @@ function M.foreground_agent(pid)
                 end
             end
         end
+        if not agent and shells[runtime] then
+            -- A shebang-launched executable can have the shell as /proc/exe.
+            -- Accept only a literal executable script operand, never -c text.
+            local args = read_argv(current)
+            local script = args and args[2]
+            if script and script:sub(1, 1) == "/" and vim.fn.executable(script) == 1 then
+                agent = identify_token(script)
+            end
+        end
         local verified = tty_process(current)
         if
             agent
             and verified
+            and verified.state ~= "T"
+            and verified.state ~= "t"
             and verified.start == info.start
             and verified.group == info.group
             and verified.tty == info.tty
@@ -499,7 +511,7 @@ function M.foreground_agent(pid)
         and current.tty == owner.tty
         and current.session == owner.session
     then
-        return agent, run
+        return agent, run, true
     end
 end
 

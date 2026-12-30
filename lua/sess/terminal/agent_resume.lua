@@ -1,5 +1,6 @@
 local linux = require("sess.terminal.linux")
 local opts = require("sess.api.opts")
+local process_probe = require("sess.agent.process_probe")
 local storage = require("sess.storage")
 local tmux = require("sess.terminal.tmux")
 
@@ -106,6 +107,7 @@ local function valid_entry(id, entry)
         and valid_host(entry.host)
         and M.path(entry.socket)
         and (entry.cwd == nil and entry.terminal == nil or M.path(entry.cwd) and (entry.terminal == "pending" or entry.terminal == "open"))
+        and (entry.program == nil or matches(entry.program, "^[a-z0-9][a-z0-9_.+-]*$", 64))
         and (workload == nil or valid_workload(workload))
         and (entry.state ~= "active" and entry.state ~= "idle" and entry.state ~= "ended" or workload)
         and (
@@ -231,14 +233,28 @@ function M.confirm(pane)
     return true
 end
 
-function M.checkpoint(pane)
+local function restartable(program)
+    return program and (providers[program] or opts.agent_program(program) ~= nil)
+end
+
+function M.observe(pane)
     if
         not pane.agent_terminal
-        or not M.path(pane.cwd)
+        or not pane.running
         or not opts.get().integrations.tmux.restore_on_reboot
     then
-        return true
+        return nil
     end
+    local program, _, checked = process_probe.foreground_agent(pane.pid)
+    return {
+        cwd = M.path(pane.cwd) and pane.cwd or nil,
+        -- An indeterminate sample must not erase the last verified observation.
+        checked = checked,
+        program = restartable(program) and program or nil,
+    }
+end
+
+function M.checkpoint(pane, sample)
     return storage.with_create_lock(function()
         local data, err = M.read()
         if not data then
@@ -249,17 +265,39 @@ function M.checkpoint(pane)
         if
             not entry
             or entry.terminal ~= "open"
-            or entry.cwd == pane.cwd
+            or entry.agent
             or not M.matches_pane(entry, pane, logical)
         then
-            return true
+            return true, nil, sample
         end
         local live = tmux.resolve(pane)
-        if not live or not live.running or live.cwd ~= pane.cwd then
+        local current_sample = live and M.observe(live)
+        if not current_sample then
             return true
         end
-        entry.cwd = live.cwd
-        return M.write(data)
+        local cwd = current_sample.cwd or entry.cwd
+        local program = entry.program
+        if current_sample.checked then
+            program = current_sample.program
+        end
+        if cwd == entry.cwd and program == entry.program then
+            return true, nil, current_sample
+        end
+        local host, host_err = M.host()
+        if
+            not host
+            or not vim.deep_equal(host, entry.host)
+            or entry.socket ~= tmux.server_socket()
+        then
+            return false, host_err or "the terminal recovery host or socket changed"
+        end
+        local valid, identity_err = M.identity(entry)
+        if not valid then
+            return false, identity_err
+        end
+        entry.cwd, entry.program = cwd, program
+        local written, write_err = M.write(data)
+        return written, write_err, current_sample
     end)
 end
 
@@ -319,7 +357,23 @@ local function original_workload_lost(entry, host)
     end)
 end
 
-local function restore_shell(entry, logical, data, host)
+local function agent_executable(program)
+    if not restartable(program) then
+        return
+    end
+    -- Search only absolute PATH entries, never relative to the restored cwd.
+    for dir in (vim.env.PATH or ""):gmatch("[^:]+") do
+        if M.path(dir) then
+            local executable = dir .. "/" .. program
+            local stat = uv.fs_stat(executable)
+            if stat and stat.type == "file" and vim.fn.executable(executable) == 1 then
+                return executable
+            end
+        end
+    end
+end
+
+local function restore_terminal(entry, logical, data, host, diagnostics)
     local valid, err = M.identity(entry)
     if valid == false then
         -- A verified mismatch belongs to a previous session, not this one.
@@ -352,22 +406,32 @@ local function restore_shell(entry, logical, data, host)
     if not info then
         return nil, info_err
     end
+    local program = entry.program
+    local executable = agent_executable(program)
+    info.executable = executable
     entry.physical, entry.host, entry.terminal = physical, host, "pending"
     entry.state = "starting"
-    entry.workload, entry.agent, entry.report_started = nil, nil, nil
+    entry.workload, entry.agent, entry.report_started, entry.program = nil, nil, nil, nil
     local written, write_err = M.write(data)
     if not written then
         return nil, write_err
     end
     local pane, launch_err = tmux.create(entry.owner, entry.cwd, vim.o.shell, "", nil, info)
     if not pane then
-        local reason = "shell restore reserved; " .. launch_err
-        -- tmux errors can contain the newly allocated ID, even for the same failure.
+        local reason = (executable and "agent" or "shell") .. " restore reserved; " .. launch_err
+        -- An uncertain create must not fall back by launching a second pane.
         return nil, reason, (reason:gsub(physical, "<new terminal ID>"))
     end
     local confirmed, confirm_err = M.confirm(pane)
     if not confirmed then
-        return nil, "shell created; could not confirm restore: " .. confirm_err
+        return nil, "terminal created; could not confirm restore: " .. confirm_err
+    end
+    if program and not executable then
+        diagnostics[#diagnostics + 1] = "restored terminal "
+            .. logical
+            .. " as a shell: agent "
+            .. program
+            .. " is not configured or executable"
     end
     return pane
 end
@@ -399,6 +463,7 @@ function M.resume_after_reboot(owner, diagnostics)
                 -- Leave legacy conversation records intact; do not relaunch them.
                 and not entry.agent
                 and entry.state ~= "reserved"
+                and entry.state ~= "superseded"
         end
         local ids = {}
         for id, entry in pairs(entries) do
@@ -415,7 +480,8 @@ function M.resume_after_reboot(owner, diagnostics)
             end
             local entry = latest.entries[id]
             if should_restore(entry) then
-                local pane, restore_err, cause = restore_shell(entry, id, latest, host)
+                local pane, restore_err, cause =
+                    restore_terminal(entry, id, latest, host, diagnostics)
                 if not pane and restore_err then
                     cause = cause or restore_err
                     local group = failures[cause]

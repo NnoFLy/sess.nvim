@@ -47,6 +47,8 @@ function M.setup(opts)
         report(require("sess.api.resume").startup(anchor, is_safe))
     end, after_startup)
 
+    require("sess.lifecycle.save").setup_terminal_checkpoint(group, opts)
+
     vim.api.nvim_create_autocmd("VimLeavePre", {
         group = group,
         callback = function()

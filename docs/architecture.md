@@ -223,26 +223,30 @@ workload.
 
 ### Persistent terminal recovery
 
-On Linux, `terminal/agent_resume.lua` owns the fresh-shell recovery ledger,
-separate from the editor snapshot and the live tmux inventory. It records
-a logical terminal ID, host and boot, Sess session identity, physical
-launch nonce, and last known directory, but no terminal output or command
-text. Sess records terminals before launch and can restore them only after
-tmux confirms a running pane. Attached views record directory changes. A
-tmux pane-exit hook in the session retires normally completed terminals even
-without an attached editor. Stop and whole-session deletion persist intent
-before touching tmux.
+On Linux, `terminal/agent_resume.lua` owns the reboot recovery ledger,
+separate from the editor snapshot and live tmux inventory. It records the
+logical terminal ID, host and boot, Sess session identity, physical launch
+nonce, working directory, and optional foreground program name. It does not
+record output, command text, arguments, or conversation references.
+Sess reserves an identity before launch and confirms it only after tmux
+reports a running pane. The view poll probes the foreground process and
+checkpoints changes under the catalog lock. A tmux pane-exit hook retires
+normally completed terminals even without an editor. Stop and session
+deletion persist intent before touching tmux.
 
-Before opening live views on session activation, Sess checks for records
-from a prior boot on the same host. Under the catalog lock, it checks for a
-live pane and reserves the replacement launch. It starts a fresh shell in
-the saved directory and does not retry uncertain launches. Recovery errors
-appear as diagnostics without failing the session load.
+On session activation, Sess looks for records from a prior boot on the
+same host. Under the catalog lock, it reuses a surviving pane or reserves a
+replacement. It resolves a known agent using the current configuration and
+PATH, then launches it without arguments. The tmux launcher can fall back
+to the configured shell in the same pane. Sess does not retry an uncertain
+tmux launch. Older shell records remain readable, and Sess leaves legacy
+conversation records untouched. Recovery errors appear as diagnostics
+without failing the session load.
 
-Sess does not intercept provider executables or inject provider hooks or
-extensions. The ledger still accepts records written by older versions
-but does not resume the agent conversations they identify. Runtime agent
-discovery supplies status, not recovery identity.
+With `auto_save` enabled, `lifecycle/save.lua` coalesces layout checkpoints
+for sessions with terminal slots. The terminal view adapter uses the
+logical ID in the existing snapshot format to attach a surviving or
+replacement pane without changing the saved window selection.
 
 ### Runtime agents
 

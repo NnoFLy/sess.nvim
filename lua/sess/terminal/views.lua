@@ -599,11 +599,22 @@ local function watch_pane(buf, association, urgent)
             end
             if record and record.cwd and record.cwd ~= association.cwd then
                 association.cwd = record.cwd
-                local saved, err = recovery.checkpoint(record)
-                if not saved then
-                    log.warn("could not remember persistent terminal directory: " .. tostring(err))
-                end
                 notify_view("SessTerminalViewDirectoryChanged")
+            end
+            local sample = record and recovery.observe(record)
+            if sample and not vim.deep_equal(sample, association.recovery_observation) then
+                local saved, err, current_sample, lock_diagnostic =
+                    recovery.checkpoint(record, sample)
+                if lock_diagnostic then
+                    log.warn(lock_diagnostic)
+                end
+                if saved then
+                    association.recovery_observation = current_sample
+                    association.recovery_error = nil
+                elseif association.recovery_error ~= err then
+                    association.recovery_error = err
+                    log.warn("could not checkpoint persistent terminal: " .. tostring(err))
+                end
             end
             local event_data = {
                 buf = buf,

@@ -31,7 +31,7 @@ An editor buffer through which a persistent terminal is displayed and controlled
 An identifier reported by a provider and used by its CLI to reopen the conversation. Pi's reference includes the session file path and the ID in its header.
 
 **Agent conversation recovery**:
-Reopening the last reported conversation in a replacement pane after confirming tmux and the old workload are gone. Recovery starts through Resume in `:Sess terms recover` or automatically, if enabled, when the owning session loads after a verified reboot.
+Reopening an agent's previous conversation. Terminal reboot recovery does not reopen conversations.
 
 **Workspace**:
 The remembered active sessions, their order, and the current and previous selections for one anchor in one session store. A workspace shares the saved session catalog and snapshots with other workspaces; it does not contain editor state itself.

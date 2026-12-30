@@ -202,7 +202,9 @@ concurrent edits or copy terminal jobs. Set `auto_resume = false` to disable
 automatic workspace restore and publication. Manual session operations still
 work. With `auto_save = true` (the default), Sess saves a layout snapshot of
 the current session on quit unless the current buffer's filetype is excluded.
-It does not write modified files. `smart_auto_load` was removed, and legacy
+On Linux, reboot recovery also checkpoints layouts with persistent terminals
+while you work. Neither operation writes modified files. The
+`smart_auto_load` option has been removed. Legacy
 `resume.json` files are left unchanged and ignored. See `:help sess-startup`.
 
 Sess shows agent activity even when the sidebar is closed. It prefers reports
@@ -491,13 +493,20 @@ the same terminal share one live buffer. If a terminal can't be reconnected,
 its slot stays empty and Sess reports why. Standalone history views restore
 as empty slots; snapshots do not save terminal output or scrollback position.
 
-On Linux, loading a session after a reboot can start fresh shells in their
-saved directories. Sess uses the saved layout when a shell matches a saved
-slot, and opens it in a new tab otherwise. It doesn't replay commands or
-restore scrollback, and silently skips records from an older session with
-the same ID. Set `integrations.tmux.restore_on_reboot = false` to turn
-off fresh-shell restore. Unloading asks before stopping workloads;
-deleting asks before removing their history.
+On Linux, reopening the same workspace after a reboot restores the last
+checkpointed tabs, splits, sizes, focus, and terminal directories. Sess
+reconnects surviving tmux panes. If a pane is gone and the last observed
+foreground process was Pi, Claude Code, Codex, or a custom agent listed in
+`agent_programs`, Sess starts a fresh instance. Otherwise, or if the agent
+is unavailable or exits with a startup error, Sess opens a shell.
+
+While a view is attached, Sess records the agent's name, not its arguments,
+conversation, commands, or output. Changes after the last observation may
+be missed. A normal pane exit or confirmed Stop prevents restart. Set
+`integrations.tmux.restore_on_reboot = false` to disable checkpoints and
+replacement launches without disabling reconnection to live panes.
+Unloading asks before stopping workloads; deleting asks before removing
+their history.
 
 Persistent terminals require the options used by tmux 3.8. Keep tmux's global
 `exit-unattached` option off. Safe Stop requires Linux with pidfd support.
