@@ -27,12 +27,9 @@ local function resumable(id)
     if not item then
         return nil, err or "session not found"
     end
-    if vim.fn.isdirectory(item.metadata.cwd) == 0 then
-        return nil, "directory does not exist: " .. item.metadata.cwd
-    end
-    local status, snapshot_err = storage.inspect_snapshot(id)
-    if status ~= "available" then
-        return nil, snapshot_err
+    local ready, validation_err = load.validate(item)
+    if not ready then
+        return nil, validation_err
     end
     return item
 end

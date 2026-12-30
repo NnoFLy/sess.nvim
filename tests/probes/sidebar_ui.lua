@@ -5,6 +5,11 @@
 -- SIDEBAR_PROBE_TERMINAL=1 runs only the terminal placement/resize frame probe.
 -- SIDEBAR_PROBE_TERMINAL_POSITION=right runs that probe with a right sidebar.
 -- SIDEBAR_PROBE_TERMINAL_RESIZE=0 isolates fixed-grid behavior from the resize case.
+-- SIDEBAR_PROBE_FIXTURES selects comma-separated small,buffers100,buffers1000,
+-- tabs5,tabs20,nested,terminals, or all (default small). SIDEBAR_PROBE_LOADS
+-- selects warm,restart and SIDEBAR_PROBE_SIDEBARS selects closed,open (both by
+-- default). These two filters skip the extra small correctness cohorts.
+-- SIDEBAR_PROBE_COUNTS=1 instruments Lua work; omit it for paired timings.
 -- JSONL goes to stdout: redirect it to keep individual window/event/frame traces.
 local uv = vim.uv
 local width, height = 100, 26
@@ -12,6 +17,7 @@ local timeout = 8000
 local samples = tonumber(vim.env.SIDEBAR_PROBE_SAMPLES or "10")
 assert(samples and samples >= 1 and samples % 1 == 0, "expected positive integer sample count")
 local probe_dir = vim.fs.dirname(vim.fs.abspath(debug.getinfo(1, "S").source:sub(2)))
+local measure = dofile(probe_dir .. "/sidebar_ui_measure.lua")
 local repo = vim.fs.abspath(vim.env.SIDEBAR_PROBE_REPO or (probe_dir .. "/../.."))
 local executable = vim.env.SIDEBAR_PROBE_NVIM or vim.v.progpath
 local encode = vim.mpack.encode
@@ -111,7 +117,7 @@ end
 check_grid()
 
 local live, roots = {}, {}
-local function launch(root, kind, open, seed_kind)
+local function launch(root, kind, open, seed_kind, fixture_name)
     local grid = new_grid()
     local child = { frames = {}, replies = {}, stderr = {}, sequence = 0 }
     local unpacker = vim.mpack.Unpacker()
@@ -119,6 +125,8 @@ local function launch(root, kind, open, seed_kind)
     local env = vim.fn.environ()
     for key, value in pairs({
         SIDEBAR_PROBE_REPO = repo,
+        SIDEBAR_PROBE_DIR = probe_dir,
+        SIDEBAR_PROBE_FIXTURE = fixture_name or "small",
         SIDEBAR_PROBE_ROOT = root,
         SIDEBAR_PROBE_KIND = kind,
         SIDEBAR_PROBE_SEED_KIND = seed_kind or "",
@@ -381,7 +389,8 @@ local function score(sample)
         )
     end
     local closed, synchronous_ms, metadata_ms, source_count, restore_count = 0, nil, 0, 0, 0
-    local metadata_begin, first_async, last_async
+    local metadata_begin, first_async, last_async, initial_begin, render_begin
+    local post_initial_ms, async_render_ms = 0, 0
     local attachments, materializations = 0, 0
     for _, event in ipairs(post.trace) do
         if
@@ -402,6 +411,14 @@ local function score(sample)
             metadata_begin = event.ms
         elseif event.name == "usage-metadata:end" then
             metadata_ms = metadata_ms + event.ms - metadata_begin
+        elseif event.name == "sidebar-initial-snapshot:begin" then
+            initial_begin = synchronous_ms and event.ms or nil
+        elseif event.name == "sidebar-initial-snapshot:end" and initial_begin then
+            post_initial_ms = post_initial_ms + event.ms - initial_begin
+        elseif event.name == "sidebar-async-render:begin" then
+            render_begin = event.ms
+        elseif event.name == "sidebar-async-render:end" and render_begin then
+            async_render_ms = async_render_ms + event.ms - render_begin
         elseif event.name == "sidebar-async-snapshot:begin" then
             first_async = first_async or event.ms
         elseif event.name == "sidebar-async-snapshot:end" then
@@ -443,19 +460,33 @@ local function score(sample)
         longest_stall_ms = stall_ms,
         synchronous_ms = assert(synchronous_ms),
         foreground_metadata_ms = metadata_ms,
+        post_foreground_initial_snapshot_ms = post_initial_ms,
+        async_render_ms = async_render_ms,
         async_refresh_span_ms = first_async and last_async and last_async - first_async or nil,
     }
 end
 
-local function run_case(kind, open)
+local function check_footprint(state, fixture, terminals)
+    local footprint = state.footprint
+    assert(
+        footprint.tabs == fixture.tabs
+            and footprint.editing_windows == fixture.windows
+            and footprint.listed_fixture_files == fixture.files
+            and footprint.visible_terminals == terminals,
+        "scaling fixture shape differs from configuration: " .. vim.inspect(footprint)
+    )
+end
+
+local function run_case(kind, open, fixture_name)
+    local fixture = assert(measure.fixtures[fixture_name])
     local root = vim.fn.tempname()
     vim.fn.mkdir(root, "p")
     roots[#roots + 1] = root
-    local seed = launch(root, "seed", false, kind)
+    local seed = launch(root, "seed", false, kind, fixture_name)
     seed:lua("return sidebar_probe_prepare()")
     seed:close()
     assert(seed.exit == 0, table.concat(seed.stderr))
-    local child = launch(root, kind, open)
+    local child = launch(root, kind, open, nil, fixture_name)
     child:lua("return sidebar_probe_prepare()")
     local marker_ready = function()
         local frame = child.current_frame
@@ -469,8 +500,15 @@ local function run_case(kind, open)
     vim.wait(120, function()
         return false
     end, 4)
-    local pre = child:lua("return sidebar_probe_read().state")
-    assert(#pre.panes == (open and 1 or 0))
+    local pre = child:lua("return sidebar_probe_read(true).state")
+    local expected_panes = 0
+    if open then
+        expected_panes = pre.per_tab_sidebar and #pre.tabs or 1
+    end
+    assert(#pre.panes == expected_panes)
+    if fixture_name ~= "small" then
+        check_footprint(pre, fixture, fixture.terminals or 0)
+    end
     local before = child.current_frame
     local input_clock = uv.hrtime()
     child.started = input_clock
@@ -484,12 +522,18 @@ local function run_case(kind, open)
         "input mapping did not finish: " .. vim.inspect(settled) .. table.concat(child.stderr)
     )
     local deadline = uv.hrtime() + timeout * 1e6
-    while settled.pending_refresh > 0 do
+    -- If the action outlasted the host wait, this RPC may run before the
+    -- deferred refresh has even started. Observe the first scheduled turn
+    -- before treating zero in-flight refreshes as settled.
+    while not settled.first_scheduled_turn or settled.pending_refresh > 0 do
         assert(uv.hrtime() < deadline, "sidebar async refresh did not settle")
         vim.wait(10, function()
             return false
         end, 2)
         settled = child:lua("return sidebar_probe_read()")
+    end
+    if vim.env.SIDEBAR_PROBE_COUNTS == "1" then
+        child:lua("sidebar_probe_stop_counting()")
     end
     local following_ms = (uv.hrtime() - child.started) / 1e6
     assert(child:rpc("nvim_input", { "l" }) > 0)
@@ -498,7 +542,10 @@ local function run_case(kind, open)
         return (frame.time - child.started) / 1e6 >= following_ms
             and frame.cursor[2] == assert(locate(before.editor, "A"))[3] + 1
     end, "following editor key")
-    local post = child:lua("return sidebar_probe_read()")
+    local post = child:lua("return sidebar_probe_read(true)")
+    if fixture_name ~= "small" then
+        check_footprint(post.state, fixture, kind == "warm" and fixture.terminals or 0)
+    end
     local frames = child.frames
     child.started = nil
     -- Host time for UI latency; child durations are reported separately.
@@ -509,6 +556,7 @@ local function run_case(kind, open)
     before.ms = (before.time - input_clock) / 1e6
     before.time = nil
     local sample = {
+        fixture = fixture_name,
         kind = kind,
         open = open,
         pre = pre,
@@ -522,9 +570,11 @@ local function run_case(kind, open)
     emit(sample)
     if vim.env.SIDEBAR_PROBE_REQUIRE_PERSISTENT == "1" and open and not is_negative(kind) then
         local metrics = sample.metrics
+        -- New destination tabs can attach their own views. Check the original
+        -- host's identity independently of those per-tab attachment events.
         assert(
             metrics.sidebar_closes == 0
-                and metrics.sidebar_attachments == 0
+                and (fixture.tabs > 1 or metrics.sidebar_attachments == 0)
                 and metrics.sidebar_win_reused
                 and metrics.sidebar_buf_reused
                 and metrics.bad_sidebar_frames == 0,
@@ -534,7 +584,7 @@ local function run_case(kind, open)
     child:close()
     assert(child.exit == 0, table.concat(child.stderr))
     vim.fn.delete(root, "rf")
-    return sample.metrics
+    return sample.metrics, post.work_counts
 end
 
 local function run_terminal()
@@ -644,12 +694,32 @@ local function median(values)
     return (values[math.floor(midpoint)] + values[math.ceil(midpoint)]) / 2
 end
 
-local function cohort(kind, open, count)
-    local total = { kind = kind, open = open, count = count }
+local function cohort(kind, open, count, fixture_name)
+    fixture_name = fixture_name or "small"
+    local total = { kind = kind, open = open, count = count, fixture = fixture_name }
+    if open then
+        total.sidebar_win_identity_changes, total.sidebar_buf_identity_changes = 0, 0
+    end
     local latency, sync, metadata, frames, async = {}, {}, {}, {}, {}
     local max_stall = 0
     for _ = 1, count do
-        local m = run_case(kind, open)
+        local m, counts = run_case(kind, open, fixture_name)
+        if open then
+            total.sidebar_win_identity_changes = total.sidebar_win_identity_changes
+                + (m.sidebar_win_reused and 0 or 1)
+            total.sidebar_buf_identity_changes = total.sidebar_buf_identity_changes
+                + (m.sidebar_buf_reused and 0 or 1)
+        end
+        if counts then
+            total.work_count_totals = total.work_count_totals or {}
+            for phase, observed in pairs(counts) do
+                local phase_totals = total.work_count_totals[phase] or {}
+                total.work_count_totals[phase] = phase_totals
+                for work, value in pairs(observed) do
+                    phase_totals[work] = (phase_totals[work] or 0) + value
+                end
+            end
+        end
         for _, key in ipairs({
             "sidebar_closes",
             "sidebar_attachments",
@@ -671,13 +741,31 @@ local function cohort(kind, open, count)
     total.usable_median_ms = median(latency)
     total.usable_p95_ms = percentile(latency, 0.95)
     total.synchronous_median_ms = median(sync)
+    total.synchronous_p95_ms = percentile(sync, 0.95)
     total.foreground_metadata_median_ms = median(metadata)
     total.async_refresh_samples = #async
     total.async_refresh_median_ms = #async > 0 and median(async) or nil
+    total.async_refresh_p95_ms = percentile(async, 0.95)
     total.frames_median = median(frames)
     total.longest_stall_ms = max_stall
     emit({ summary = total })
     return total
+end
+
+local function select_values(value, all, default, env)
+    if not value then
+        return default or all
+    end
+    if value == "all" then
+        return all
+    end
+    local selected, seen = {}, {}
+    for _, item in ipairs(vim.split(value, ",", { plain = true })) do
+        assert(vim.tbl_contains(all, item) and not seen[item], "invalid " .. env .. ": " .. item)
+        seen[item] = true
+        selected[#selected + 1] = item
+    end
+    return selected
 end
 
 local ok, failure = xpcall(function()
@@ -687,25 +775,53 @@ local ok, failure = xpcall(function()
         version = vim.fn.systemlist({ executable, "--version" })[1],
         width = width,
         height = height,
+        instrumented_counts = vim.env.SIDEBAR_PROBE_COUNTS == "1",
     })
     if vim.env.SIDEBAR_PROBE_TERMINAL == "1" then
         run_terminal()
         return
     end
-    local negative = cohort("negative", true, 1)
-    assert(negative.missing_sidebar_frames > 0, "detector missed a deliberately dropped frame")
-    local displaced = cohort("negative_displacement", true, 1)
-    assert(
-        displaced.bad_boundary_frames > 0 and displaced.missing_sidebar_frames == 0,
-        "detector missed a deliberately displaced boundary with the sidebar still visible"
+    local fixtures = select_values(
+        vim.env.SIDEBAR_PROBE_FIXTURES,
+        { "small", "buffers100", "buffers1000", "tabs5", "tabs20", "nested", "terminals" },
+        { "small" },
+        "SIDEBAR_PROBE_FIXTURES"
     )
-    for _, kind in ipairs({ "warm", "restart" }) do
-        for _, open in ipairs({ false, true }) do
-            cohort(kind, open, samples)
+    local loads = select_values(
+        vim.env.SIDEBAR_PROBE_LOADS,
+        { "warm", "restart" },
+        nil,
+        "SIDEBAR_PROBE_LOADS"
+    )
+    local sidebars = select_values(
+        vim.env.SIDEBAR_PROBE_SIDEBARS,
+        { "closed", "open" },
+        nil,
+        "SIDEBAR_PROBE_SIDEBARS"
+    )
+    local correctness = vim.tbl_contains(fixtures, "small")
+        and not vim.env.SIDEBAR_PROBE_LOADS
+        and not vim.env.SIDEBAR_PROBE_SIDEBARS
+    if correctness then
+        local negative = cohort("negative", true, 1)
+        assert(negative.missing_sidebar_frames > 0, "detector missed a deliberately dropped frame")
+        local displaced = cohort("negative_displacement", true, 1)
+        assert(
+            displaced.bad_boundary_frames > 0 and displaced.missing_sidebar_frames == 0,
+            "detector missed a deliberately displaced boundary with the sidebar still visible"
+        )
+    end
+    for _, fixture_name in ipairs(fixtures) do
+        for _, kind in ipairs(loads) do
+            for _, sidebar in ipairs(sidebars) do
+                cohort(kind, sidebar == "open", samples, fixture_name)
+            end
         end
     end
-    cohort("rollback", true, 1)
-    if vim.env.SIDEBAR_PROBE_REQUIRE_PERSISTENT == "1" then
+    if correctness then
+        cohort("rollback", true, 1)
+    end
+    if correctness and vim.env.SIDEBAR_PROBE_REQUIRE_PERSISTENT == "1" then
         cohort("save_failure", true, 1)
         cohort("rapid", true, 3)
         cohort("sidebar_action", true, 3)

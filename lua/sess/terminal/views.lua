@@ -5,6 +5,7 @@ local log = require("sess.log")
 local opts = require("sess.api.opts")
 local scope = require("sess.lifecycle.operation_scope")
 local path = require("sess.path")
+local placeholder_buffer = require("sess.placeholder")
 local state = require("sess.state")
 local tmux = require("sess.terminal.tmux")
 
@@ -205,16 +206,10 @@ local function notify_view(pattern, data)
     end
 end
 
-local function pristine_placeholder(buf)
-    return buffer.is_pristine(buf)
-        and vim.bo[buf].buftype == "nofile"
-        and vim.bo[buf].bufhidden == "hide"
-end
-
 local function unchanged_placeholder(buf, target)
-    return layout_targets[buf] == target
-        and pristine_placeholder(buf)
-        and vim.api.nvim_buf_get_changedtick(buf) == target.changedtick
+    return target ~= nil
+        and layout_targets[buf] == target
+        and placeholder_buffer.is_unchanged(buf, target)
 end
 
 function M.remember_layout_target(buf, owner, id)
@@ -225,11 +220,18 @@ function M.remember_layout_target(buf, owner, id)
             layout_targets[buf] = nil
         end,
     })
-    layout_targets[buf] = {
+    local target = {
         owner = owner,
         id = id,
-        changedtick = pristine_placeholder(buf) and vim.api.nvim_buf_get_changedtick(buf) or nil,
+        tick = vim.api.nvim_buf_get_changedtick(buf),
+        buftype = "nofile",
+        bufhidden = "hide",
     }
+    -- Track an unsafe slot without adopting it if it later looks pristine.
+    if not placeholder_buffer.is_unchanged(buf, target) then
+        target.tick = nil
+    end
+    layout_targets[buf] = target
 end
 
 function M.snapshot_identity(buf, owner)
@@ -1565,7 +1567,7 @@ function M.snapshot_output(record, validate)
     return show_capture(record, record.running and "output" or "history", nil, validate)
 end
 
-local function restore_target(expected, placeholder)
+local function restore_target(expected, placeholder, diagnostics)
     local api = vim.api
     local target = layout_targets[placeholder]
     local function unchanged()
@@ -1614,7 +1616,13 @@ local function restore_target(expected, placeholder)
         vim.bo[buf].buflisted = true
     end
     if unchanged() and #vim.fn.win_findbuf(placeholder) == 0 then
-        api.nvim_buf_delete(placeholder, {})
+        local removed, err = pcall(api.nvim_buf_delete, placeholder, {})
+        if not removed then
+            diagnostics[#diagnostics + 1] = "failed to remove terminal layout placeholder "
+                .. target.id
+                .. ": "
+                .. tostring(err)
+        end
     end
     return true
 end
@@ -1654,7 +1662,8 @@ function M.reconcile(owner, diagnostics)
                         ok, open_err = false, "multiple visible terminal layout placeholders"
                     else
                         local called
-                        called, ok, open_err = pcall(restore_target, record, placeholder)
+                        called, ok, open_err =
+                            pcall(restore_target, record, placeholder, diagnostics)
                         if not called then
                             open_err, ok = ok, false
                         end

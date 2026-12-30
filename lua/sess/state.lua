@@ -1,3 +1,5 @@
+local view_tab = require("sess.view_tab")
+
 local M = {}
 
 -- This module alone owns mutable runtime records. All reads and writes copy.
@@ -32,6 +34,22 @@ end
 function M.get_view_buffers(id)
     local view = views[id]
     return vim.tbl_keys(view and view.buffers or {})
+end
+
+function M.get_view_tab_summaries(id)
+    local summaries = {}
+    local view = views[id]
+    for index, tab in ipairs(view and view.tabs or {}) do
+        local winid = view_tab.editing_window(tab)
+        local window = tab.windows[winid]
+        summaries[index] = {
+            id = tab.id,
+            name = tab.name,
+            winid = winid,
+            bufnr = window and window.buf,
+        }
+    end
+    return summaries
 end
 
 function M.is_current_session(id)

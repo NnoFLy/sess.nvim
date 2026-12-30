@@ -30,7 +30,7 @@ end
 vim.o.tabline = ""
 fixture.setup()
 fixture.equal(
-    { enabled = true, show_agent_status = true, status_style = "full" },
+    { enabled = true, show_agent_status = false, status_style = "full" },
     opts.get().tabline
 )
 assert(vim.o.tabline ~= "")

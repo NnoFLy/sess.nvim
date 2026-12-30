@@ -1,8 +1,8 @@
 -- Portable projection of an editor capture. Only this module translates
 -- between persisted references and Neovim buffer identities.
 local M = {}
-local buffer = require("sess.buffer")
 local path = require("sess.path")
+local placeholder = require("sess.placeholder")
 local terminals = require("sess.terminal.views")
 
 local version = 1
@@ -412,20 +412,15 @@ end
 -- Never clean up named files or a scratch buffer taken over by a callback.
 function M.discard_unused_scratch(scratch, diagnostics)
     for buf, original in pairs(scratch) do
-        if buffer.is_pristine(buf) then
-            local opts = vim.bo[buf]
-            if
-                vim.api.nvim_buf_get_changedtick(buf) == original.tick
-                and not opts.buflisted
-                and opts.buftype == original.buftype
-                and opts.bufhidden == original.bufhidden
-                and #vim.fn.win_findbuf(buf) == 0
-            then
-                local removed, err = pcall(vim.api.nvim_buf_delete, buf, {})
-                if not removed then
-                    diagnostics[#diagnostics + 1] = "failed to remove temporary snapshot buffer: "
-                        .. tostring(err)
-                end
+        if
+            placeholder.is_unchanged(buf, original)
+            and not vim.bo[buf].buflisted
+            and #vim.fn.win_findbuf(buf) == 0
+        then
+            local removed, err = pcall(vim.api.nvim_buf_delete, buf, {})
+            if not removed then
+                diagnostics[#diagnostics + 1] = "failed to remove temporary snapshot buffer: "
+                    .. tostring(err)
             end
         end
     end

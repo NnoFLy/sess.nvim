@@ -29,7 +29,7 @@ local defaults = {
     terminal_icons = true,
     terminal_follow_cwd = false,
     agent_programs = {},
-    tabline = { enabled = true, show_agent_status = true, status_style = "full" },
+    tabline = { enabled = true, show_agent_status = false, status_style = "full" },
     notifications = { enabled = true, done = true, blocked = false, refresh_interval = 1000 },
     sidebar = {
         enabled = true,

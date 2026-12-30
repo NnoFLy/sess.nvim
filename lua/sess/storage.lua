@@ -1148,7 +1148,13 @@ local function snapshot_entry(paths, parent)
     return stat
 end
 
-local function read_snapshot_at(paths, parent)
+---@class Sess.SnapshotReadEntry
+---@field id Sess.SessionId
+---@field bytes string
+---@field stamp table
+---@field record table
+
+local function read_snapshot_at(paths, parent, candidate)
     local entry, err, status = snapshot_entry(paths, parent)
     if not entry then
         return nil, err, status
@@ -1165,6 +1171,18 @@ local function read_snapshot_at(paths, parent)
     if not stamp_matches(file_stamp(entry), stamp) then
         return nil, "unreadable session snapshot: file changed while opening", "unavailable"
     end
+    -- Full safe read first; identity and exact bytes both have to match.
+    if
+        candidate
+        and stamp.dev ~= nil
+        and stamp.ino ~= nil
+        and stamp.ino ~= 0
+        and stamp.dev == candidate.stamp.dev
+        and stamp.ino == candidate.stamp.ino
+        and content == candidate.bytes
+    then
+        return candidate.record, nil, nil, stamp, content
+    end
     local checked, check_err = check_snapshot_json(content)
     if not checked then
         return nil, "invalid session snapshot: " .. check_err, "invalid"
@@ -1177,7 +1195,7 @@ local function read_snapshot_at(paths, parent)
     if not valid then
         return nil, validation_err, validation_status
     end
-    return record, nil, nil, stamp
+    return record, nil, nil, stamp, content
 end
 
 local function write_snapshot_at(paths, parent, content, previous)
@@ -3179,9 +3197,22 @@ function M.get_session_path(id)
     return session_paths(id).session
 end
 
+local snapshot_reuse_key = {}
+
 ---@param id Sess.SessionId
+---@param reuse? table Private scratch slot for one load, before exposing or mutating the returned record.
 ---@return table?, string?, Sess.SnapshotStatus?
-function M.read_session(id)
+function M.read_session(id, reuse)
+    reuse = type(reuse) == "table" and reuse or nil
+    local candidate
+    if reuse then
+        local cached = rawget(reuse, snapshot_reuse_key)
+        rawset(reuse, snapshot_reuse_key, nil)
+        if cached and cached.id == id then
+            candidate = cached
+        end
+    end
+
     local paths = session_paths(id)
     local parent, parent_err, code = open_storage_dir(paths.dir)
     if not parent then
@@ -3191,12 +3222,20 @@ function M.read_session(id)
         return nil, "unreadable session snapshot: " .. tostring(parent_err), "unavailable"
     end
 
-    local record, err, status = read_snapshot_at(paths, parent)
+    local record, err, status, stamp, content = read_snapshot_at(paths, parent, candidate)
     if descriptor_mode then
         local closed, close_err = close_descriptor(parent, "session directory")
         if not closed then
             return nil, append_error(err, close_err), "unavailable"
         end
+    end
+    if reuse and record then
+        -- Retain at most one candidate, bounded by the snapshot read/schema limits.
+        rawset(
+            reuse,
+            snapshot_reuse_key,
+            { id = id, bytes = content, stamp = stamp, record = record }
+        )
     end
     if status == "missing" then
         status = "unavailable"

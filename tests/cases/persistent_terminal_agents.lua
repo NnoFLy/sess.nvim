@@ -2,7 +2,12 @@ if vim.uv.os_uname().sysname ~= "Linux" or vim.fn.executable("tmux") ~= 1 then
     return
 end
 
-fixture.setup()
+assert(require("sess").setup({
+    store_path = fixture.root .. "/store",
+    auto_resume = false,
+    auto_save = false,
+    tabline = { show_agent_status = true },
+}))
 local api = require("sess.api")
 local tmux = require("sess.terminal.tmux")
 local views = require("sess.terminal.views")
@@ -126,7 +131,7 @@ local ok, err = xpcall(function()
     end
     wait_for_status("idle")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
-    wait_for_sidebar("  ●")
+    wait_for_sidebar("● working")
     local working_labels = vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true }).str
     assert(working_labels:find(agent_number .. ": 󰚩 codex ● working", 1, true), working_labels)
     wait_for_status("working")
@@ -141,7 +146,7 @@ local ok, err = xpcall(function()
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     wait_for_status("working")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
-    wait_for_sidebar("  !")
+    wait_for_sidebar("! needs input")
     wait_for_status("blocked")
     command({ "tmux", "-L", "default", "send-keys", "-t", managed.pane, "Enter" })
     wait_for_status("unknown")
@@ -160,7 +165,7 @@ local ok, err = xpcall(function()
     wait_for_agent(first, managed.pid, "tmux-pane-process-tree")
     assert(sidebar.open())
     sidebar_buf = vim.api.nvim_get_current_buf()
-    wait_for_sidebar("  ?")
+    wait_for_sidebar("? unknown")
     local labels = vim.api.nvim_eval_statusline(vim.o.tabline, { use_tabline = true }).str
     assert(labels:find(agent_number .. ": 󰚩 codex ? unknown", 1, true), labels)
     fixture.equal("󰚩 codex", tabline.tab_name(agent_tab))

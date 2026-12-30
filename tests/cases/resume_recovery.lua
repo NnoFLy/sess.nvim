@@ -111,10 +111,10 @@ publish({ "a", "b", "c" }, "b")
 local exceptional = resume(
     [[
 local storage = require("sess.storage")
-local inspect = storage.inspect_snapshot
-storage.inspect_snapshot = function(id)
+local read = storage.read_session
+storage.read_session = function(id, ...)
     if id == "b" then error("injected inspection exception") end
-    return inspect(id)
+    return read(id, ...)
 end
 ]],
     assert_order({ "a", "c" }, "a"),

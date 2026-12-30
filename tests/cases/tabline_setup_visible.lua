@@ -8,7 +8,7 @@ assert(require("sess").setup({
     auto_resume = false,
     auto_save = false,
     terminal_icons = false,
-    tabline = { show_agent_status = false },
+    sidebar = { width = 60 },
 }))
 assert(vim.o.tabline ~= "")
 fixture.equal(2, vim.o.showtabline)
@@ -92,7 +92,7 @@ assert(sidebar.open())
 local sidebar_buf = vim.api.nvim_get_current_buf()
 assert(vim.wait(1000, function()
     local lines = table.concat(vim.api.nvim_buf_get_lines(sidebar_buf, 0, -1, false), "\n")
-    return lines:find("󰚩 agent % title  ●", 1, true)
+    return lines:find("󰚩 agent % title  ● working", 1, true)
 end, 20))
 fixture.equal("agent % title", displayed_name())
 assert(sidebar.close())

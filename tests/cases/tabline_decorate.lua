@@ -7,7 +7,7 @@ assert(require("sess").setup({
     store_path = fixture.root .. "/store",
     auto_resume = false,
     auto_save = false,
-    tabline = { enabled = true, status_style = "auto" },
+    tabline = { enabled = true, show_agent_status = true, status_style = "auto" },
 }))
 fixture.equal(
     { enabled = true, show_agent_status = true, status_style = "auto" },

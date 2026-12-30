@@ -68,7 +68,14 @@ Operation modules follow this ordering:
 8. Run post-operation hooks and emit events.
 9. Return errors and diagnostics separately.
 
-The guard remains held through post-operation observers. Rollback restores reversible editor state; it cannot undo user callbacks or revive stopped jobs.
+The guard remains held through post-operation observers. Rollback restores reversible editor state; it cannot undo user callbacks or revive stopped jobs. A failed operation reports its initiating error first, followed by any rollback errors and cleanup diagnostics.
+
+Workspace replay and ordinary loads share target readiness checks. They always
+validate the saved snapshot for a candidate and check disk restore prerequisites
+when there is no live view. Ordinary loads revalidate after the before hook
+and after outgoing save observers; replay preflight is not a substitute for
+those checks. Replay reports and skips an unusable previous selection without
+changing the saved record.
 
 Current-session unload and delete commit removal, clear the previous selection,
 and use the load lifecycle to restore that session before publishing removal
@@ -79,6 +86,9 @@ transition establishes a new previous selection.
 ### Runtime state
 
 Runtime state is the in-memory source of truth for the current and previous sessions, ordered active sessions, and per-session views. It remembers whether this instance has ever managed a session, independently of current membership. Resume selection is a defensive data-only projection; an exact-permutation helper restores recorded active order after loading the visible selection last (including partial progress). It also owns process-local agent records and focused-agent IDs keyed by canonical session ID. Reads and writes should use defensive copies so callers cannot mutate internal state accidentally. Runtime agent records do not enter session metadata or layout snapshots.
+The sidebar reads detached tab summaries for inactive sessions, using the
+same saved-window selection as the editor. It reads the current tab layout
+from Neovim rather than from runtime state.
 
 ### Editor adapter
 
@@ -91,8 +101,12 @@ split tree. Restore reuses the host tab for the
 incoming selected tab and replaces its editing windows around its existing
 sidebar view. It reconstructs the other tabs in saved order and prepares
 sidebar views in them before placing their editing windows. Loads check that
-the incoming split tree fits before replacing editing windows. Rollback uses the
-same restore path and reports captured buffers it cannot recover. Buffer
+each incoming split tree fits before replacing editing windows. The editor
+supplies the available space for each tab; the sidebar supplies the width
+policy. Construction uses those per-tab widths rather than reapplying the
+preferred width. A logically open sidebar may have panes only in inactive
+tabs. Rollback uses the same restore path and reports captured buffers it
+cannot recover. Buffer
 protection covers wipe-on-hide buffers, including those created by callbacks
 during teardown.
 
@@ -104,8 +118,12 @@ file and atomic rename. It rejects legacy-only records and mixed-format
 directories. Create writes the initial snapshot before publishing metadata
 under the creation lock; failure cleanup can only remove an empty directory.
 Load prefers a live view. Otherwise it materializes the snapshot already
-validated before editor mutation. The editor applies either view without
-resolving a session ID or reopening the snapshot file.
+validated before editor mutation. Each validation still reads the snapshot
+safely from disk. Within one load, storage can reuse the parsed record only if
+the target, file identity, and freshly read bytes all match. Restore availability
+is checked separately. Storage does not carry parsed records across transitions
+or use them for snapshot replacement. The editor applies
+either view without resolving a session ID or reopening the snapshot file.
 
 Input cancellation trusts Neovim's `vim.on_key` typed argument: non-typed plugin
 feedkeys do not cancel, but APIs that inject typed input are indistinguishable
@@ -139,6 +157,11 @@ client attached. It replays the same capture on window-width changes and
 verifies or reconnects the client before resuming input. Agent discovery and
 focus resolve the scrollback buffer to that live client. Only the live client
 participates in tmux sizing.
+
+Terminal layout reconciliation and snapshot rollback share a pristine-buffer
+check, not ownership or deletion policy. A failure to remove an unused
+placeholder after attachment is a cleanup diagnostic; the live attachment
+stays in place.
 Live captures keep managed buffers. Disk snapshots store a logical terminal ID
 for a view owned by the session, not a job handle, title or launcher command.
 After commit, reconciliation attaches the matching running tmux terminal to its

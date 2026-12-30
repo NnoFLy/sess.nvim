@@ -59,17 +59,46 @@ vim.cmd("tabprevious")
 
 local view = editor.capture()
 local restore = editor.restore
+local delete_buffer = vim.api.nvim_buf_delete
+local cleanup_failures = 0
 editor.restore = function(target, rollback)
-    local diagnostics = restore(target, rollback)
     if not rollback then
+        restore(target, rollback)
         error("injected transition failure")
+    end
+    vim.api.nvim_buf_delete = function(buf, opts)
+        assert(next(opts) == nil)
+        assert(vim.api.nvim_buf_get_name(buf) == "" and #vim.fn.win_findbuf(buf) == 0)
+        cleanup_failures = cleanup_failures + 1
+        error("injected temporary buffer cleanup failure")
+    end
+    local called, diagnostics = pcall(restore, target, rollback)
+    vim.api.nvim_buf_delete = delete_buffer
+    if not called then
+        error(diagnostics)
     end
     return diagnostics
 end
 
+local before_commit = api.state.prev()
+local loads = 0
+local watch = vim.api.nvim_create_autocmd("User", {
+    pattern = "SessLoaded",
+    callback = function()
+        loads = loads + 1
+    end,
+})
 ok, err = api.session.load(b)
+vim.api.nvim_del_autocmd(watch)
 editor.restore = restore
-assert(not ok and err:match("injected transition failure"))
+fixture.equal(1, cleanup_failures)
+local initiating = err and err:find("injected transition failure", 1, true)
+local cleanup = err and err:find("failed to remove temporary restore buffer", 1, true)
+assert(not ok and initiating and cleanup and initiating < cleanup, tostring(err))
+assert(err:find("injected temporary buffer cleanup failure", 1, true), err)
+assert(not err:find("rollback failed", 1, true), err)
+fixture.equal(0, loads)
+fixture.equal(before_commit, api.state.prev())
 fixture.equal(a.id, api.state.current().id)
 
 local restored = editor.capture()

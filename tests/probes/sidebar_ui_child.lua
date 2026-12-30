@@ -2,6 +2,9 @@
 local api = vim.api
 local root = vim.env.SIDEBAR_PROBE_ROOT
 local sample_kind = vim.env.SIDEBAR_PROBE_KIND
+local measure = dofile(vim.env.SIDEBAR_PROBE_DIR .. "/sidebar_ui_measure.lua")
+local fixture_name = vim.env.SIDEBAR_PROBE_FIXTURE
+local fixture = assert(measure.fixtures[fixture_name])
 local sidebar_enabled = vim.env.SIDEBAR_PROBE_OPEN == "1"
 vim.opt.runtimepath:prepend(vim.env.SIDEBAR_PROBE_REPO)
 vim.opt.swapfile = false
@@ -13,8 +16,22 @@ vim.opt.ruler = false
 vim.opt.showcmd = false
 vim.opt.winbar = ""
 vim.opt.statusline = ""
+local phase, reading_probe, work_counts
+local function active_phase()
+    return not reading_probe and phase or nil
+end
+local counts_enabled = vim.env.SIDEBAR_PROBE_COUNTS == "1"
+    and sample_kind ~= "seed"
+    and sample_kind ~= "terminal"
+local ownership_counts, restore_registration
+if counts_enabled then
+    ownership_counts, restore_registration = measure.count_sidebar_winclosed(active_phase)
+end
 local sess = require("sess.api")
 local sidebar = require("sess.ui.sidebar")
+if restore_registration then
+    restore_registration()
+end
 local editor = require("sess.editor")
 require("sess.ui.command").setup()
 assert(require("sess").setup({
@@ -34,7 +51,7 @@ assert(require("sess").setup({
 }))
 
 local ids = { a = "probe-a", b = "probe-b" }
-local function snapshot()
+local function snapshot(include_footprint)
     local win = api.nvim_get_current_win()
     local panes = {}
     for _, candidate in ipairs(api.nvim_list_wins()) do
@@ -50,7 +67,7 @@ local function snapshot()
             }
         end
     end
-    return {
+    local state = {
         panes = panes,
         tabs = api.nvim_list_tabpages(),
         per_tab_sidebar = type(editor.is_sidebar_window) == "function",
@@ -62,16 +79,47 @@ local function snapshot()
         id = (sess.state.current() or {}).id,
         line = api.nvim_get_current_line(),
     }
+    if include_footprint then
+        local dir = root .. "/" .. (state.id == ids.a and "a" or "b") .. "/"
+        local wins = api.nvim_list_wins()
+        local footprint = {
+            tabs = #state.tabs,
+            editing_windows = #wins - #panes,
+            visible_terminals = 0,
+            listed_fixture_files = 0,
+        }
+        for _, candidate in ipairs(wins) do
+            if vim.bo[api.nvim_win_get_buf(candidate)].buftype == "terminal" then
+                footprint.visible_terminals = footprint.visible_terminals + 1
+            end
+        end
+        local bufs = api.nvim_list_bufs()
+        footprint.lua_buffer_list_entries = #bufs
+        for _, buf in ipairs(bufs) do
+            if vim.bo[buf].buflisted and vim.startswith(api.nvim_buf_get_name(buf), dir) then
+                footprint.listed_fixture_files = footprint.listed_fixture_files + 1
+            end
+        end
+        state.footprint = footprint
+    end
+    return state
 end
 
 local events, start, action, result = {}, nil, nil, nil
-local pending_refresh = 0
+local pending_refresh, first_scheduled_turn = 0, false
 local pane_ids = {}
 local function mark(name, detail)
     if start then
-        local state = snapshot()
-        for _, pane in ipairs(state.panes) do
-            pane_ids[pane.win] = true
+        local state
+        if fixture_name == "small" or name == "input" or name == "input-return" then
+            -- Full per-event snapshots are useful for strict correctness, but
+            -- would themselves traverse dozens of windows per autocmd at scale.
+            reading_probe = true
+            state = snapshot()
+            reading_probe = false
+            for _, pane in ipairs(state.panes) do
+                pane_ids[pane.win] = true
+            end
         end
         events[#events + 1] =
             { ms = (vim.uv.hrtime() - start) / 1e6, name = name, detail = detail, state = state }
@@ -102,6 +150,9 @@ if structured then
     wrap(codec, "materialize", "materialize")
 end
 local storage = require("sess.storage")
+if counts_enabled then
+    work_counts = measure.count_work(active_phase, storage, ownership_counts)
+end
 local replace_snapshot = storage.replace_snapshot
 storage.replace_snapshot = function(...)
     if start and action == "save_failure" then
@@ -211,6 +262,7 @@ local function seed()
         )
         assert(sess.session.create(dir, { name = "SIDEBAR_" .. upper, id = ids[label] }))
         edit(label)
+        measure.seed(fixture, dir)
         if label == "b" and vim.env.SIDEBAR_PROBE_SEED_KIND == "rapid" then
             local selected = api.nvim_get_current_tabpage()
             api.nvim_open_win(api.nvim_create_buf(true, false), false, { split = "right", win = 0 })
@@ -230,8 +282,14 @@ function _G.sidebar_probe_prepare()
         return snapshot()
     end
     assert(sess.session.load(ids.a))
+    if fixture.terminals then
+        measure.start_terminals(fixture)
+    end
     if sample_kind == "warm" or sample_kind == "rapid" or sample_kind == "sidebar_action" then
         assert(sess.session.load(ids.b))
+        if fixture.terminals then
+            measure.start_terminals(fixture)
+        end
         assert(sess.session.load(ids.a))
         assert(require("sess.state").get_view(ids.b), "warm target has no live view")
     else
@@ -398,6 +456,7 @@ end
 
 vim.keymap.set("n", "<F6>", function()
     start = vim.uv.hrtime()
+    phase = "foreground"
     mark("input")
     if action == "negative" then
         assert(sidebar.close())
@@ -431,8 +490,10 @@ vim.keymap.set("n", "<F6>", function()
         result = { ok = ok, error = err }
     end
     mark("input-return")
+    phase = "post_foreground"
     vim.rpcnotify(api.nvim_list_uis()[1].chan, "sidebar_probe_action_returned")
     vim.schedule(function()
+        first_scheduled_turn = true
         mark("first-scheduled-turn")
     end)
 end)
@@ -441,15 +502,24 @@ function _G.sidebar_probe_action(value)
     action = value
 end
 
-function _G.sidebar_probe_read()
+function _G.sidebar_probe_stop_counting()
+    phase = nil
+end
+
+function _G.sidebar_probe_read(include_footprint)
     local elapsed = start and (vim.uv.hrtime() - start) / 1e6 or nil
+    reading_probe = true
+    local state = snapshot(include_footprint)
+    reading_probe = false
     return {
         trace = events,
         result = result,
         native_snapshot_path = native_snapshot_path,
         structured = structured,
-        state = snapshot(),
+        state = state,
+        work_counts = work_counts,
         elapsed = elapsed,
         pending_refresh = pending_refresh,
+        first_scheduled_turn = first_scheduled_turn,
     }
 end

@@ -50,6 +50,7 @@ local state = {
     refreshing = false,
     pending_action = nil,
     instance = nil,
+    initial_workloads_pending = false,
     refresh_token = nil,
     switch_refresh = nil,
     switch_focus = nil,
@@ -157,7 +158,7 @@ local function render_window(new_window)
     if win or not new_window then
         return win
     end
-    -- A background open can start in a tab with no room for a view.
+    -- An open can start in a tab with no room for a view.
     for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
         win = attached_window(tab)
         if win then
@@ -915,17 +916,13 @@ local function session_tabs(session, current)
             }, buf)
         end
     else
-        local view = runtime.get_view(session.id)
-        for number, tab in ipairs(view and view.tabs or {}) do
-            local win = editor.view_tab_editing_window(tab)
-            local window = tab.windows[win]
-            local buf = window and window.buf
+        for number, tab in ipairs(runtime.get_view_tab_summaries(session.id)) do
             add_tab({
                 number = number,
                 view_tab_id = tab.id,
                 name = tab.name,
-                winid = win,
-            }, buf)
+                winid = tab.winid,
+            }, tab.bufnr)
         end
     end
     return tabs
@@ -1350,6 +1347,11 @@ request_refresh = function(options)
     if not M.is_open() or state.refreshing or editor.is_transient_ui_suspended() then
         return false
     end
+    local initial_workloads = state.initial_workloads_pending
+    if initial_workloads then
+        -- The first refresh may have been blocked by a tab without a pane.
+        options = vim.tbl_extend("force", options or {}, { workloads = true, marks = true })
+    end
     state.refreshing = true
     local token, instance = {}, state.instance
     state.refresh_token = token
@@ -1386,6 +1388,9 @@ request_refresh = function(options)
                 commit(snapshot, false, false, alive, captured_targets or {})
             if alive() then
                 if rendered then
+                    if initial_workloads then
+                        state.initial_workloads_pending = false
+                    end
                     notify_refresh_diagnostics(
                         snapshot.diagnostics,
                         nil,
@@ -1433,6 +1438,17 @@ request_refresh = function(options)
         state.cancel_task = type(cancel_or_err) == "function" and cancel_or_err or nil
     end
     return true
+end
+
+local function refresh_initial_workloads()
+    if
+        state.initial_workloads_pending
+        and not state.cleanup_in_progress
+        and not state.pending_action
+        and state.switch_refresh ~= state.instance
+    then
+        request_refresh()
+    end
 end
 
 local function preferred_split_width()
@@ -1494,6 +1510,7 @@ end
 local function finish_close()
     state.open = false
     state.instance, state.pending_action = nil, nil
+    state.initial_workloads_pending = false
     stop_polling()
     tabline.redraw_labels()
 end
@@ -2556,7 +2573,11 @@ function M.open(enter)
             return false, "sidebar is disabled"
         end
         if state.open then
-            return prepare_tabs()
+            local prepared, err = prepare_tabs()
+            if prepared then
+                refresh_initial_workloads()
+            end
+            return prepared, err
         end
         local snapshot_ok, snapshot = pcall(api().active.initial_snapshot)
         if not snapshot_ok then
@@ -2569,7 +2590,7 @@ function M.open(enter)
         state.open = true
         local prepared, err = prepare_tabs()
         local win = attached_window()
-        if not prepared or not (win or (enter == false and render_window(true))) then
+        if not prepared or not render_window(true) then
             local closed, close_err = close_sidebar()
             return false,
                 (err or "sidebar has no editing window") .. (closed and "" or ("; " .. close_err))
@@ -2584,7 +2605,7 @@ function M.open(enter)
             close_sidebar()
             return false, render_err
         end
-        if enter ~= false then
+        if enter ~= false and win then
             local focused, focus_err = pcall(vim.api.nvim_set_current_win, win)
             if not focused then
                 local closed, close_err = close_sidebar()
@@ -2593,7 +2614,11 @@ function M.open(enter)
         end
         state.was_opened = true
         start_polling()
-        request_refresh({ workloads = true })
+        if M.is_open() then
+            request_refresh({ workloads = true })
+        else
+            state.initial_workloads_pending = true
+        end
         queue_git_refresh()
         return true
     end)
@@ -2938,6 +2963,7 @@ vim.api.nvim_create_autocmd({ "WinEnter", "TabEnter", "BufWinEnter" }, {
             else
                 sync_attention(true)
             end
+            refresh_initial_workloads()
         end
     end,
 })
@@ -3100,6 +3126,7 @@ vim.api.nvim_create_autocmd({ "VimResized", "WinResized" }, {
             if not prepared then
                 report_error(err)
             end
+            refresh_initial_workloads()
         end
         if M.is_open() then
             capture_width()

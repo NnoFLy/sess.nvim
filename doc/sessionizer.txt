@@ -64,7 +64,7 @@ use the defaults below. Unknown options are rejected.
         },
         terminal_icons = true,
         terminal_follow_cwd = false,
-        tabline = { enabled = true, show_agent_status = true, status_style = "full" },
+        tabline = { enabled = true, show_agent_status = false, status_style = "full" },
         notifications = {
             enabled = true,
             done = true,
@@ -157,18 +157,22 @@ record leaves the editor alone. An unreadable, malformed, incompatible or
 wrong-anchor record is reported without repair or fallback.
 
 Sess resolves recorded IDs through the catalog and checks each member's
-metadata, directory and snapshot. It loads the recorded current session
+metadata, directory and snapshot. If there is no live view, it also checks
+whether the snapshot can be restored, including its tab- and window-local
+directories. It loads the recorded current session
 last (or the first usable session if current is absent or unusable), while
 keeping active membership in recorded order. Failed members are reported;
 other successful loads stay committed. If the selected load fails during
 execution, Sess tries to select the first successfully restored member. A
 different, usable previous session is restored for |:Sess-last|, including
-when that previous session is saved but inactive.
+when that previous session is saved but inactive. An unusable previous
+session is reported and skipped without changing its saved record.
 
 Each transition uses the ordinary lifecycle and one shared mutation guard,
 including before hooks, outgoing saves, commit, after hooks and User events.
 Failures roll back reversible editor changes where possible, not arbitrary
-snapshot or autocommand effects. Sess protects buffer lifetimes and disables
+snapshot or autocommand effects. Rollback failures and cleanup diagnostics
+follow the initiating error. Sess protects buffer lifetimes and disables
 autowrite during replay. After hooks and event subscribers see committed
 state; their warnings do not make a restore incomplete. A failed lookup or
 incomplete restore prevents exit publication for that run, with a message
@@ -322,10 +326,11 @@ Commands                                                     *sess-commands*
 
 :Sess last                                                   *:Sess-last*
     Go back to the previous session. This can be the selection remembered
-    by the restored workspace. If there is no previous selection, use the most
-    recently used saved session other than the current one. After unloading
-    or deleting the current session, Sess reports "no previous session"
-    until you switch again or restart Neovim.
+    by the restored workspace. If there is no previous selection, use the
+    most recently used usable saved session other than the current one. Sess
+    reports any unusable sessions it skips. After unloading or deleting the
+    current session, Sess reports "no previous session" until you switch
+    again or restart Neovim.
 
 :Sess next                                                   *:Sess-next*
 :Sess prev                                                   *:Sess-prev*
@@ -621,8 +626,10 @@ A clean exit saves changed width and visibility in sidebar.json under
 store_path, independently of auto_save and auto_resume. Sess reports and
 skips invalid settings records.
 
-Tab labels use a custom name, the agent name and status if present, or the
-editing window's buffer label. Use rr to name a tab in the current session.
+Tab labels use a custom name, the agent name if present, or the editing
+window's buffer label. The sidebar shows status on agent rows and tabs
+associated with an agent. For ordinary terminals, use Inspect to see the
+status or exit result. Use rr to name a tab in the current session.
 The name follows the layout on switches and persists for tabs included in
 snapshots, including tabs containing only managed terminal or history
 views. See also |sess-tabline|.
@@ -705,16 +712,22 @@ apply. Scratch buffers, terminal jobs and buffers with a destructive
 
 An open sidebar uses one shared buffer and a native split at the outer edge
 of each editing tab with room for it. Opening it prepares existing inactive
-tabs as well as the current tab. New tabs get their own split. Sess prepares
+tabs even when the current tab cannot show a split. The sidebar stays open if
+an inactive tab was prepared, and can appear in the current tab when space
+becomes available. Focusing it still requires a pane in the current tab.
+New tabs get their own split. Sess prepares
 its terminal tabs before starting the terminal, and prepares restored tabs
-before placing their editing windows. Switching between prepared tabs does
-not move a split, take editing focus, or resize a terminal. A manual resize
-sets the preferred sidebar width, subject to the room in each tab. Sess
+before placing their editing windows. Sess does not move a split, take
+editing focus, or resize a terminal when switching between prepared tabs.
+Neovim's own window preferences, such as 'winwidth', still apply. A manual
+resize sets the preferred sidebar width, subject to the room in each tab. Sess
 carries the sidebar cursor and scroll position across tabs where possible.
 
 When replacing an editing layout, Sess keeps the sidebar split in the
-reused tab when the incoming layout has room. Otherwise that tab has no
-sidebar split, but the sidebar stays open in eligible tabs. Sess excludes
+reused tab when the incoming layout has room. Both the reused tab and newly
+created tabs can use a narrower split if their editing layout needs more
+space. Where even a narrower split won't fit, the tab has no sidebar split,
+but the sidebar stays open in eligible tabs. Sess excludes
 all sidebar views and temporary help from live layouts and disk snapshots.
 Explicitly closing a sidebar split closes the sidebar everywhere, and it
 stays closed across session switches. Closing a tab, including via
@@ -731,9 +744,9 @@ have a native tabline, Sess decorates it instead. Both can place ACTIVE
 SESSIONS above the sidebar. To disable the tab list and the decoration: >lua
         require("sess").setup({ tabline = { enabled = false } })
 <
-Both tabline.enabled and tabline.show_agent_status default to true and must
-be booleans. Unknown keys (including ui) fail setup before it changes
-editor options, storage or mappings. enabled = false leaves 'tabline' and
+tabline.enabled defaults to true; tabline.show_agent_status defaults to
+false. Both must be booleans. Unknown keys (including ui) fail setup before
+it changes editor options, storage or mappings. enabled = false leaves 'tabline' and
 'showtabline' alone. Sess never changes 'showtabline':
 
   0   No tabline. The sidebar keeps its own heading.
@@ -745,9 +758,8 @@ Built-in labels ~
 
 Each tab shows its number and escaped name, with a native click target and
 a highlight on the selected tab. A custom name wins over the buffer or
-agent name but keeps the agent status. Set tabline.show_agent_status = false
-to hide that status without hiding the names. tabline.status_style controls
-how the built-in tabline shows status:
+agent name. Set tabline.show_agent_status = true to show agent status even
+on named tabs. tabline.status_style controls how that status is shown:
 
   full        Show the symbol and label (default).
   compact     Show only the symbol.
@@ -759,8 +771,7 @@ how the built-in tabline shows status:
 
 These options do not change another provider's labels or apply the built-in
 width rules to it. The built-in tabline and sidebar use the same agent
-name and status for a tab, including when you're browsing a live terminal's
-scrollback. Sess updates visible tabline labels even before a session
+name for a tab, including when you're browsing a live terminal's scrollback. Sess updates visible tabline labels even before a session
 attaches. It spreads terminal checks across refreshes, so background labels
 can take longer to update with many terminals open.
 
@@ -1259,8 +1270,8 @@ the last window deletes the terminal buffer without quitting Neovim. Tmux
 keeps the result and history of explicit commands and resumed agent panes
 until removed. The default terminal list is live-only. Show completed adds
 verified retained persistent results separately; ended built-in jobs have
-no retained result. Terminal rows show icons for running (●), an idle shell
-(○), successful exit (◇), failure or signal (!), and unavailable result (?).
+no retained result. The Terminals picker shows icons for running (●), an idle
+shell (○), successful exit (◇), failure or signal (!), and unavailable result (?).
 Rows show the icon, foreground process (the shell when idle), status icon,
 then the dimmed path. Inspect shows the full workload result and view state
 (attached, detached, scrollback or history). Agent rows use an agent icon in
@@ -1558,14 +1569,16 @@ api.session.load(target?, opts?)                *sess-api.session.load*
     the before hook, revalidates, saves the outgoing session, restores the
     destination and commits. Loading the current session does not save,
     run hooks or emit events. It can still reconcile persistent terminals
-    and return diagnostics.
+    and return diagnostics. A warning about unused placeholder cleanup does
+    not mean the terminal failed to attach.
 
 api.session.last(opts?)                         *sess-api.session.last*
     Load the previous session or, if none is recorded, the most recently
-    used saved session other than current. opts accepts hooks. After current
-    deletion or unload clears the selection, return false,
-    "no previous session" until a switch sets it again. Otherwise this
-    follows load(), including validation, saves, observers and diagnostics.
+    used usable saved session other than current. Skipped unusable candidates
+    are reported in diagnostics or in the error if no load succeeds. opts
+    accepts hooks. After current deletion or unload clears the selection,
+    return false, "no previous session" until a switch sets it again.
+    Otherwise this follows load(), including saves and observers.
 
 api.session.save()                              *sess-api.session.save*
     Snapshot only the current session. Any argument, including nil, fails.

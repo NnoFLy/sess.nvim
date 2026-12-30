@@ -2,7 +2,12 @@ vim.o.showtabline = 2
 pcall(function()
     vim.o.showtabline = 3
 end)
-fixture.setup()
+assert(require("sess").setup({
+    store_path = fixture.root .. "/store",
+    auto_resume = false,
+    auto_save = false,
+    tabline = { show_agent_status = true },
+}))
 
 local api = require("sess.api")
 local detector = require("sess.agent.detect")

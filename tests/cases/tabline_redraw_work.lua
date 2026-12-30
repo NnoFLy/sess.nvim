@@ -1,5 +1,10 @@
 vim.o.showtabline = 2
-fixture.setup()
+assert(require("sess").setup({
+    store_path = fixture.root .. "/store",
+    auto_resume = false,
+    auto_save = false,
+    tabline = { show_agent_status = true },
+}))
 
 local tabline = require("sess.ui.tabline")
 local editor = require("sess.editor")

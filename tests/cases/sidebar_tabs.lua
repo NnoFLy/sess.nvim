@@ -119,7 +119,8 @@ assert(terminal_job > 0)
 assert(vim.wait(1000, function()
     local _, terminal_row = row("3:  sh")
     return terminal_row
-        and terminal_row:find("●", 1, true) ~= nil
+        and not terminal_row:find("●", 1, true)
+        and not terminal_row:find("○", 1, true)
         and terminal_row:find("running", 1, true) == nil
         and terminal_row:find("attached", 1, true) == nil
 end))
@@ -128,7 +129,7 @@ fixture.equal(" ./", tabline.tab_name(terminal_tab))
 local supports_directory = vim.fn.exists("##TermRequest") == 1
 vim.fn.chansend(terminal_job, "report a different directory with the same basename\n")
 if supports_directory then
-    local line, text = wait_row("3:  sh  ●  /elsewhere/one")
+    local line, text = wait_row("3:  sh  /elsewhere/one")
     local ns = vim.api.nvim_get_namespaces()["sess-sidebar"]
     assert(
         vim.iter(
@@ -159,7 +160,7 @@ fixture.equal("Build %%#Demo#", tabline.label(terminal_tab))
 if supports_directory then
     local cwd = vim.fn.getcwd()
     vim.fn.chansend(terminal_job, "report\n")
-    wait_row("3: Build %#Demo#  ●  /hint dir")
+    wait_row("3: Build %#Demo#  /hint dir")
     assert(vim.wait(1000, function()
         return act("i", "3: Build %#Demo#")
     end))
@@ -171,7 +172,7 @@ if supports_directory then
 end
 rename("3: Build %#Demo#", "Build tab")
 if supports_directory then
-    wait_row("3: Build tab  ●  /hint dir")
+    wait_row("3: Build tab  /hint dir")
 end
 fixture.equal("Build tab", tabline.tab_name(terminal_tab))
 rename("3: Build tab", "")
@@ -188,8 +189,8 @@ assert(sidebar.refresh())
 local agent_label, duplicate_label = "3: 󰚩 build-agent", "4: 󰚩 build-agent"
 local _, terminal_row = wait_row(agent_label)
 local _, duplicate_row = wait_row(duplicate_label)
-assert(terminal_row:find("  ●", 1, true) and duplicate_row:find("  ●", 1, true))
-assert(not terminal_row:find("working", 1, true))
+assert(terminal_row:find("● working", 1, true))
+assert(duplicate_row:find("● working", 1, true))
 if supports_directory then
     assert(terminal_row:find("  /hint dir", 1, true) and duplicate_row:find("  /hint dir", 1, true))
 end

@@ -94,6 +94,86 @@ local function check_store()
     local original = bytes(path)
     local entries = vim.fn.readdir(parent)
 
+    local reuse = {}
+    local function rejects_reuse(expected, diagnostic)
+        local result, err, actual = storage.read_session(id, reuse)
+        fixture.equal(nil, result)
+        fixture.equal(expected, actual)
+        assert(err and err:find(diagnostic, 1, true), tostring(err))
+        fixture.equal(nil, next(reuse))
+    end
+    local parses = 0
+    local decode = vim.json.decode
+    vim.json.decode = function(content, ...)
+        if content == original then
+            parses = parses + 1
+        end
+        return decode(content, ...)
+    end
+    fixture.equal(record, assert(storage.read_session(id, reuse)))
+    fixture.equal(record, assert(storage.read_session(id, reuse)))
+    fixture.equal(1, parses)
+    local replacement = parent .. "/replacement"
+    write(replacement, original)
+    assert(uv.fs_rename(replacement, path))
+    fixture.equal(record, assert(storage.read_session(id, reuse)))
+    fixture.equal(2, parses) -- Identical bytes but a different inode.
+    vim.json.decode = decode
+
+    local duplicate = '{"version":1,"vers\\u0069on":1}'
+    write(path, duplicate .. string.rep(" ", #original - #duplicate))
+    fixture.equal(#original, #bytes(path))
+    rejects_reuse("invalid", "duplicate")
+    write(path, original)
+
+    fixture.equal(record, assert(storage.read_session(id, reuse)))
+    write(legacy, script)
+    rejects_reuse("ambiguous", "both session.json and session.vim exist")
+    assert(uv.fs_unlink(legacy))
+
+    fixture.equal(record, assert(storage.read_session(id, reuse)))
+    local file_stats = 0
+    inject("fs_fstat", function(fstat, fd)
+        local stat, err, code = fstat(fd)
+        if stat and stat.type == "file" then
+            file_stats = file_stats + 1
+            if file_stats == 2 then
+                stat.mtime.sec = stat.mtime.sec + 1
+            end
+        end
+        return stat, err, code
+    end, function()
+        rejects_reuse("unavailable", "file changed while reading")
+    end)
+    fixture.equal(2, file_stats)
+
+    fixture.equal(record, assert(storage.read_session(id, reuse)))
+    local parent_fd
+    inject("fs_open", function(open, file, ...)
+        parent_fd = tonumber(file:match("/fd/(%d+)/session%.json$")) or parent_fd
+        return open(file, ...)
+    end, function()
+        inject("fs_close", function(close, fd)
+            if fd == parent_fd then
+                return nil, "injected read parent close failure"
+            end
+            return close(fd)
+        end, function()
+            local result, err, actual = storage.read_session(id, reuse)
+            if parent_fd then
+                fixture.equal(nil, result)
+                fixture.equal("unavailable", actual)
+                assert(err and err:find("injected read parent close failure", 1, true), err)
+                fixture.equal(nil, next(reuse))
+            else
+                fixture.equal(record, result) -- Fallback uses a directory path, not a handle.
+            end
+        end)
+    end)
+    if parent_fd then
+        assert(storage.init(storage.root())) -- Retry release of the retained directory descriptor.
+    end
+
     local function rejects_save(diagnostic)
         local ok, err = storage.replace_snapshot(id, updated)
         assert(not ok and err and err:find(diagnostic, 1, true), tostring(err))

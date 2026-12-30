@@ -8,8 +8,9 @@ function M.change(action)
     local original = editor.capture()
     local ok, result = editor.protected(action)
     if not ok then
+        local diagnostics
         local restored, restore_err = editor.protected(function()
-            editor.restore(original, true)
+            diagnostics = editor.restore(original, true)
             local missing = {}
             for buf in pairs(original.buffers) do
                 if not vim.api.nvim_buf_is_valid(buf) then
@@ -22,9 +23,14 @@ function M.change(action)
             end
         end)
 
-        return false,
-            tostring(result)
-                .. (restored and "" or ("; rollback failed: " .. tostring(restore_err)))
+        local errors = { tostring(result) }
+        if not restored then
+            errors[#errors + 1] = "rollback failed: " .. tostring(restore_err)
+        end
+        for _, diagnostic in ipairs(diagnostics or {}) do
+            errors[#errors + 1] = "rollback: " .. diagnostic
+        end
+        return false, table.concat(errors, "; ")
     end
 
     return true, nil, result

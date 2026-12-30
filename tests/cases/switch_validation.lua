@@ -9,9 +9,9 @@ end
 
 local read_session = storage.read_session
 local checks = {}
-storage.read_session = function(id)
+storage.read_session = function(id, ...)
     checks[#checks + 1] = id
-    return read_session(id)
+    return read_session(id, ...)
 end
 assert(require("sess").next_session())
 fixture.equal({ "alpha", "alpha" }, checks)
@@ -95,11 +95,105 @@ rejects_cold(ambiguous, "duplicate file identity")
 ambiguous.buffers[2].path = fixture.root .. "/./file"
 rejects_cold(ambiguous, "duplicate file path")
 
--- A successful cold switch can consume the final validated read directly.
+-- An unchanged record still needs a fresh cold availability check after observers.
+local scoped = vim.deepcopy(snapshot)
+local scoped_cwd = fixture.directory("window cwd")
+scoped.tabs[1].windows[1].cwd = scoped_cwd
+fixture.equal(0, vim.fn.writefile({ vim.json.encode(scoped) }, path))
+vim.api.nvim_create_autocmd("User", {
+    pattern = "SessSaved",
+    once = true,
+    callback = function()
+        fixture.equal(0, vim.fn.delete(scoped_cwd, "d"))
+    end,
+})
+checks = {}
+ok, err = api.session.load("bravo")
+assert(
+    not ok and err:find("session snapshot directory does not exist: " .. scoped_cwd, 1, true),
+    err
+)
+fixture.equal(2, saves)
+fixture.equal({ "bravo", "bravo" }, checks)
+assert_unchanged()
+
+-- Read at every barrier, but parse unchanged target bytes only once per switch.
+-- An aborted transition must not seed reuse for the next transition.
 remove_snapshot()
 assert(storage.replace_snapshot("bravo", snapshot))
+local file = assert(io.open(path, "rb"))
+local target_bytes = assert(file:read("*a"))
+assert(file:close())
+local trace = {}
+local read, decode = vim.uv.fs_read, vim.json.decode
+vim.uv.fs_read = function(...)
+    local content, read_err, code = read(...)
+    if content == target_bytes then
+        trace[#trace + 1] = "read"
+    end
+    return content, read_err, code
+end
+vim.json.decode = function(content, ...)
+    if content == target_bytes then
+        trace[#trace + 1] = "decode"
+    end
+    return decode(content, ...)
+end
+vim.api.nvim_create_autocmd("User", {
+    pattern = "SessSaved",
+    callback = function()
+        trace[#trace + 1] = "save"
+    end,
+})
+ok, err = api.session.load("bravo", {
+    hooks = {
+        before_transition = function()
+            error("reject switch")
+        end,
+    },
+})
+assert(not ok and err:find("reject switch", 1, true), err)
+fixture.equal({ "read", "decode" }, trace)
+assert_unchanged()
+
+trace, checks = {}, {}
+assert(api.session.load("bravo", {
+    hooks = {
+        before_transition = function()
+            trace[#trace + 1] = "hook"
+        end,
+    },
+}))
+fixture.equal({ "bravo", "bravo", "bravo" }, checks)
+fixture.equal({ "read", "decode", "hook", "read", "save", "read" }, trace)
+fixture.equal(1, restores)
+fixture.equal("bravo", api.state.current().id)
+
+trace, checks = {}, {}
+assert(api.session.load("bravo"))
+fixture.equal({}, checks)
+fixture.equal({}, trace)
+vim.uv.fs_read, vim.json.decode = read, decode
+
+-- A save observer can change the final cold layout without changing file size
+-- or inode. Use the replacement instead of the earlier validated record.
+assert(api.session.load("alpha"))
+require("sess.state").set_view("bravo", nil)
+local named = vim.deepcopy(snapshot)
+named.tabs[1].name = "before"
+local before = vim.json.encode(named)
+local after, matches = before:gsub('"name":"before"', '"name":"after!"')
+fixture.equal(1, matches)
+fixture.equal(#before, #after)
+fixture.equal(0, vim.fn.writefile({ before }, path, "b"))
+vim.api.nvim_create_autocmd("User", {
+    pattern = "SessSaved",
+    once = true,
+    callback = function()
+        fixture.equal(0, vim.fn.writefile({ after }, path, "b"))
+    end,
+})
 checks = {}
 assert(api.session.load("bravo"))
 fixture.equal({ "bravo", "bravo" }, checks)
-fixture.equal(1, restores)
-fixture.equal("bravo", api.state.current().id)
+fixture.equal("after!", editor.capture().tabs[1].name)

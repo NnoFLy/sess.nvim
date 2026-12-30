@@ -140,7 +140,7 @@ local ok, err = xpcall(function()
             :find(text, 1, plain ~= false)
     end
     assert(vim.wait(1000, function()
-        return sidebar_has(" [^\n]+  ●", false)
+        return sidebar_has(" [^\n]+", false)
     end))
     local job = vim.b[live].terminal_job_id
     local directory_observed = false
@@ -160,7 +160,7 @@ local ok, err = xpcall(function()
     fixture.equal(" ./work|%%", tabline.label(live_tab))
     vim.fn.chansend(job, vim.uv.os_homedir() .. "\r")
     assert(vim.wait(2000, function()
-        return sidebar_has(" [^\n]+  ●  ~", false)
+        return sidebar_has(" [^\n]+  ~", false)
     end))
     fixture.equal(" ~", tabline.tab_name(live_tab))
     vim.fn.chansend(job, outside .. "\r")

@@ -2,6 +2,7 @@ local M = {}
 
 local tab_name = require("sess.tab_name")
 local terminal_views = require("sess.terminal.views")
+local view_tab = require("sess.view_tab")
 
 local parking
 local buffer_protectors = {}
@@ -338,8 +339,7 @@ local function prune_layout(node)
 end
 
 -- Axis spans include any separators *inside* the subtree. Separators between
--- siblings are not part of their weights. Measuring after pruning keeps the
--- sidebar out of the proportions even when it shares the root row.
+-- siblings are not part of their weights.
 local function span(node, axis, measure_leaf)
     if node[1] == "leaf" then
         return measure_leaf(node[2], axis)
@@ -361,18 +361,30 @@ local function geometry(win, axis)
     return start, start + size, win
 end
 
-local function capture_weights(node)
+-- Fold both axes over the pruned tree so the sidebar does not contribute to
+-- the proportions and each split leaf is measured only once.
+local function capture_weights(node, windows)
     if node[1] == "leaf" then
-        return
+        local win = node[2]
+        local pos = vim.api.nvim_win_get_position(win)
+        local saved = windows[win]
+        return pos[1], pos[2], pos[1] + saved.height, pos[2] + saved.width
     end
-    local axis = node[1] == "row" and 2 or 1
+
+    local horizontal = node[1] == "row"
     local weights = {}
+    local top, left, bottom, right
     for i, child in ipairs(node[2]) do
-        local first, last = span(child, axis, geometry)
-        weights[i] = math.max(1, last - first)
-        capture_weights(child)
+        local child_top, child_left, child_bottom, child_right = capture_weights(child, windows)
+        local size = horizontal and child_right - child_left or child_bottom - child_top
+        weights[i] = math.max(1, size)
+        top = math.min(top or child_top, child_top)
+        left = math.min(left or child_left, child_left)
+        bottom = math.max(bottom or child_bottom, child_bottom)
+        right = math.max(right or child_right, child_right)
     end
     node[3] = weights
+    return top, left, bottom, right
 end
 
 -- Capture live buffer identities, not their contents. Unnamed/terminal buffer
@@ -440,7 +452,9 @@ function M.capture()
 
         entry.id = tab
         if entry.layout then
-            capture_weights(entry.layout)
+            if entry.layout[1] ~= "leaf" then
+                capture_weights(entry.layout, entry.windows)
+            end
             table.insert(view.tabs, entry)
         end
     end
@@ -448,16 +462,7 @@ function M.capture()
     return view
 end
 
-function M.view_tab_editing_window(tab)
-    if tab.windows[tab.current] then
-        return tab.current
-    end
-    local layout = tab.layout
-    while layout[1] ~= "leaf" do
-        layout = layout[2][1]
-    end
-    return layout[2]
-end
+M.view_tab_editing_window = view_tab.editing_window
 
 -- Bare directory launches may only take over a verified empty editor.
 function M.is_empty_startup(bufhidden, parked, allow_parking)
@@ -964,6 +969,26 @@ local function verify_snapshot_buffers(buffers)
     end
 end
 
+local function focus_restored(win, sidebar, focus, target)
+    if
+        not sidebar
+        or vim.api.nvim_win_get_width(win) >= vim.o.winwidth
+        or vim.wo[win].winfixwidth
+    then
+        return focus(target)
+    end
+    -- Neovim treats 'winwidth' as a preference on entry. Don't let it steal
+    -- space from the fitted layout when restoring the saved focus.
+    vim.wo[win].winfixwidth = true
+    local ok, err = pcall(focus, target)
+    if vim.api.nvim_win_is_valid(win) then
+        vim.wo[win].winfixwidth = false
+    end
+    if not ok then
+        error(err)
+    end
+end
+
 local function restore_impl(view, rollback, options)
     local widths = options and options.sidebar_widths
     if not rollback and not widths then
@@ -1076,17 +1101,24 @@ local function restore_impl(view, rollback, options)
         vim.api.nvim_set_current_tabpage(tab.id)
         verify_panel(host, panel)
         verify_panel(tab.id, tab.panel)
-        if tab.sidebar_width then
-            local prepared, prepare_err = M.prepare_sidebar(tab.id, tab.sidebar_width)
-            if not prepared then
-                error(prepare_err)
+        local function settle_sidebar_width()
+            if tab.sidebar_width and vim.api.nvim_win_get_width(tab.panel) ~= tab.sidebar_width then
+                local prepared, prepare_err = M.prepare_sidebar(tab.id, tab.sidebar_width)
+                if not prepared then
+                    error(prepare_err)
+                end
             end
         end
+        settle_sidebar_width()
         local resized, resize_err = pcall(resize_layout, tab.source.layout, tab.mapping)
         if not resized then
             diagnostics[#diagnostics + 1] = "failed to restore window sizes: "
                 .. tostring(resize_err)
         end
+        -- Moving an editing separator can borrow space from the pane when
+        -- a saved proportion hits a minimum. Reassert the planned boundary.
+        verify_panel(tab.id, tab.panel)
+        settle_sidebar_width()
         for _, leaf in ipairs(tab.leaves) do
             local win, saved = tab.mapping[leaf], tab.source.windows[leaf]
             if
@@ -1151,7 +1183,7 @@ local function restore_impl(view, rollback, options)
         end
         local focus = tab.mapping[tab.source.current or M.view_tab_editing_window(tab.source)]
         if focus then
-            vim.api.nvim_set_current_win(focus)
+            focus_restored(focus, tab.panel, vim.api.nvim_set_current_win, focus)
             if tab.source.id == view.current then
                 selected = focus
             end
@@ -1164,14 +1196,19 @@ local function restore_impl(view, rollback, options)
         end
     end
 
-    vim.api.nvim_set_current_tabpage(host)
+    focus_restored(
+        vim.api.nvim_tabpage_get_win(host),
+        panel,
+        vim.api.nvim_set_current_tabpage,
+        host
+    )
     if selected_index and selected_index > 1 then
         vim.cmd.tabmove(selected_index)
     end
     if rollback and view.sidebar_focused and panel then
         vim.api.nvim_set_current_win(panel)
     elseif selected then
-        vim.api.nvim_set_current_win(selected)
+        focus_restored(selected, panel, vim.api.nvim_set_current_win, selected)
     end
 
     -- Applying cwd, switching tabs and setting the buffer listing can run

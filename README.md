@@ -92,11 +92,13 @@ Sess reopens the sidebar on startup only if it was saved as open and you're
 not launching Neovim with a file (existing or new). Starting with a file leaves
 that preference unchanged. You can still open it with `:Sess sidebar`.
 An open sidebar uses one shared buffer and one native split per editing tab
-with room. Opening it also prepares inactive tabs. New tabs get their own
-split; switching between prepared tabs does not move the sidebar or resize
-their editing windows. A sidebar resize sets the preferred width, but
-each tab can use a narrower width if needed. Sess carries the sidebar selection
-and scroll position between tabs when possible.
+with room. Opening it also prepares inactive tabs, so the sidebar can stay
+open even if the current tab cannot show it. It appears there once the tab has
+room. Sess does not move the sidebar or resize editing windows when you
+switch between prepared tabs. Neovim's own window preferences still apply.
+Resizing the sidebar sets its preferred width, but Sess fits each restored tab
+independently. Sess preserves the sidebar selection and scroll position across
+tabs when possible.
 
 Closing a sidebar split closes the sidebar everywhere and keeps it closed across
 session switches. Closing a tab removes only its own view. The sidebar does not
@@ -112,7 +114,8 @@ From an editing window, `:Sess next` and `:Sess prev` switch sessions in sidebar
 order, even with the sidebar closed. With the sidebar focused, they move the
 selection instead. Use `:Sess move up` and `:Sess move down` to change the order.
 
-The built-in tabline shows tab names and agent status. Press `rr` on one of
+The sidebar shows status on agent rows and their associated tabs.
+The built-in tabline shows tab names without status by default. Press `rr` on one of
 the current session's tab rows in the sidebar to name it. If you already have
 a native tabline, Sess can add the sidebar heading to it without changing your
 tab labels. Set `terminal_icons = false` for text labels instead of Nerd Font
@@ -133,11 +136,11 @@ Choose `tabline.status_style` for the built-in tabline:
 | `attention` | Blockers and displayed completions only |
 | `auto` | Try full labels, then symbols. In less space, keep attention markers before shortening tab names. |
 
-These styles do not change an existing tabline provider. Hide agent status in
-the built-in tabline:
+These styles do not change an existing tabline provider. To show agent status
+in the built-in tabline:
 
 ```lua
-require("sess").setup({ tabline = { show_agent_status = false } })
+require("sess").setup({ tabline = { show_agent_status = true } })
 ```
 
 Leave your tabline alone:
@@ -188,9 +191,10 @@ On a first launch, Sess loads the exact directory's saved session or creates
 one after a clean catalog lookup. It only takes over an empty editor or a
 verified directory placeholder, never a custom explorer or user buffer.
 Unloading all sessions remembers an empty workspace, so the next launch
-leaves the editor alone. Missing or failing members are reported; any
-successful loads stay active, but an incomplete restore doesn't replace the
-workspace at exit.
+leaves the editor alone. Sess reports missing or unusable members and previous
+selections, including saved layouts with missing tab- or window-local directories
+when no live view is available. Successful loads stay active, but an incomplete
+restore doesn't replace the workspace at exit.
 
 Workspaces remember membership, order, and current and previous selections.
 They share the same saved sessions and latest snapshots; they don't isolate
@@ -275,7 +279,7 @@ require("sess").setup({
     marks = { enabled = true, keymaps = { prefix = "<C-q>", set_prefix = "<C-q><C-b>" } },
     terminal_icons = true,
     terminal_follow_cwd = false,
-    tabline = { enabled = true, show_agent_status = true, status_style = "full" },
+    tabline = { enabled = true, show_agent_status = false, status_style = "full" },
     notifications = {
         enabled = true,
         done = true,
@@ -307,7 +311,7 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess create [path]` | Create or open a session for a directory. |
 | `:Sess load [name/id/path/@mark]` | Open a saved session, or create one for an existing directory. |
 | `:Sess save` | Save the current session snapshot. |
-| `:Sess last` | Return to the previous or most recently used session. |
+| `:Sess last` | Return to the previous session or, if none is recorded, the most recently used usable saved session. |
 | `:Sess unload [target]` | Close resources owned only by that session. |
 | `:Sess delete [target]` | Move a saved session to trash. |
 | `:Sess delete-all` | Confirm and move all saved sessions, including pinned ones, to trash. |
@@ -408,7 +412,7 @@ it fits. The preview and picker help
 (`?` by default) show the full reported path separately from the session root.
 Press `<C-r>` to refresh the selected terminal's path. The sidebar's tab view
 shows the path when it fits, even alongside a foreground program label.
-Paths are dimmed so the process and status stay easy to scan.
+Sess dims paths so the foreground program label stays easy to scan.
 
 For persistent terminals, tmux reports the pane's local working directory,
 which may belong to a foreground program. Built-in `:terminal` buffers show
@@ -444,10 +448,10 @@ honors the picker's command, session and path filters. In the sidebar, `<C-g>`
 shows or hides completed results for the selected session; they are listed
 separately from live tabs and agents. A result can be `exit 0`, a nonzero exit, a signal,
 or `completed (result unavailable)`. An unavailable result does not mean
-success. Terminal rows use status icons: `●` running, `○` idle shell,
+success. The Terminals picker uses status icons: `●` running, `○` idle shell,
 `◇` successful exit, `!` failure or signal, and `?` unavailable result.
-Agent rows also carry a robot icon. Inspect shows the full result and view
-state. An idle shell is still live. A finished agent turn does not mean its
+In the sidebar, ordinary terminals have no inline status. Inspect shows the
+full result and view state. An idle shell is still live. A finished agent turn does not mean its
 process exited.
 
 In Telescope's Terminals picker, `<C-e>` shows or hides completed results

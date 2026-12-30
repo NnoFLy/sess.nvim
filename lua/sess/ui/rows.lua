@@ -533,13 +533,6 @@ function M.workload_key(record, buf, job)
     return table.concat(parts)
 end
 
-local function workload_part(result, symbols)
-    return {
-        text = "  " .. workload_status.marker(result, symbols),
-        highlight = result.highlight,
-    }
-end
-
 local function terminal_row(entry, parent, options, depth, last)
     local proof = entry.proof or {}
     local identity = proof.identity or {}
@@ -576,8 +569,6 @@ local function terminal_row(entry, parent, options, depth, last)
     local prefix = { text = (depth > 1 and "  " or "") .. branch .. " ", omit_priority = 2 }
     local parts = { prefix, name }
     local width = options.available_width
-    local result = workload_status.parts(entry)[1]
-    parts[#parts + 1] = workload_part(result, options.symbols)
     if record.running then
         local directory = record.cwd
         if entry.kind == "builtin" and entry.buf then
@@ -625,13 +616,11 @@ local function layout_children(rows, children, options)
     local identity_width, identity_min, status_width, marker_width = 0, 0, 0, 0
     local compact =
         { symbols = options.symbols, highlights = options.highlights, style = "compact" }
-    for index, child in ipairs(children) do
+    for _, child in ipairs(children) do
         if child.agent then
-            local row = rows[#rows - #children + index]
-            child.status_options = row.terminal_entry and compact or options
             local prefix_width = display.display_width(child.prefix.text)
             local name_width = display.display_width(child.name.text)
-            local status = agent_status.parts(child.agent, child.status_options)[1]
+            local status = agent_status.parts(child.agent, options)[1]
             local marker = agent_status.parts(child.agent, compact)[1]
             identity_width = math.max(identity_width, prefix_width + name_width)
             identity_min = math.max(
@@ -657,11 +646,8 @@ local function layout_children(rows, children, options)
         local row = rows[#rows - #children + index]
         local parts = { child.prefix, child.name }
         if child.agent then
-            local status = agent_status.parts(
-                child.agent,
-                child.status_options,
-                width and width - identity_width - gap
-            )
+            local status =
+                agent_status.parts(child.agent, options, width and width - identity_width - gap)
             if #status > 0 then
                 local name_width = display.display_width(child.name.text)
                 local budget = identity_width - display.display_width(child.prefix.text)
@@ -697,23 +683,19 @@ local function layout_children(rows, children, options)
             end
         end
         local entry = row.terminal_entry
-        local result = entry and workload_status.parts(entry)[1]
-        if result and not child.agent then
-            if child.filename_directory then
-                local icon = options.symbols.terminal[workload_status.icon_kind(entry)]
-                child.name.text = ("%d: %s %s"):format(
-                    row.value.number,
-                    icon,
-                    workload_status.process_name(entry)
+        if entry and not child.agent and child.filename_directory then
+            local icon = options.symbols.terminal[workload_status.icon_kind(entry)]
+            child.name.text = ("%d: %s %s"):format(
+                row.value.number,
+                icon,
+                workload_status.process_name(entry)
+            )
+            child.directory = child.directory
+                or terminal_directory_part(
+                    child.filename_directory,
+                    options,
+                    child.filename_directory_label
                 )
-                child.directory = child.directory
-                    or terminal_directory_part(
-                        child.filename_directory,
-                        options,
-                        child.filename_directory_label
-                    )
-            end
-            parts[#parts + 1] = workload_part(result, options.symbols)
         end
         if child.directory then
             parts[#parts + 1] = child.directory

@@ -4,7 +4,7 @@ assert(require("sess").setup({
     auto_resume = false,
     auto_save = false,
     terminal_icons = false,
-    tabline = { status_style = "auto" },
+    tabline = { show_agent_status = true, status_style = "auto" },
 }))
 
 local opts = require("sess.api.opts")

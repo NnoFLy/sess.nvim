@@ -80,7 +80,8 @@ function M.run(destination, options, context, tab_id)
         selected.current = editor.view_tab_editing_window(selected)
     end
 
-    local valid, validation_err = M.validate(item)
+    local reuse = {}
+    local valid, validation_err = M.validate(item, reuse)
     if not valid then
         return false, validation_err
     end
@@ -96,7 +97,7 @@ function M.run(destination, options, context, tab_id)
             return false, err
         end
 
-        valid, validation_err = M.validate(item)
+        valid, validation_err = M.validate(item, reuse)
         if not valid then
             return false, validation_err
         end
@@ -115,7 +116,10 @@ function M.run(destination, options, context, tab_id)
         return false, err, nil, diagnostics
     end
 
-    local valid, validation_err, record = M.validate(item)
+    local record
+    valid, validation_err, record = M.validate(item, reuse)
+    -- Stop retaining the parsed record before its layout is exposed to the editor.
+    reuse = nil
     if not valid then
         return false, validation_err, nil, diagnostics
     end
@@ -176,11 +180,11 @@ function M.run(destination, options, context, tab_id)
     return observer.finish("load", item, callbacks, diagnostics)
 end
 
-function M.validate(item)
+function M.validate(item, reuse)
     if vim.fn.isdirectory(item.metadata.cwd) == 0 then
         return false, "directory does not exist: " .. item.metadata.cwd
     end
-    local record, err = storage.read_session(item.id)
+    local record, err = storage.read_session(item.id, reuse)
     if not record then
         return false, err
     end
@@ -227,7 +231,7 @@ function M.last(options, context)
     end
 
     local current_session = state.get_current_session()
-    local selected
+    local candidates = {}
     local function preferred(candidate, existing)
         if candidate.metadata.last_used_at ~= existing.metadata.last_used_at then
             return candidate.metadata.last_used_at > existing.metadata.last_used_at
@@ -244,24 +248,35 @@ function M.last(options, context)
 
     for _, item in ipairs(sessions) do
         if not current_session or item.id ~= current_session.id then
-            if not selected or preferred(item, selected) then
-                selected = item
-            end
+            candidates[#candidates + 1] = item
         end
     end
+    table.sort(candidates, preferred)
 
-    if not selected then
-        return false, "no previous session"
+    local skipped = {}
+    local failure = "no previous session"
+    for _, item in ipairs(candidates) do
+        local valid, validation_err = M.validate(item)
+        if valid then
+            local ok, load_err, loaded, load_diagnostics = M.run(item, options, context)
+            if not ok then
+                failure = load_err
+                break
+            end
+
+            local diagnostics = vim.deepcopy(catalog_diagnostics or {})
+            vim.list_extend(diagnostics, skipped)
+            vim.list_extend(diagnostics, load_diagnostics or {})
+            return true, nil, loaded, diagnostics
+        end
+        skipped[#skipped + 1] = "cannot load " .. item.id .. ": " .. tostring(validation_err)
     end
-
-    local ok, load_err, loaded, load_diagnostics = M.run(selected, options, context)
-    if not ok then
-        return false, load_err
+    if #skipped > 0 then
+        failure = (failure or "could not load previous session")
+            .. "; "
+            .. table.concat(skipped, "; ")
     end
-
-    local diagnostics = vim.deepcopy(catalog_diagnostics or {})
-    vim.list_extend(diagnostics, load_diagnostics or {})
-    return true, nil, loaded, diagnostics
+    return false, failure
 end
 
 return M
