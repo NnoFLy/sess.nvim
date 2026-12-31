@@ -1,3 +1,4 @@
+local confirm_entries = require("sess.ui.confirm_entries")
 local log = require("sess.log")
 local workload = require("sess.ui.workload_status")
 
@@ -114,30 +115,32 @@ local function confirm(action, record)
 end
 
 function M.confirm_session(request)
+    local running_entries, stopped_entries = {}, {}
+    for _, record in ipairs(request.terminals) do
+        local entries = record.running and running_entries or stopped_entries
+        entries[#entries + 1] = label(record)
+    end
+    local running_count = #running_entries
+    local entries = vim.list_extend(running_entries, stopped_entries)
+
     local name = workload.session_name(request.session) or "this session"
-    local message, choice =
-        ("Stop persistent terminal workloads and unload %s?"):format(name), "&Stop"
+    local message = ("Stop persistent terminal workloads and unload %s?\nTheir retained history is kept."):format(
+        name
+    )
+    local choice = "&Stop and unload"
     if request.operation == "delete" then
-        local running = vim.iter(request.terminals):any(function(record)
-            return record.running
-        end)
         message = ("Delete session %s?"):format(name)
-            .. "\nThis removes its persistent terminals and history. Restoring the session cannot recover them."
-        if running then
+            .. "\nThis removes its persistent terminals and history. Restoring the snapshot cannot recover removed terminal history."
+        if running_count > 0 then
             message = message .. "\nThis also ends its running workloads."
+            choice = "&Delete and stop"
         else
             choice = "&Delete"
         end
     end
-    local lines = { message }
-    for index, record in ipairs(request.terminals) do
-        if index > 10 then
-            lines[#lines + 1] = ("… and %d more"):format(#request.terminals - 10)
-            break
-        end
-        lines[#lines + 1] = label(record)
-    end
-    return vim.fn.confirm(table.concat(lines, "\n"), choice .. "\n&Cancel", 2) == 1 and "stop"
+
+    local title = ("Persistent terminals: %d (%d running)"):format(#entries, running_count)
+    return confirm_entries(message, title, entries, choice .. "\n&Cancel", 2) == 1 and "stop"
         or "cancel"
 end
 

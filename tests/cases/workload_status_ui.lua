@@ -227,3 +227,65 @@ for _, status in ipairs({ "exit 0", "exit 7", "signal 9", "completed (result una
     assert(prompt[1]:find("deadbeef  " .. status, 1, true))
 end
 equal("&Delete\n&Cancel", prompt[2])
+
+-- The compact preview surfaces live jobs even when discovery listed them last.
+local terminals = {}
+for i = 1, 11 do
+    terminals[i] = { id = ("t%07d"):format(i), running = i == 11, status = 0 }
+end
+for _, total in ipairs({ 0, 10 }) do
+    local no_truncation = vim.list_slice(terminals, 1, total)
+    equal(total, #no_truncation)
+    equal(
+        "cancel",
+        ui.confirm_session({
+            operation = "delete",
+            session = session,
+            terminals = no_truncation,
+        })
+    )
+    equal("&Delete\n&Cancel", prompt[2])
+    assert(prompt[1]:find(("Persistent terminals: %d (0 running)"):format(total), 1, true))
+end
+
+local before = vim.deepcopy(terminals)
+local step = 0
+vim.fn.confirm = function(message, buttons, default)
+    step = step + 1
+    if step == 2 then
+        equal("&Back to decision\n&Next", buttons)
+        equal(1, default)
+        assert(message:find("t0000011  running", 1, true))
+        return 2
+    elseif step == 3 then
+        equal("&Back to decision\n&Previous", buttons)
+        equal(1, default)
+        assert(message:find("t0000010  exit 0", 1, true))
+        return 0
+    end
+    equal("&Delete and stop\n&Cancel\n&Review all", buttons)
+    equal(2, default)
+    local running = assert(message:find("t0000011  running", 1, true))
+    assert(running < assert(message:find("t0000001  exit 0", 1, true)))
+    assert(not message:find("t0000010", 1, true))
+    assert(message:find("Persistent terminals: 11 (1 running)", 1, true))
+    assert(message:find("Restoring the snapshot cannot recover removed terminal history", 1, true))
+    return step == 1 and 3 or default
+end
+equal(
+    "cancel",
+    ui.confirm_session({ operation = "delete", session = session, terminals = terminals })
+)
+equal(4, step)
+equal(before, terminals)
+
+vim.fn.confirm = function(message, buttons, default)
+    equal("&Stop and unload\n&Cancel", buttons)
+    equal(2, default)
+    assert(message:find("retained history is kept", 1, true))
+    return 1
+end
+equal(
+    "stop",
+    ui.confirm_session({ operation = "unload", session = session, terminals = { terminals[11] } })
+)

@@ -96,6 +96,8 @@ end
 ok, err = api.session.unload(a.metadata.cwd)
 storage.replace_snapshot = replace_snapshot
 assert(not ok and err:match("snapshot failed"))
+assert(err:find("session remains loaded", 1, true))
+assert(err:find("No buffer files were written.", 1, true))
 fixture.equal(a.id, api.state.current().id)
 fixture.equal(2, #api.state.active())
 fixture.equal({}, observed)

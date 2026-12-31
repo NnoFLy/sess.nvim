@@ -117,3 +117,68 @@ assert(api.session.unload(live, {
 assert(not vim.api.nvim_buf_is_valid(terminal))
 assert(not vim.api.nvim_buf_is_valid(second))
 assert(vim.fn.jobwait({ job, second_job }, 3000)[1] ~= -1)
+
+-- A late confirmation must not let an unapproved edit appear before writes.
+local _, _, refresh = api.session.create(fixture.directory("refresh"))
+local refresh_path = refresh.metadata.cwd .. "/edited.txt"
+vim.fn.writefile({ "original" }, refresh_path)
+vim.cmd.edit(refresh_path)
+local refresh_buf = vim.api.nvim_get_current_buf()
+vim.api.nvim_buf_set_lines(refresh_buf, 0, -1, false, { "edited" })
+local tmux = require("sess.terminal.tmux")
+local discover = tmux.discover
+tmux.discover = function()
+    return { { id = "running", running = true } }, nil, {}
+end
+local late
+ok, err = api.session.unload(refresh, {
+    confirm = function(request)
+        if request.kind == "buffers" then
+            return "save"
+        end
+        fixture.equal("persistent_terminals", request.kind)
+        late = vim.api.nvim_create_buf(true, false)
+        vim.api.nvim_buf_set_lines(late, 0, -1, false, { "not approved" })
+        return "stop"
+    end,
+})
+tmux.discover = discover
+assert(not ok and err:match("changed during unload"))
+fixture.equal({ "original" }, vim.fn.readfile(refresh_path))
+assert(vim.bo[refresh_buf].modified and vim.bo[late].modified)
+vim.api.nvim_buf_delete(late, { force = true })
+
+-- Refreshing a noncurrent session can fail after file writes succeeded. It
+-- stays active with its buffers intact, and no teardown event is dispatched.
+local _, _, foreground = api.session.create(fixture.directory("foreground"))
+local storage = require("sess.storage")
+local snapshot = assert(storage.read_session(refresh.id))
+local replace_snapshot = storage.replace_snapshot
+storage.replace_snapshot = function(id)
+    fixture.equal(refresh.id, id)
+    return false, "injected noncurrent snapshot failure"
+end
+local unloaded = false
+vim.api.nvim_create_autocmd("User", {
+    pattern = "SessUnloaded",
+    callback = function()
+        unloaded = true
+    end,
+})
+ok, err = api.session.unload(refresh, {
+    confirm = function(request)
+        fixture.equal("buffers", request.kind)
+        return "save"
+    end,
+})
+storage.replace_snapshot = replace_snapshot
+assert(not ok, err)
+assert(err:find("session remains loaded", 1, true))
+assert(err:find("1 buffer file was written.", 1, true))
+assert(err:find("injected noncurrent snapshot failure", 1, true))
+fixture.equal(foreground.id, api.state.current().id)
+fixture.equal(2, #api.state.active())
+fixture.equal(snapshot, storage.read_session(refresh.id))
+fixture.equal({ "edited" }, vim.fn.readfile(refresh_path))
+assert(vim.api.nvim_buf_is_valid(refresh_buf) and not vim.bo[refresh_buf].modified)
+assert(not unloaded)

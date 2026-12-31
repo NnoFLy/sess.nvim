@@ -50,9 +50,11 @@ local function choices(values)
         if index == 1 then
             fixture.equal("&Save\n&Discard\n&Cancel", buttons)
             fixture.equal(3, default)
+            assert(message:find("Unsaved buffers: 2", 1, true))
         else
-            fixture.equal("&Stop\n&Cancel", buttons)
+            fixture.equal("&Stop and unload\n&Cancel", buttons)
             fixture.equal(2, default)
+            assert(message:find("Running terminal jobs: 1", 1, true))
         end
         -- No write, snapshot or job stop before all confirmations are gathered.
         intact()
@@ -150,3 +152,86 @@ assert(unload_ui(b.id))
 fixture.equal(0, vim.fn.filereadable(readonly_path))
 assert(not vim.api.nvim_buf_is_valid(readonly))
 assert(vim.fn.jobwait({ job }, 3000)[1] ~= -1)
+
+local _, _, review = api.session.create(fixture.directory("review"))
+vim.fn.confirm = function()
+    error("unload with zero affected resources must not prompt")
+end
+assert(unload_ui(review.id))
+assert(api.session.load(review))
+
+local files = {}
+local function add_file(i)
+    local file = ("%s/review-%02d.txt"):format(review.metadata.cwd, i)
+    local buffer = vim.api.nvim_create_buf(true, false)
+    vim.api.nvim_buf_set_name(buffer, file)
+    vim.api.nvim_buf_set_lines(buffer, 0, -1, false, { "unsaved" })
+    files[i] = { path = file, buffer = buffer }
+end
+for i = 1, 10 do
+    add_file(i)
+end
+vim.fn.confirm = function(message, buttons, default)
+    fixture.equal("&Save\n&Discard\n&Cancel", buttons)
+    fixture.equal(3, default)
+    assert(message:find("Unsaved buffers: 10", 1, true))
+    assert(message:find(files[10].path, 1, true))
+    return default
+end
+ok, err = unload_ui(review.id)
+assert(not ok and err == "unload cancelled")
+
+add_file(11)
+vim.cmd("enew")
+terminal = vim.api.nvim_get_current_buf()
+job = vim.fn.jobstart({ "sh", "-c", "sleep 60" }, { term = true })
+assert(job > 0)
+local function check_review_intact()
+    fixture.equal(review.id, api.state.current().id)
+    for _, file in ipairs(files) do
+        assert(vim.api.nvim_buf_is_valid(file.buffer) and vim.bo[file.buffer].modified)
+        fixture.equal(0, vim.fn.filereadable(file.path))
+    end
+    assert(vim.api.nvim_buf_is_valid(terminal))
+    fixture.equal(-1, vim.fn.jobwait({ job }, 0)[1])
+end
+
+local function inspect_buffers(leave_review, decide)
+    local step = 0
+    vim.fn.confirm = function(message, buttons, default)
+        step = step + 1
+        check_review_intact()
+        if step == 1 or step == 4 then
+            fixture.equal("&Save\n&Discard\n&Cancel\n&Review all", buttons)
+            fixture.equal(3, default)
+            assert(message:find("Unsaved buffers: 11", 1, true))
+            assert(message:find("… and 1 more", 1, true))
+            assert(not message:find(files[11].path, 1, true))
+            return step == 1 and 4 or decide
+        elseif step == 2 then
+            fixture.equal("&Back to decision\n&Next", buttons)
+            fixture.equal(1, default)
+            for i = 1, 10 do
+                assert(message:find(files[i].path, 1, true))
+            end
+            return 2
+        elseif step == 3 then
+            fixture.equal("&Back to decision\n&Previous", buttons)
+            fixture.equal(1, default)
+            assert(message:find(files[11].path, 1, true))
+            return leave_review
+        end
+        fixture.equal(5, step)
+        fixture.equal("&Stop and unload\n&Cancel", buttons)
+        fixture.equal(2, default)
+        return default
+    end
+    local done, failure = unload_ui(review.id)
+    assert(not done and failure == "unload cancelled")
+    fixture.equal(decide == 1 and 5 or 4, step)
+    check_review_intact()
+end
+inspect_buffers(0, 3) -- Closing the review still requires a decision.
+inspect_buffers(1, 3) -- The explicit Cancel remains the default after review.
+inspect_buffers(1, 1) -- Even Save cannot write before the job decision.
+vim.fn.jobstop(job)

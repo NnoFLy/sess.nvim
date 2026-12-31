@@ -1,4 +1,5 @@
 local session_api = require("sess.api.session")
+local delete = require("sess.ui.session_delete")
 local log = require("sess.log")
 
 ---@param ctx Sess.CommandContext
@@ -12,14 +13,17 @@ return function(ctx)
         return false
     end
 
-    local choice = vim.fn.confirm("Delete session " .. item.metadata.name .. "?", "&Yes\n&No", 2)
-    if choice ~= 1 then
+    local plan, plan_err = delete.prepare(item)
+    if not plan then
+        log.error(plan_err)
+        return false
+    end
+    if not delete.confirm(plan) then
         return true
     end
 
-    local deleted, delete_err, _, diagnostics = session_api.delete(item, {
-        confirm = require("sess.ui.terminal").confirm_session,
-    })
+    local deleted, delete_err, removed, diagnostics = delete.execute(plan)
+    log.diagnostics(diagnostics)
     if not deleted then
         if delete_err == "delete cancelled" then
             log.info("Delete cancelled")
@@ -30,8 +34,7 @@ return function(ctx)
         return false
     end
 
-    log.diagnostics(diagnostics)
-    log.info("Session deleted: " .. item.metadata.name)
+    log.info(delete.success_message(removed))
 
     return true
 end

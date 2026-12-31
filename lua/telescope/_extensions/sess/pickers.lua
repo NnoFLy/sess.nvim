@@ -22,6 +22,7 @@ local path = require("sess.ui.path")
 local state = require("sess.api").state
 local worktree = require("sess.worktree")
 local worktree_ui = require("sess.ui.worktree")
+local snapshot = require("sess.ui.snapshot")
 
 local function add_cycle_sort_mapping(mappings, search_options)
     local cycle_sort = search_options and search_options.cycle_sort
@@ -1310,7 +1311,8 @@ local function make_picker(opts)
             end
             return
         end
-        local provider = providers.by_key[context_key()]
+        local key = context_key()
+        local provider = providers.by_key[key]
         local ok, err = provider.available(value.data)
         if not ok then
             log.error(err)
@@ -1319,15 +1321,17 @@ local function make_picker(opts)
         if not provider.keep_open then
             telescope_actions.close(buf)
         end
-        local success, failure, _, diagnostics = provider.enter(value.data)
+        local success, failure, item, diagnostics = provider.enter(value.data)
         log.diagnostics(diagnostics)
         if not success then
             log.error(failure)
+        elseif key == "trash" then
+            log.info(snapshot.restored(item))
         end
         if picker_is_alive() then
             refresh_view(current_line())
-            if success and provider.keep_open then
-                picker._sess_action_status = "Snapshot restored"
+            if success and key == "trash" then
+                picker._sess_action_status = "Snapshot restored; not loaded"
             end
         end
     end

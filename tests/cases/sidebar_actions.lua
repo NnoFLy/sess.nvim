@@ -40,11 +40,26 @@ local function cursor(line)
     vim.api.nvim_exec_autocmds("CursorMoved", { buffer = buf })
 end
 local calls = {}
-for _, name in ipairs({ "rename", "toggle_pin", "delete", "load" }) do
+for _, name in ipairs({ "rename", "toggle_pin", "load" }) do
     api.session[name] = function(id, value)
         calls[#calls + 1] = { name, id, value }
         return true, nil, nil, { "successful " .. name .. " diagnostic" }
     end
+end
+local identity = { dev = 1, ino = 2 }
+require("sess.storage").session_identity = function(id)
+    fixture.equal(one.id, id)
+    return identity
+end
+api.session.get = function(item)
+    fixture.equal(one, item)
+    return true, nil, one
+end
+api.session._delete_selected = function(item, expected, options)
+    fixture.equal(one, item)
+    fixture.equal(identity, expected)
+    calls[#calls + 1] = { "delete", item.id, options }
+    return true, nil, item, { "successful delete diagnostic" }
 end
 package.loaded["sess.ui.unload"] = function(id)
     calls[#calls + 1] = { "unload", id }

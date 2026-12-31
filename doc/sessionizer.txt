@@ -351,10 +351,12 @@ Commands                                                     *sess-commands*
     remains on disk. Unloading the current session returns to the previous
     one if available and clears |:Sess-last|.
 
-    Sess asks what to do with unsaved buffers and whether to stop live jobs
-    and persistent workloads. Cancel any prompt to stop before writes or
-    teardown. Shared buffers and unrelated jobs stay open. See |sess-buffers|
-    for the full confirmation and save rules.
+    Sess shows counts and asks what to do with unsaved buffers and whether to
+    stop live jobs and persistent workloads. If a list does not fit, choose
+    Review all to see it in full. Closing the review returns to the prompt,
+    where Cancel is still the default. Cancel any prompt to stop before
+    writes or teardown. Shared buffers and unrelated jobs stay open. See
+    |sess-buffers| for the full confirmation and save rules.
 
 :Sess pin [target]                                           *:Sess-pin*
     Toggle the target's pin. The default is the current session.
@@ -365,17 +367,22 @@ Commands                                                     *sess-commands*
 
 :Sess delete [target]                                        *:Sess-delete*
     Move the target's saved session to private trash. The default is the
-    current session. If the session owns persistent terminals, confirm before
-    Sess stops or removes them and their history. Ordinary buffers and jobs
-    stay alive. Deleting the current session returns to the previous one if
-    available and clears |:Sess-last|.
+    current session. The prompt shows the directory and whether the session
+    is current, active in the background or saved only, if known. If the
+    session owns persistent terminals, confirm before Sess stops or removes
+    them and their history. Stopping a persistent terminal without deleting
+    it keeps its history; restoring a deleted snapshot cannot recover
+    removed terminal history. Ordinary buffers and jobs stay alive. Deleting
+    the current session returns to the previous one if available and clears
+    |:Sess-last|.
 
 :Sess delete-all                                            *:Sess-delete-all*
     Confirm and move all readable saved sessions, including pinned sessions,
     to trash. The current session is handled last. Persistent terminals
-    still require separate confirmation. The command stops at the first
-    cancellation or error and reports how many sessions it already moved;
-    it does not roll back earlier deletions.
+    still require separate confirmation; deleting them can permanently
+    remove their history. On cancellation or error, the command reports the
+    snapshots already moved to trash. It does not roll back those moves or
+    try to delete any more sessions. Use |:Sess-restore| to recover snapshots.
 
 :Sess cleanup                                              *:Sess-cleanup*
     Permanently remove expired trash records using trash_retention_days.
@@ -384,10 +391,12 @@ Commands                                                     *sess-commands*
     snapshots in trash are reported and left untouched.
 
 :Sess restore {target}                                       *:Sess-restore*
-    Restore a deleted session by name, ID or trash key. Restoring puts it
-    back in the catalog without loading it or changing the editor.
-    Only readable records with valid snapshots can be restored.
-    To browse deleted snapshots, use :Sess trash:.
+    Restore a deleted session by name, ID or trash key. The command reports
+    the snapshot's name and directory. Restoring puts it back in the catalog
+    without loading it or changing the editor. Only readable records with
+    valid snapshots can be restored. For completion, press Tab after typing
+    :Sess restore followed by a space. Use the trash key if a name or ID
+    is ambiguous. With Telescope, browse and restore from :Sess trash:.
 
 :Sess mark @mark [target]                                     *:Sess-mark*
     Assign a lowercase ASCII letter or digit to the target, or the current
@@ -1618,9 +1627,10 @@ api.session.unload(target?, opts?)               *sess-api.session.unload*
     Default target: current. opts accepts hooks and confirm. Close exclusive
     buffers and jobs and forget the live view. For the current session,
     snapshot before teardown, then try to load the previous session and
-    clear the previous selection. For another session, leave its snapshot
-    and the current and previous selections, layout and cwd unchanged.
-    An inactive target succeeds without hooks or events. A missing target
+    clear the previous selection. For another session, refresh its snapshot
+    when saving buffers, but leave the current and previous selections,
+    layout and cwd unchanged. An inactive target succeeds without hooks or
+    events. A missing target
     fails; no current session is an error only if you omit the target.
     The older unload({ hooks = ... }) form still targets current.
 
@@ -1634,7 +1644,9 @@ api.session.unload(target?, opts?)               *sess-api.session.unload*
     second value { [bufnr] = filename } for them. For jobs, return "stop".
     Any other answer cancels and returns false, "unload cancelled". The
     buffer request comes first, then jobs, then persistent terminals, all
-    before writes. Write failures abort teardown. See |sess-term-confirm|.
+    before writes. Write failures abort teardown. If the snapshot refresh
+    fails, the session remains loaded and the error reports any completed
+    buffer writes. See |sess-term-confirm|.
 
 api.session.delete(target?, opts?)               *sess-api.session.delete*
     Default target: current. opts accepts hooks and confirm. Move the saved

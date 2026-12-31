@@ -13,7 +13,8 @@ local marks = require("sess.ui.marks")
 local selection = require("telescope._extensions.sess.selection")
 local preview = require("telescope._extensions.sess.preview")
 local search = require("telescope._extensions.sess.search")
-local storage = require("sess.storage")
+local clipboard = require("sess.ui.clipboard")
+local session_delete = require("sess.ui.session_delete")
 
 -- Telescope callbacks can outlive the keypress that started them (notably
 -- vim.ui.input). Keep the guard in this adapter so a second mapping cannot
@@ -554,13 +555,13 @@ function M.copy_path(prompt_bufnr)
         return
     end
 
-    local ok, err = pcall(vim.fn.setreg, "+", path)
+    local ok, message = clipboard.copy_path(path)
     if not ok then
-        log.error("failed to copy session path: " .. tostring(err))
+        report_result(picker, false, message)
         finish_action(prompt_bufnr, picker, "Failed")
         return
     end
-    finish_action(prompt_bufnr, picker, "Copied path")
+    finish_action(prompt_bufnr, picker, message)
 end
 
 -- Descriptive aliases make the action useful to callers defining their own
@@ -642,45 +643,39 @@ function M.delete_session(prompt_bufnr)
     if not started then
         return
     end
-    local identity, identity_err = storage.session_identity(id)
-    local item, lookup_err
-    if identity then
-        item, lookup_err = resolve_session(value)
+    local function alive()
+        return action_is_current(prompt_bufnr, picker, token)
     end
-    if not item then
-        report_result(picker, false, lookup_err or identity_err)
+    local function release_cancelled()
+        if pending_actions[prompt_bufnr] == token then
+            finish_action(prompt_bufnr, picker, "Cancelled")
+        end
+    end
+    local plan, prepare_err = session_delete.prepare(value)
+    if not plan then
+        report_result(picker, false, prepare_err)
         finish_action(prompt_bufnr, picker, "Failed")
         return
     end
     local key = selection.key(value)
-    local metadata = item.metadata
-    local name = metadata.name or id
-    local cwd = path.display(metadata.cwd) or "unknown"
-    local current = api.state.current()
-    local deleting_current = current and current.id == id
-    local state = deleting_current and "current" or "inactive"
-    local message = table.concat({
-        'Delete session "' .. name .. '"?',
-        "",
-        "Path: " .. cwd,
-        "State: " .. state,
-        "This moves the stored session to trash.",
-    }, "\n")
-
-    local confirmed = vim.fn.confirm(message, "&Yes\n&No", 2) == 1
-    if not action_is_current(prompt_bufnr, picker, token) then
-        return
-    end
-    if not confirmed then
-        finish_action(prompt_bufnr, picker, "Cancelled")
+    if not session_delete.confirm(plan) or not alive() then
+        release_cancelled()
         return
     end
 
-    local ok, err, _, diagnostics = api.session._delete_selected(item, identity, {
-        confirm = require("sess.ui.terminal").confirm_session,
-    })
+    local ok, err, deleted, diagnostics = session_delete.execute(plan, alive)
+    if ok then
+        log.info(session_delete.success_message(deleted))
+    end
     if err == "delete cancelled" then
-        finish_action(prompt_bufnr, picker, "Cancelled")
+        release_cancelled()
+        return
+    end
+    if not alive() then
+        -- A committed delete may itself have closed the picker. Still report
+        -- its outcome, but do not touch the state of any newer action.
+        report_result(nil, ok, err, diagnostics)
+        release_cancelled()
         return
     end
     if not report_result(picker, ok, err, diagnostics) then
@@ -688,11 +683,11 @@ function M.delete_session(prompt_bufnr)
         return
     end
 
+    local deleting_current = plan.membership == "current"
+    finish_action(prompt_bufnr, picker, "Done")
     if deleting_current and #vim.fn.win_findbuf(prompt_bufnr) > 0 then
         actions.close(prompt_bufnr)
-    end
-    finish_action(prompt_bufnr, picker, "Done")
-    if not deleting_current then
+    elseif not deleting_current then
         refresh(prompt_bufnr, nil, key)
     end
 end
@@ -701,35 +696,53 @@ end
 ---@return nil
 function M.unload_session(prompt_bufnr)
     local value = selected_value()
-    local id = value and value.id
-    if not id then
+    if not (value and value.id) then
         return
     end
-    local picker, started = begin_action(prompt_bufnr)
+    local picker, started, token = begin_action(prompt_bufnr)
     if not started then
+        return
+    end
+    local session, lookup_err = resolve_session(value)
+    if not session then
+        report_result(picker, false, lookup_err)
+        finish_action(prompt_bufnr, picker, "Failed")
         return
     end
     local key = selection.key(value)
     local current = api.state.current()
-    local unloading_current = current and current.id == id
+    local unloading_current = current and current.id == session.id
 
     -- Close before capturing the current session so picker windows aren't saved.
     if unloading_current then
         actions.close(prompt_bufnr)
     end
 
-    local ok, err, _, diagnostics = require("sess.ui.unload")(id)
+    local ok, err, _, diagnostics = require("sess.ui.unload")(session, function()
+        -- For the current session we closed the picker ourselves; the unload
+        -- prompts are still active independently of that picker.
+        return unloading_current or action_is_current(prompt_bufnr, picker, token)
+    end)
+    log.diagnostics(diagnostics)
     if not ok then
         if err == "unload cancelled" then
             log.info("Unload cancelled")
         else
             log.error(err)
         end
-        finish_action(prompt_bufnr, picker, err == "unload cancelled" and "Cancelled" or "Failed")
+        if pending_actions[prompt_bufnr] == token then
+            finish_action(
+                prompt_bufnr,
+                picker,
+                err == "unload cancelled" and "Cancelled" or "Failed"
+            )
+        end
         return
     end
 
-    log.diagnostics(diagnostics)
+    if pending_actions[prompt_bufnr] ~= token then
+        return
+    end
     finish_action(prompt_bufnr, picker, "Done")
     if not unloading_current then
         refresh(prompt_bufnr, nil, key)

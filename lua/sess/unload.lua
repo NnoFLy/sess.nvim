@@ -170,10 +170,17 @@ end
 -- A failed write aborts before stopping any job or deleting any buffer. Earlier
 -- successful writes are not reversible, just as with :wall.
 function M.save_buffers(plan)
+    -- Persistent terminal confirmation runs after preparation and can allow
+    -- edits or new jobs. Recheck the whole plan before the first write.
+    local valid, validation_err = M.validate(plan)
+    if not valid then
+        return false, validation_err
+    end
     if plan.decision ~= "save" then
-        return true
+        return true, nil, 0
     end
 
+    local written = 0
     local buffers = vim.tbl_keys(plan.buffers)
     table.sort(buffers)
     for _, buf in ipairs(buffers) do
@@ -211,11 +218,13 @@ function M.save_buffers(plan)
                 if actual then
                     plan.buffers[buf] = actual
                 end
+                written = written + 1
             end
         end
     end
 
-    return M.validate(plan)
+    valid, validation_err = M.validate(plan)
+    return valid, validation_err, written
 end
 
 -- Deletion/termination cannot be rolled back. Recheck each buffer immediately

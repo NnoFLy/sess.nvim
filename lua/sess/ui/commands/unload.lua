@@ -12,6 +12,7 @@ return function(ctx)
     end
 
     local ok, err, item, diagnostics = require("sess.ui.unload")(target)
+    log.diagnostics(diagnostics)
     if not ok then
         if err == "unload cancelled" then
             log.info("Unload cancelled")
@@ -22,7 +23,6 @@ return function(ctx)
         return false
     end
 
-    log.diagnostics(diagnostics)
     log.info("Session " .. item.metadata.name .. " unloaded")
 
     return true

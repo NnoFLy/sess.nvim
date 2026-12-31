@@ -146,3 +146,98 @@ fixture.equal({
     "[sess.nvim] sidebar: terminal probe failed",
 }, warnings)
 assert(sidebar.close())
+
+local notifications = {}
+api.active.snapshot_async = function(done)
+    done(api.active.initial_snapshot())
+end
+vim.notify = function(message, level)
+    notifications[#notifications + 1] = { message, level }
+end
+open()
+local function check_delete_prompt(target, membership, effect, approve)
+    local prompted = false
+    vim.fn.confirm = function(message, _, default)
+        fixture.equal(2, default)
+        assert(message:find('Delete session "' .. target.metadata.name .. '"?', 1, true))
+        assert(message:find("Path: " .. target.metadata.cwd, 1, true))
+        assert(message:find("State: " .. membership, 1, true))
+        assert(message:find(effect, 1, true))
+        prompted = true
+        return approve and approve() or default
+    end
+    key("dd")
+    assert(prompted)
+    assert(api.session.get(target))
+end
+local current = api.state.current()
+fixture.equal(item.id, current.id)
+check_delete_prompt(current, "current", "closes the current session's editing layout")
+fixture.equal({}, notifications)
+
+local original_setreg = vim.fn.setreg
+local function check_copy(write, expected_message, expected_level)
+    vim.fn.setreg = function(register, value)
+        fixture.equal("+", register)
+        fixture.equal(current.metadata.cwd, value)
+        return write()
+    end
+    local before = #notifications
+    key("yp")
+    fixture.equal(before + 1, #notifications)
+    local message, level = unpack(notifications[#notifications])
+    assert(message:find(expected_message, 1, true))
+    fixture.equal(expected_level, level)
+end
+check_copy(function()
+    return 1
+end, "failed to copy session path", vim.log.levels.ERROR)
+check_copy(function()
+    error("clipboard unavailable")
+end, "clipboard unavailable", vim.log.levels.ERROR)
+check_copy(function()
+    return 0
+end, "Copied path", vim.log.levels.INFO)
+vim.fn.setreg = original_setreg
+
+-- Simulate disk replacement with the same ID and metadata while the prompt
+-- is open. The live active entry alone is not sufficient proof to delete it.
+local storage = require("sess.storage")
+local original_identity = storage.session_identity
+check_delete_prompt(current, "current", "closes the current session's editing layout", function()
+    storage.session_identity = function(id)
+        local identity, err = original_identity(id)
+        if identity and id == current.id then
+            identity.ino = identity.ino + 1
+        end
+        return identity, err
+    end
+    return 1
+end)
+storage.session_identity = original_identity
+assert(notifications[#notifications][1]:find("selected session changed before deletion", 1, true))
+
+-- A second active session must not be described as the current session.
+local created, create_err, other =
+    api.session.create(fixture.directory("other"), { name = "other" })
+assert(created, create_err)
+assert(sidebar.refresh())
+local win = vim.fn.bufwinid("Sess Sidebar")
+vim.api.nvim_set_current_win(win)
+local selected_line
+for line, text in ipairs(vim.api.nvim_buf_get_lines(0, 0, -1, false)) do
+    if text:find("fresh", 1, true) then
+        selected_line = line
+        break
+    end
+end
+vim.api.nvim_win_set_cursor(win, { assert(selected_line), 0 })
+check_delete_prompt(current, "active", "removes the session from the active list")
+vim.fn.confirm = function()
+    return 1
+end
+key("dd")
+assert(not api.session.get(current))
+fixture.equal('[sess.nvim] Moved session "fresh" to trash.', notifications[#notifications][1])
+fixture.equal(other.id, api.state.current().id)
+assert(sidebar.close())

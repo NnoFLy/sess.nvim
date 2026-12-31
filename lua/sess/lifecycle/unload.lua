@@ -12,6 +12,21 @@ local terminal_views = require("sess.terminal.views")
 
 local M = {}
 
+local function refresh_failure(err, written)
+    local writes
+    if written == 0 then
+        writes = "No buffer files were written."
+    elseif written == 1 then
+        writes = "1 buffer file was written."
+    else
+        writes = ("%d buffer files were written."):format(written)
+    end
+    return ("Failed to refresh session snapshot; session remains loaded. %s %s"):format(
+        writes,
+        tostring(err)
+    )
+end
+
 function M.run(destination, options, context)
     -- Preserve unload({ hooks = ... }) for callers of the current-only API.
     if
@@ -82,7 +97,7 @@ function M.run(destination, options, context)
         return false, identity_change
     end
 
-    local saved, save_err = unload.save_buffers(plan)
+    local saved, save_err, written = unload.save_buffers(plan)
     if not saved then
         return false, save_err
     end
@@ -91,14 +106,14 @@ function M.run(destination, options, context)
     if is_current then
         saved, save_err, item, diagnostics = save.outgoing(callbacks)
         if not saved then
-            return false, save_err
+            return false, refresh_failure(save_err, written), nil, diagnostics
         end
     elseif plan.decision == "save" then
         local view = state.get_view(item.id)
         if view then
             local refreshed, refresh_err = save.snapshot(item, view)
             if not refreshed then
-                return false, "failed to refresh unloaded session: " .. tostring(refresh_err)
+                return false, refresh_failure(refresh_err, written), nil, diagnostics
             end
         end
     end

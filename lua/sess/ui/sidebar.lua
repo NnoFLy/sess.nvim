@@ -9,6 +9,7 @@ local display = require("sess.ui.display")
 local attention = require("sess.ui.attention")
 local attention_clock = require("sess.ui.attention_clock")
 local help = require("sess.ui.sidebar_help")
+local clipboard = require("sess.ui.clipboard")
 local tabline = require("sess.ui.tabline")
 local terminal_ui = require("sess.ui.terminal")
 local runtime = require("sess.state")
@@ -2003,27 +2004,38 @@ local function prompt_session_rename(row)
 end
 
 local function delete_session()
-    return session_action(function(session, _, alive)
-        local current = api().state.current()
-        local message = table.concat({
-            'Delete session "' .. session.metadata.name .. '"?',
-            "Path: " .. (path.display(session.metadata.cwd) or "unavailable"),
-            "State: " .. (current and current.id == session.id and "current" or "active"),
-            "This moves the stored session to trash.",
-        }, "\n")
-        if vim.fn.confirm(message, "&Yes\n&No", 2) ~= 1 or not alive() then
-            return nil
+    local row = selected_row()
+    if not row then
+        return false
+    end
+    local displayed_session
+    for _, item in ipairs(state.snapshot and state.snapshot.sessions or {}) do
+        if item.id == row.session_id then
+            displayed_session = item
+            break
         end
-        local target, err = live_session(session.id)
-        if not target then
-            return false, err
+    end
+    if not displayed_session then
+        return false
+    end
+    local session_delete = require("sess.ui.session_delete")
+    return run_action(function(finish, alive)
+        local plan, err = session_delete.prepare(displayed_session, true)
+        if not plan then
+            return finish(function()
+                return false, err
+            end)
         end
-        return api().session.delete(target.id, {
-            confirm = function(request)
-                local choice = require("sess.ui.terminal").confirm_session(request)
-                return alive() and choice or "cancel"
-            end,
-        })
+        if not session_delete.confirm(plan) then
+            return finish()
+        end
+        finish(function()
+            local ok, delete_err, deleted, diagnostics = session_delete.execute(plan, alive)
+            if ok then
+                log.info(session_delete.success_message(deleted))
+            end
+            return ok, delete_err, deleted, diagnostics
+        end)
     end)
 end
 
@@ -2349,11 +2361,11 @@ local function install_mappings()
     end)
     map("copy_path", function()
         return session_action(function(session)
-            local result = vim.fn.setreg("+", session.metadata.cwd)
-            if result ~= 0 then
-                return false, "failed to copy session path"
+            local ok, message = clipboard.copy_path(session.metadata.cwd)
+            if not ok then
+                return false, message
             end
-            return nil
+            log.info(message)
         end)
     end)
     map("focus_agent", focus_agent)

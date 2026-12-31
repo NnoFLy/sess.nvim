@@ -51,7 +51,8 @@ for _, command in ipairs({ "Sess", "Sess workspace", "Sess worktree" }) do
     assert(#errors == before + 1 and errors[#errors]:find("requires telescope.nvim"))
 end
 vim.cmd("Sess restore")
-assert(errors[#errors]:find("Sess trash:"))
+assert(errors[#errors]:find(":Sess restore {target}", 1, true))
+assert(not errors[#errors]:find(":Sess trash:", 1, true))
 
 package.loaded["telescope"] = nil
 package.preload["telescope"] = function()
@@ -62,6 +63,9 @@ package.loaded["telescope._extensions.sess.pickers"] = {
         requests[#requests + 1] = options.default_text
     end,
 }
+vim.cmd("Sess restore")
+assert(errors[#errors]:find(":Sess trash:", 1, true))
+
 for _, text in ipairs({
     "",
     "ss: save",

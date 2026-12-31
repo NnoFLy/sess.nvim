@@ -41,17 +41,19 @@ package.loaded["telescope.actions"] = {
         vim.api.nvim_win_close(picker_win, true)
     end,
 }
+local picker = {
+    prompt_bufnr = prompt,
+    refresh = function()
+        assert(vim.api.nvim_win_is_valid(picker_win), "refreshing a closed picker")
+        refreshed = true
+    end,
+}
 package.loaded["telescope.actions.state"] = {
     get_selected_entry = function()
         return selected
     end,
     get_current_picker = function()
-        return {
-            refresh = function()
-                assert(vim.api.nvim_win_is_valid(picker_win), "refreshing a closed picker")
-                refreshed = true
-            end,
-        }
+        return picker
     end,
 }
 package.loaded["telescope.finders"] = {
@@ -86,6 +88,14 @@ actions.unload_session(prompt)
 assert(not closed and not refreshed)
 fixture.equal(2, #api.state.active())
 assert(vim.api.nvim_buf_is_valid(a_buf) and vim.bo[a_buf].modified)
+vim.fn.confirm = function()
+    actions.cancel_action(picker)
+    return 2
+end
+actions.unload_session(prompt)
+assert(not closed and not refreshed)
+assert(vim.api.nvim_buf_is_valid(a_buf) and vim.bo[a_buf].modified)
+
 vim.fn.confirm = function()
     return 2
 end

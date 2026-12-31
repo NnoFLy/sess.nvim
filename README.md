@@ -334,9 +334,22 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess term [command]` | Start a tmux-backed terminal. |
 
 Use `:Sess pin [target]` and `:Sess rename [target] [name]` to organize sessions.
-`:Sess delete-all` stops at the first cancellation or error and leaves sessions
-it already moved in trash. Sess asks before removing persistent terminals and
-their history, which cannot be restored. See `:help sess-commands` for details.
+Before deleting a session, Sess shows its directory and, if known, its state:
+current, active in the background, or saved only.
+`:Sess delete-all` stops at the first cancellation or error and reports how
+many snapshots it already moved to trash.
+
+Stopping a persistent terminal, on its own or during unload, keeps its history.
+Deleting its session removes that history permanently, even if you restore the
+snapshot later. Unload and terminal prompts show counts and offer **Review all**
+when the full list does not fit. Closing the review returns to the prompt,
+where Cancel is still the default.
+
+To recover a snapshot without loading it, use `:Sess restore {target}`. Press
+Tab after typing `:Sess restore` and a space to complete a name, ID, or trash
+key. Use the trash key if a name or ID is ambiguous. With Telescope, you can
+also browse and restore snapshots in `:Sess trash:`. See `:help sess-commands`
+for details.
 
 By default, Sess keeps trash indefinitely. Set `trash_retention_days = 30` to
 permanently remove trash at least 30 days old, including existing trash. Sess
