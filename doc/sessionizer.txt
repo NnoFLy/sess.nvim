@@ -622,9 +622,10 @@ The sidebar polls only while open. It picks up agents that start or stop
 inside shells or tmux panes, including updates from pane titles. Opening a
 managed terminal or changes to its output, title or workload can trigger a
 refresh. On job exit or buffer unload, a refresh removes detected agents
-whose targets are gone. Unclear status appears as unknown. A diagnostic from
-a completed refresh is reported once while it persists. You can switch
-sessions while a refresh runs. See |sess-agents| for detection details.
+whose targets are gone. Unclear status appears as unknown. The sidebar hides
+the agent summary when its data is stale. A diagnostic from a completed
+refresh is reported once while it persists. You can switch sessions while a
+refresh runs. See |sess-agents| for detection details.
 
 Expansion and scroll position survive closing and reopening the sidebar.
 Refreshes preserve manual expansion, cursor position (even on the title or
@@ -1106,6 +1107,8 @@ workspaces first, then sorts by last use and name; activity puts the current
 workspace first. The prompt shows only the `? - help` hint
 by default. search.show_count and search.show_sort accept booleans for
 compatibility, but no longer show counts, filters or sort mode there.
+Prompt hints use only the space left after the query, so they never cover
+what you type.
 
 In Sessions and Workspaces, start the prompt with ~/, /, ./ or ../ to browse
 immediate subdirectories. The picker includes a ./ row for the directory

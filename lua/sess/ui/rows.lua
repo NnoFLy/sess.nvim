@@ -297,12 +297,11 @@ end
 local function session_detail(left, agents, options, loaded, stale)
     local width = options.available_width
     local fitted = display.fit_parts(left, width)
-    if options.show_agent_summary == false then
+    if stale or options.show_agent_summary == false then
         return fitted
     end
     local summary_options = {
         loaded = loaded,
-        stale = stale,
         symbols = options.symbols,
         highlights = options.highlights,
     }

@@ -25,6 +25,8 @@ local worktree = require("sess.worktree")
 local worktree_ui = require("sess.ui.worktree")
 local snapshot = require("sess.ui.snapshot")
 local switch_feedback = require("sess.ui.switch_feedback")
+local prompt_status_ns = vim.api.nvim_create_namespace("sess_picker_prompt_status")
+local prompt_status_pos = vim.fn.has("nvim-0.11") == 1 and "eol_right_align" or "eol"
 
 local function add_cycle_sort_mapping(mappings, search_options)
     local cycle_sort = search_options and search_options.cycle_sort
@@ -1724,6 +1726,26 @@ local function make_picker(opts, resume)
     end
     regular_prompt_title = picker.prompt_title
     update_worktree_title()
+    if picker.get_status_updater then
+        -- Telescope right-aligns over the prompt. Anchor status after the
+        -- input so Neovim clips it even before the next finder update.
+        picker.get_status_updater = function(self, win, buf)
+            return function(...)
+                if
+                    self.closed
+                    or not vim.api.nvim_win_is_valid(win)
+                    or not vim.api.nvim_buf_is_valid(buf)
+                then
+                    return
+                end
+                vim.api.nvim_buf_set_extmark(buf, prompt_status_ns, 0, 0, {
+                    id = 1,
+                    virt_text = { { self:get_status_text(...), "TelescopePromptCounter" } },
+                    virt_text_pos = prompt_status_pos,
+                })
+            end
+        end
+    end
     if opts.get_status_text == nil and picker.set_selection and picker.get_status_updater then
         -- Telescope updates the prompt status when results change, not when
         -- the cursor moves between rows with different actions.

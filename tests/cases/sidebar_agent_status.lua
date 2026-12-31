@@ -154,7 +154,9 @@ fixture.equal("!", status_part(build(opts)[2]).text)
 view.agents_loaded_by_id = {}
 assert(build({ available_width = 60 })[1].detail:find("agents: loading", 1, true))
 view.stale_by_id = { project = true }
-assert(build({ available_width = 60 })[1].detail:find("agents: stale", 1, true))
+fixture.equal("  " .. session.metadata.cwd, build({ available_width = 60 })[1].detail)
+local stale_git = build({ available_width = 60, details_by_id = { project = git } })
+fixture.equal("  feature/very-long-branch ↑2 +1", stale_git[1].detail)
 view.agents_loaded_by_id.project = true
 view.stale_by_id = nil
 view.agents_by_id.project = {}

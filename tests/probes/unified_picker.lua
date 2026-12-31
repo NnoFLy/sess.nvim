@@ -99,6 +99,11 @@ local function status_contains(needle)
         for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(prompt, -1, 0, -1, { details = true })) do
             for _, chunk in ipairs(mark[4].virt_text or {}) do
                 if chunk[1]:find(needle, 1, true) then
+                    local position = mark[4].virt_text_pos
+                    assert(
+                        position == "eol_right_align" or position == "eol",
+                        "status can overlap the query"
+                    )
                     return true
                 end
             end
@@ -119,6 +124,14 @@ local function select_provider(provider)
 end
 
 local steps = coroutine.create(function()
+    local long_query = string.rep("wide界", vim.o.columns)
+    open("Sess " .. long_query)
+    expect(1, long_query)
+    assert(vim.fn.strdisplaywidth(text()) > vim.api.nvim_win_get_width(picker().prompt_win))
+    status_contains("<Tab> contexts")
+    require("telescope.actions").close(prompt)
+    coroutine.yield()
+
     open("Sess configured-project")
     expect(1, "configured-project")
     wait_for(function()
