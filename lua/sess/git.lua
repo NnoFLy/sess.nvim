@@ -129,7 +129,7 @@ function M.saved(session)
     if not cached or cached.cwd ~= cwd then
         local status, err = storage.read_git_status(id, cwd)
         if err then
-            log.warn("sidebar Git status: " .. err)
+            log.record("sidebar Git status: " .. err)
         end
         cached = { cwd = cwd, status = status }
         summaries[id] = cached
@@ -168,7 +168,7 @@ function M.refresh(session, on_change, is_current)
     end
     local identity, err = storage.session_identity(id)
     if not identity then
-        log.warn("sidebar Git status: " .. err)
+        log.record("sidebar Git status: " .. err)
         return
     end
     local probe = { cwd = cwd }
@@ -185,7 +185,7 @@ function M.refresh(session, on_change, is_current)
             local previous = M.saved(session)
             local written, write_err, record = storage.write_git_status(id, cwd, identity, status)
             if write_err then
-                log.warn("sidebar Git status: " .. write_err)
+                log.record("sidebar Git status: " .. write_err)
             end
             if written then
                 summaries[id] = { cwd = cwd, status = record }

@@ -32,6 +32,7 @@ local specs = {
         reports_failure = true,
     },
     ["delete-all"] = { max_args = 0, reports_failure = true },
+    diagnostics = { max_args = 0 },
     last = { max_args = 0, reports_failure = true },
     load = {
         max_args = 1,
@@ -160,14 +161,10 @@ local function session_names()
 
     local log = require("sess.log")
     local ok, err, sessions, diagnostics = require("sess.api.session").list()
+    log.diagnostics(diagnostics, { silent = true })
     if not ok then
-        log.error(err)
-
+        log.record(err)
         return {}
-    end
-
-    for _, diagnostic in ipairs(diagnostics or {}) do
-        log.warn(diagnostic)
     end
 
     local names = {}
@@ -182,9 +179,11 @@ local function session_names()
 end
 
 local function mark_names()
-    local ok, err, entries = require("sess.api.session").list_marks()
+    local log = require("sess.log")
+    local ok, err, entries, diagnostics = require("sess.api.session").list_marks()
+    log.diagnostics(diagnostics, { silent = true })
     if not ok then
-        require("sess.log").error(err)
+        log.record(err)
         return {}
     end
     local result = {}
@@ -231,12 +230,10 @@ local function deleted_session_names()
     end
     local log = require("sess.log")
     local ok, err, entries, diagnostics = require("sess.api.session").list_deleted()
+    log.diagnostics(diagnostics, { silent = true })
     if not ok then
-        log.error(err)
+        log.record(err)
         return {}
-    end
-    for _, diagnostic in ipairs(diagnostics or {}) do
-        log.warn(diagnostic)
     end
     local candidates = {}
     for _, entry in ipairs(entries or {}) do

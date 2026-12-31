@@ -324,6 +324,7 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess sidebar close` | Close the sidebar if it is open. |
 | `:Sess sidebar focus` | Move focus to the sidebar, opening it if needed. |
 | `:Sess attention` | Open the Telescope picker for blockers and unseen finishes. |
+| `:Sess diagnostics` | Show recent warnings and background diagnostics from this Neovim instance. |
 | `:Sess next-blocked` / `:Sess next-done` | Focus the next blocker or unseen finish, wrapping at the end. |
 | `:Sess acknowledge` | Acknowledge the completion in the currently focused live agent terminal. |
 | `:Sess [context:] [query]` | Open the Telescope picker, starting in Sessions unless a prefix selects another context. |

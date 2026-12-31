@@ -80,7 +80,7 @@ end
 -- status is hydrated asynchronously through a cancellable snapshot.
 local function hydrate_search_finder(callback, previous_snapshot, build_finder)
     return api.active.snapshot_async(function(snapshot)
-        log.diagnostics(snapshot and snapshot.diagnostics)
+        log.diagnostics(snapshot and snapshot.diagnostics, { silent = true })
         local finder = build_finder(snapshot or {})
         callback(finder, finder.results, snapshot)
     end, {
@@ -176,9 +176,9 @@ end
 local function mark_columns()
     local ok, err, entries, diagnostics = api.session.list_marks()
     if not ok then
-        log.warn(err)
+        log.record(err)
     end
-    log.diagnostics(diagnostics)
+    log.diagnostics(diagnostics, { silent = true })
     local by_id, width = {}, 2
     for _, entry in ipairs(entries or {}) do
         if not entry.stale then
@@ -210,10 +210,8 @@ function M.directory_context(provider)
     if not ok then
         log.error(list_err)
     end
+    log.diagnostics(diagnostics, { scope = ok and "session catalog" or nil, silent = not ok })
     sessions = sessions or {}
-    for _, diagnostic in ipairs(diagnostics or {}) do
-        log.warn(diagnostic)
-    end
 
     local by_path = {}
     local name_width = 0
@@ -437,26 +435,7 @@ function M.generate_directory_finder_async(
     return cancel
 end
 
-local function build_new_finder(
-    display_opts,
-    snapshot,
-    cached_results,
-    cached_err,
-    cached_diagnostics,
-    search_options
-)
-    local results, err, diagnostics = cached_results, cached_err, cached_diagnostics
-    if not results then
-        results, err, diagnostics = items.get_items()
-    end
-    if err then
-        log.error(err)
-    end
-
-    for _, diagnostic in ipairs(diagnostics or {}) do
-        log.warn(diagnostic)
-    end
-
+local function build_new_finder(display_opts, snapshot, results, search_options)
     local mark_by_id, mark_width = mark_columns()
     local name_width = 0
     local current = state.current()
@@ -604,28 +583,21 @@ local function build_new_finder(
 end
 
 function M.generate_new_finder(display_opts, callback, previous_snapshot, search_options)
-    local cached_results, cached_err, cached_diagnostics = items.get_items()
-    local finder = build_new_finder(
-        display_opts,
-        previous_snapshot or {},
-        cached_results,
-        cached_err,
-        cached_diagnostics,
-        search_options
+    local results, err, diagnostics = items.get_items()
+    if err then
+        log.error(err)
+    end
+    log.diagnostics(
+        diagnostics,
+        { scope = not err and "session catalog" or nil, silent = err ~= nil }
     )
+    local finder = build_new_finder(display_opts, previous_snapshot or {}, results, search_options)
     if not callback then
         return finder
     end
 
     local cancel = hydrate_search_finder(callback, previous_snapshot, function(snapshot)
-        return build_new_finder(
-            display_opts,
-            snapshot,
-            cached_results,
-            cached_err,
-            cached_diagnostics,
-            search_options
-        )
+        return build_new_finder(display_opts, snapshot, results, search_options)
     end)
     return finder, cancel
 end

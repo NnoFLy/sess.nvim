@@ -8,8 +8,10 @@ local errors, warnings = {}, {}
 log.error = function(message)
     errors[#errors + 1] = message
 end
-log.warn = function(message)
-    warnings[#warnings + 1] = message
+vim.notify = function(message, level)
+    if level == vim.log.levels.WARN then
+        table.insert(warnings, message)
+    end
 end
 
 local function entry(owner, id, buf, status, since, key, seen)
@@ -110,7 +112,7 @@ for _, message in ipairs({ "switch cancelled", "transition changed" }) do
     local before = #focus_calls
     vim.cmd("Sess next-blocked")
     assert(#focus_calls == before + 1 and errors[#errors] == message)
-    assert(warnings[#warnings] == "focus diagnostic")
+    assert(warnings[#warnings] == "[sess.nvim] focus diagnostic")
 end
 focus_err = nil
 
@@ -130,7 +132,8 @@ vim.cmd("Sess acknowledge")
 assert(#ack_calls == 0 and errors[#errors]:find("stale", 1, true))
 vim.api.nvim_set_current_buf(done_buf)
 vim.cmd("Sess acknowledge")
-assert(ack_calls[1] == seen and warnings[#warnings] == "ack diagnostic")
+assert(ack_calls[1] == seen)
+assert(warnings[#warnings] == "[sess.nvim] ack diagnostic")
 ack_err = "selected completion changed"
 vim.cmd("Sess acknowledge")
 assert(#ack_calls == 2 and errors[#errors] == ack_err)

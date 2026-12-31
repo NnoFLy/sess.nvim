@@ -404,6 +404,24 @@ Commands                                                     *sess-commands*
     error if there is no current session or remembered agent. Inspection
     does not focus the agent or acknowledge its completion. See |sess-agents|.
 
+:Sess diagnostics                                         *:Sess-diagnostics*
+    Open a read-only scratch split listing up to 100 distinct warnings and
+    diagnostics from this Neovim instance, newest first. The list records
+    what happened, not which problems are still open. Takes no arguments
+    and does not require Telescope.
+
+    Command-line completion and background sidebar Git checks record
+    diagnostics without notifying. The session pickers warn when they first
+    find a catalog issue and again if it returns after a clean scan. Warnings
+    may share one notification, but this list keeps the individual messages
+    even when `log_level` suppresses the notification.
+
+    Outside the picker catalog, Sess remembers the last 100 distinct warnings
+    about stale marks, skipped trash entries, and terminals left unrestored
+    after a device change. Repeated matches across the sidebar and session
+    commands stay in this list without another notification. Restarting
+    Neovim clears this history.
+
 :Sess attention                                             *:Sess-attention*
     Open the attention-only Agents picker. Blockers come first, then unseen
     finishes. Within each group, oldest known transitions come first,

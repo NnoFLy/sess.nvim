@@ -261,11 +261,13 @@ local function run_operation(name, callback)
 end
 
 local function notify_diagnostics(values)
+    local prefixed = {}
     for _, diagnostic in ipairs(values or {}) do
         if type(diagnostic) == "string" and diagnostic ~= "" then
-            log.warn("sidebar: " .. diagnostic)
+            prefixed[#prefixed + 1] = "sidebar: " .. diagnostic
         end
     end
+    log.diagnostics(prefixed)
 end
 
 local function notify_refresh_diagnostics(values, field, partial)

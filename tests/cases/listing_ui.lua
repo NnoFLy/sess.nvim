@@ -15,7 +15,13 @@ require("sess.ui.command").setup()
 
 local names = vim.fn.getcompletion("Sess load ", "cmdline")
 assert(vim.list_contains(names, "healthy"))
-assert(#warnings > 0 and warnings[1]:match("broken"))
+fixture.equal({}, warnings, "completion must not interrupt typing")
+vim.cmd("Sess diagnostics")
+local diagnostic_buf = vim.api.nvim_get_current_buf()
+local diagnostic_text = table.concat(vim.api.nvim_buf_get_lines(diagnostic_buf, 0, -1, false), "\n")
+assert(diagnostic_text:find("broken", 1, true))
+assert(not vim.bo[diagnostic_buf].modifiable)
+vim.cmd.close()
 
 -- Test the adapter contract without installing Telescope or its dependencies.
 package.loaded["telescope"] = {
@@ -38,10 +44,24 @@ package.loaded["telescope.finders"] = {
     end,
 }
 
-local before = #warnings
-local finder = require("telescope._extensions.sess.finders").generate_new_finder()
+local finders = require("telescope._extensions.sess.finders")
+local finder = finders.generate_new_finder()
 fixture.equal(1, #finder.results)
-assert(#warnings > before and warnings[#warnings]:match("broken"))
+fixture.equal(1, #warnings)
+assert(warnings[1]:find("broken", 1, true))
+finders.generate_new_finder()
+finders.directory_context()
+fixture.equal(1, #warnings, "both pickers share catalog warning state")
+
+-- A clean scan lets the picker warn again when the issue returns.
+local original_list = api.session.list
+api.session.list = function()
+    return true, nil, { healthy }, {}
+end
+finders.directory_context()
+api.session.list = original_list
+finders.generate_new_finder()
+fixture.equal(2, #warnings)
 
 local pinned_created, pinned_err, pinned =
     api.session.create(fixture.directory("pinned"), { name = "pinned" })
@@ -52,7 +72,6 @@ assert(other_created, other_err)
 assert(api.session.load(other.id))
 assert(api.session.toggle_pin(pinned.id))
 
-local finders = require("telescope._extensions.sess.finders")
 local function visible_session_ids()
     local session_finder = finders.generate_new_finder()
     local ids = {}
