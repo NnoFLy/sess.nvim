@@ -127,7 +127,7 @@ assert(not medium[5].display:find("2m", 1, true))
 assert(not medium[2].display:find("/terminal/path", 1, true))
 fixture.equal("! needs input", status_part(medium[2]).text)
 
--- Shorten the branch, then discard lower agent counts before Git counts.
+-- Attention counts take precedence over the optional Git labels when narrow.
 opts.available_width = 11
 opts.symbols = icons.for_display({ icons = false })
 opts.mode = "compact"
@@ -136,10 +136,10 @@ for index, row in ipairs(narrow) do
     fixture.equal(expanded[index].key, row.key)
     assert(display.display_width(row.display) <= 11, row.display)
 end
-assert(narrow[1].detail:find("↑2 +1", 1, true))
+assert(not narrow[1].detail:find("↑2", 1, true), narrow[1].detail)
 assert(narrow[1].detail:find("! 1", 1, true))
 assert(not narrow[1].detail:find("* 1", 1, true))
-assert(not narrow[1].detail:find("x 1", 1, true))
+assert(narrow[1].detail:find("x 1", 1, true), narrow[1].detail)
 fixture.equal(11, display.display_width(narrow[1].detail))
 fixture.equal("!", status_part(narrow[2]).text)
 opts.available_width = 4
@@ -254,6 +254,15 @@ end
 local function key(lhs)
     return vim.fn.maparg(lhs, "n", false, true).callback()
 end
+local function help_text()
+    for _, popup in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if vim.api.nvim_win_get_config(popup).relative ~= "" then
+            local help_buf = vim.api.nvim_win_get_buf(popup)
+            return table.concat(vim.api.nvim_buf_get_lines(help_buf, 0, -1, false), "\n")
+        end
+    end
+    error("sidebar help window missing")
+end
 local function current_text()
     return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
 end
@@ -272,10 +281,11 @@ assert(lookup("needs input 1m"))
 fixture.equal(lookup("codex"), vim.api.nvim_win_get_cursor(win)[1])
 fixture.equal(polls_before_tick, polls)
 key("?")
-local help = current_text()
+local help = help_text()
 local available = assert(help:match("AVAILABLE(.-)UNAVAILABLE"), help)
 assert(available:match("i +Inspect\n"), help)
-assert(available:match("<C%-O> +Focus\n") or available:match("<C%-o> +Focus\n"), help)
+assert(available:match("<C%-[Oo]> +Load session and focus selected agent\n"), help)
+assert(available:match("<CR> +Load session and focus selected agent\n"), help)
 assert(not help:find("agent session is not current", 1, true), help)
 key("q")
 fixture.equal(0, explains)
@@ -322,11 +332,11 @@ fixture.equal(2, focus_calls)
 
 vim.api.nvim_win_set_cursor(win, { assert(lookup("one")), 0 })
 key("?")
-local missing_proof = current_text()
+local missing_proof = help_text()
 assert(missing_proof:find("Agent terminal has no verified live identity", 1, true))
 local unavailable = assert(missing_proof:match("UNAVAILABLE(.*)"))
 assert(unavailable:match("i +Inspect\n"))
-assert(unavailable:find("Focus", 1, true))
+assert(unavailable:find("Load session and focus selected agent", 1, true))
 key("q")
 assert(not key("i"))
 key("<C-o>")
@@ -346,8 +356,8 @@ assert(blocked_highlight())
 assert(not lookup("● 1"))
 vim.api.nvim_win_set_cursor(win, { assert(lookup("! 1")), 0 })
 assert(not key("i"))
-assert(not key("?")) -- mapping opens help without returning a value
-local header_help = current_text()
+assert(key("?"))
+local header_help = help_text()
 assert(header_help:find("select an agent row", 1, true))
 key("q")
 fixture.equal(1, explains)
@@ -366,7 +376,7 @@ end
 next_agents[3].attention_token = 2
 vim.api.nvim_win_set_cursor(win, { assert(lookup("very long name")), 0 })
 key("?")
-assert(current_text():match("a +Acknowledge"))
+assert(help_text():match("a +Acknowledge"))
 key("q")
 key("a")
 fixture.equal(1, ack_calls)

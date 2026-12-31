@@ -335,6 +335,26 @@ local providers = {
 
 local M = { by_key = providers }
 
+-- Only discovery-time facts belong in the picker. The action still checks
+-- fresh Git state and editor resources before confirming or removing anything.
+local function worktree_removal_restriction(row)
+    if row.kind ~= "worktree" then
+        return "not a checkout"
+    elseif row.missing or row.prunable then
+        return "stale"
+    elseif row.bare then
+        return "bare"
+    elseif row.main then
+        return "main"
+    elseif row.current then
+        return "current"
+    elseif row.locked then
+        return "locked"
+    elseif row.active then
+        return "active session"
+    end
+end
+
 local function can_inspect(value)
     return require("telescope._extensions.sess.preview").can_inspect(value)
 end
@@ -364,6 +384,10 @@ function M.worktree_finder(repo, prompt, status, search_options, display_options
             end
         end
         local detail = worktree.status(entry)
+        local restriction = entry.kind == "worktree" and worktree_removal_restriction(entry)
+        if restriction then
+            detail = detail .. " · no remove (" .. restriction .. ")"
+        end
         columns[entry] = {
             name = entry.kind == "new" and entry.branch or worktree.label(entry),
             state = state_name,
@@ -384,7 +408,12 @@ function M.worktree_finder(repo, prompt, status, search_options, display_options
                 value = {
                     provider = "wt",
                     id = entry.path or entry.ref or ("new:" .. entry.branch),
-                    data = { repo = repo, row = entry, prompt = prompt },
+                    data = {
+                        repo = repo,
+                        row = entry,
+                        prompt = prompt,
+                        removal_restriction = worktree_removal_restriction(entry),
+                    },
                 },
                 display = display(entry),
                 ordinal = table.concat({ name, branch, cwd, detail }, " "),

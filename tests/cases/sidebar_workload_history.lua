@@ -129,7 +129,13 @@ local function attempt(key, text)
     )
 end
 local function popup_text()
-    return table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if vim.api.nvim_win_get_config(win).relative ~= "" then
+            local popup = vim.api.nvim_win_get_buf(win)
+            return table.concat(vim.api.nvim_buf_get_lines(popup, 0, -1, false), "\n")
+        end
+    end
+    error("expected a sidebar popup")
 end
 local function contains(value, needle)
     assert(value:find(needle, 1, true), needle .. " missing from:\n" .. value)
@@ -170,6 +176,7 @@ assert(not row("exit 0") and not row("exit 19"))
 assert(#actions == 0)
 
 act("?", "retained")
+fixture.equal(buf, vim.api.nvim_get_current_buf())
 local help = popup_text()
 contains(help, "Open retained history")
 contains(help, "Hide completed")

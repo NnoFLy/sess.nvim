@@ -19,10 +19,12 @@ local layout = require("telescope._extensions.sess.layout")
 local selection = require("telescope._extensions.sess.selection")
 local workspace_groups = require("telescope._extensions.sess.workspace_groups")
 local path = require("sess.ui.path")
-local state = require("sess.api").state
+local state = api.state
+local workspace_state = require("sess.state")
 local worktree = require("sess.worktree")
 local worktree_ui = require("sess.ui.worktree")
 local snapshot = require("sess.ui.snapshot")
+local switch_feedback = require("sess.ui.switch_feedback")
 
 local function add_cycle_sort_mapping(mappings, search_options)
     local cycle_sort = search_options and search_options.cycle_sort
@@ -167,12 +169,24 @@ local function with_group_sorting(base)
     return sorter
 end
 
-local function make_picker(opts)
+local empty_hints = {
+    ss = "No sessions · type a directory path",
+    ws = "No workspaces · type a directory path",
+    trash = "No snapshots · deleted sessions appear here",
+    term = "No terminals · open one with :Sess term",
+    agent = "No live agents · start an agent in a Sess terminal",
+    mark = "No marks · use :Sess mark @a",
+    wt = "No worktrees · <C-r> refresh Git",
+}
+
+local function make_picker(opts, resume)
     opts = opts or {}
     local picker_opts = picker_options(opts)
     local attention_only = opts.attention == true
     local context, initial = query.split(opts.default_text or "")
-    if attention_only then
+    if resume then
+        context, initial = resume.context, resume.prompt
+    elseif attention_only then
         context = query.split("agent:")
     end
     context = context or 1
@@ -210,7 +224,8 @@ local function make_picker(opts)
     local agent_refresh_timer, cancel_session_agent_refresh
     local hydration_close_autocmds = {}
     local context_generation = 0
-    local worktree_origin = worktree.origin()
+    local worktree_origin = resume and resume.worktree_origin or worktree.origin()
+    local worktree_resume_key
     local worktree_generation = 0
     local worktree_cancel
     local worktree_repo, worktree_status, pending_worktree
@@ -711,11 +726,11 @@ local function make_picker(opts)
         return provider_finder(display_opts)
     end
 
-    local function refresh_view(prompt)
+    local function refresh_view(prompt, preferred_key)
         invalidate_terminal_listing()
         agent_listing = nil
         local finder = finder_for(prompt, display_options(), true)
-        return refresh_preserving_selection(finder)
+        return refresh_preserving_selection(finder, preferred_key)
     end
 
     local function clear_view()
@@ -781,7 +796,9 @@ local function make_picker(opts)
                     or #repo.diagnostics > 0 and vim.fn.strtrans(repo.diagnostics[1])
                     or nil
                 update_worktree_title()
-                refresh_view(current_line())
+                local key = worktree_resume_key
+                worktree_resume_key = nil
+                refresh_view(current_line(), key)
             end)
         end)
     end
@@ -833,7 +850,7 @@ local function make_picker(opts)
     end
 
     local function set_context(index, prompt, rewrite_query)
-        terminal_reselect = nil
+        terminal_reselect, worktree_resume_key = nil, nil
         local preserve_literal = rewrite_query
             or (picker._sess_literal_prompt ~= nil and not pending_context_prefix(prompt))
         actions.cancel_action(picker)
@@ -874,6 +891,57 @@ local function make_picker(opts)
         return finder_for(prompt, display_options(), true)
     end
 
+    local function selected_action(value, mode)
+        local key = context_key()
+        if is_session() then
+            local binding = mappings[mode] and mappings[mode]["<CR>"]
+            if binding == false then
+                return nil
+            elseif binding ~= nil and binding ~= actions.enter then
+                return "Custom action"
+            end
+            return value.id and "Load session" or "Create session"
+        elseif key == "wt" then
+            local data = value.data
+            if data.repo ~= worktree_repo or data.prompt ~= current_line() then
+                return nil
+            end
+            local row = data.row
+            if row.kind ~= "worktree" then
+                return "Review worktree creation"
+            elseif not (row.bare or row.missing or row.prunable) then
+                return "Open worktree"
+            end
+        elseif key == "ws" then
+            return "Switch workspace"
+        elseif key == "trash" then
+            return "Restore snapshot"
+        elseif key == "mark" then
+            return "Load marked session"
+        elseif key == "agent" and attention.actions(value.data).focus.available then
+            return "Focus agent"
+        elseif key == "term" then
+            for _, action in ipairs(terminals.actions(value.data)) do
+                if action.default and action.available then
+                    return action.label
+                end
+            end
+        end
+    end
+
+    local function empty_result_hint(key)
+        if attention_only then
+            return current_line() ~= "" and "No matches · <C-u> clear query"
+                or "No attention results · :Sess agent: for all agents"
+        elseif path_mode then
+            return "No directories · edit the path"
+        elseif current_line() ~= "" then
+            local results = key == "trash" and "snapshots" or query.contexts[context].label:lower()
+            return "No " .. results .. " match · <C-u> clear query"
+        end
+        return empty_hints[key]
+    end
+
     local trimming_prefix_space = false
     picker_opts.prompt_prefix = label()
     picker_opts.default_text = initial
@@ -888,25 +956,35 @@ local function make_picker(opts)
         picker_opts.finder = require("telescope.finders").new_table({ results = {} })
     end
     if opts.get_status_text == nil then
-        picker_opts.get_status_text = function()
+        picker_opts.get_status_text = function(_, status_opts)
             local mode = vim.fn.mode(1)
             local hint = help.footer("regular", mode, {}, help_options)
+            local key = context_key()
             local status = picker and picker._sess_action_status
                 or picker and picker.finder and picker.finder._sess_listing
-            local parts = { status or "" }
-            if context_key() == "wt" then
-                local value = picker and selected_value()
-                local data = value and value.data
-                if data and data.repo == worktree_repo and data.prompt == current_line() then
-                    parts[#parts + 1] = data.row.kind == "worktree" and "<CR> Open"
-                        or "<CR> Review creation"
+            local parts = {}
+            local manager = picker and picker.manager
+            local count = manager and manager.num_results and manager:num_results()
+            local value = picker and count ~= 0 and selected_value()
+            local action = value and selected_action(value, mode:sub(1, 1) == "i" and "i" or "n")
+            if action then
+                parts[#parts + 1] = "<CR> " .. action
+            elseif count == 0 and (not status_opts or status_opts.completed) then
+                parts[#parts + 1] = empty_result_hint(key)
+            end
+            if status then
+                parts[#parts + 1] = status
+            end
+            if key == "wt" then
+                local restriction = value and value.data.removal_restriction
+                if restriction then
+                    parts[#parts + 1] = "No remove (" .. restriction .. ")"
                 end
-                parts[#parts + 1] = "<C-r> Refresh"
+                if count ~= 0 then
+                    parts[#parts + 1] = "<C-r> Refresh"
+                end
             else
-                if context_key() == "ws" then
-                    parts[#parts + 1] = "<CR> Switch"
-                elseif context_key() == "term" then
-                    local value = picker and selected_value()
+                if key == "term" then
                     if
                         value
                         and value.data
@@ -942,6 +1020,9 @@ local function make_picker(opts)
     end
     picker_opts.on_input_filter_cb = function(prompt)
         actions.clear_transient_action_status(picker)
+        if worktree_resume_key and prompt ~= initial then
+            worktree_resume_key = nil
+        end
         if terminal_reselect and prompt ~= terminal_reselect.prompt then
             terminal_reselect = nil
         end
@@ -1055,12 +1136,16 @@ local function make_picker(opts)
                 return
             end
             local action = remove and worktree_ui.remove or worktree_ui.activate
+            local reopen
             action(data.repo, data.row, {
                 valid = valid,
                 before_open = function()
-                    telescope_actions.close(buf)
+                    reopen = actions.close_for_transition(buf, picker, value)
                 end,
                 done = function(status)
+                    if reopen and status == "failed" then
+                        actions.offer_resume(reopen)
+                    end
                     if pending_worktree == token then
                         pending_worktree = nil
                         if picker_is_alive() and (status == "failed" or status == "removed") then
@@ -1264,20 +1349,21 @@ local function make_picker(opts)
                 return refresh_view(current_line())
             end
             if is_session() then
-                return actions.enter(buf)
+                return actions.enter(buf, value)
             end
-            telescope_actions.close(buf)
+            local anchor = workspace_state.get_workspace_anchor()
+            local reopen = actions.close_for_transition(buf, picker, value)
             local ok, err, _, diagnostics = api.workspace.switch(value.path)
-            log.diagnostics(diagnostics)
-            if not ok then
-                log.error(err)
+            actions.transition_result(reopen, ok, err, diagnostics)
+            if ok then
+                switch_feedback.workspace(anchor)
             end
             return
         end
         if is_session() then
             local found, failure, item = api.session.get(value)
             if found and item.metadata.created_at == value.metadata.created_at then
-                return actions.enter(buf)
+                return actions.enter(buf, value)
             end
             log.error(failure or "selected session changed")
             return refresh_view(current_line())
@@ -1303,12 +1389,9 @@ local function make_picker(opts)
                     return refresh_view(current_line())
                 end
             end
-            telescope_actions.close(buf)
+            local reopen = actions.close_for_transition(buf, picker, value)
             local ok, err, _, diagnostics = attention.focus(value.data, attention_only)
-            log.diagnostics(diagnostics)
-            if not ok then
-                log.error(err)
-            end
+            actions.transition_result(reopen, ok, err, diagnostics)
             return
         end
         local key = context_key()
@@ -1318,15 +1401,21 @@ local function make_picker(opts)
             log.error(err)
             return refresh_view(current_line())
         end
+        local anchor = key == "ws" and workspace_state.get_workspace_anchor()
+        local reopen
         if not provider.keep_open then
-            telescope_actions.close(buf)
+            reopen = actions.close_for_transition(buf, picker, value)
         end
         local success, failure, item, diagnostics = provider.enter(value.data)
-        log.diagnostics(diagnostics)
-        if not success then
-            log.error(failure)
-        elseif key == "trash" then
-            log.info(snapshot.restored(item))
+        actions.transition_result(reopen, success, failure, diagnostics)
+        if success then
+            if key == "trash" then
+                log.info(snapshot.restored(item))
+            elseif key == "ws" then
+                switch_feedback.workspace(anchor)
+            elseif key == "mark" then
+                switch_feedback.session(item)
+            end
         end
         if picker_is_alive() then
             refresh_view(current_line())
@@ -1519,6 +1608,7 @@ local function make_picker(opts)
                             picker._sess_action_status = nil
                         end
                     else
+                        worktree_resume_key = nil
                         return move(buf)
                     end
                 end
@@ -1640,7 +1730,7 @@ local function make_picker(opts)
         local set_selection = picker.set_selection
         picker.set_selection = function(self, row)
             set_selection(self, row)
-            if context_key() == "wt" then
+            if picker_is_alive() then
                 self:get_status_updater(self.prompt_win, self.prompt_bufnr)()
             end
         end
@@ -1675,15 +1765,31 @@ local function make_picker(opts)
     picker._sess_workspace_finder = function()
         return finder_for(current_line(), display_options(), false)
     end
+    picker._sess_capture_resume = function(value)
+        local resume_state = {
+            context = context,
+            prompt = current_line(),
+            key = selection.resume_key(value),
+            worktree_origin = context_key() == "wt" and worktree_origin or nil,
+        }
+        return function()
+            make_picker(opts, resume_state)
+        end
+    end
     picker:find()
     retain_literal_prefix(initial)
     install_hydration_close_hooks()
     sync_preview()
+    local resume_key = resume and resume.key
     if context_key() == "wt" then
+        worktree_resume_key, resume_key = resume_key, nil
         discover_worktrees()
     end
     if type(picker.refresh) == "function" then
-        refresh_preserving_selection(finder_for(initial, display_options(), not path_mode))
+        refresh_preserving_selection(
+            finder_for(initial, display_options(), not path_mode),
+            resume_key
+        )
     end
     picker._sess_layout_stop = layout.on_resize(picker, function(width, result_width)
         local before = picker.previewer

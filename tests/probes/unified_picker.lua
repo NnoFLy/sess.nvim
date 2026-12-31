@@ -12,7 +12,7 @@ assert(require("sess").setup({
     auto_resume = false,
     auto_save = false,
 }))
-require("sess.ui.command").setup()
+vim.cmd.runtime("plugin/sess.lua")
 local frontend, other, deleted = root .. "/frontend", root .. "/other", root .. "/deleted"
 vim.fn.mkdir(frontend, "p")
 vim.fn.mkdir(other, "p")
@@ -125,6 +125,7 @@ local steps = coroutine.create(function()
         local row = picker():get_selection()
         return row and row.value.directory and row.value.path == configured
     end, "configured directory did not appear in Sessions search")
+    status_contains("<CR> Create session")
     press("<CR>")
     wait_for(function()
         local current = api.state.current()
@@ -134,6 +135,82 @@ local steps = coroutine.create(function()
     assert(found, err)
     assert(saved and saved.id == api.state.current().id)
     assert(api.session.load(other_session.id))
+
+    -- A failed transition must leave focus in the editor until the user
+    -- resumes. Reopening must reselect by identity without replaying Enter.
+    for _, name in ipairs({ "resume-alpha", "resume-beta" }) do
+        local directory = root .. "/" .. name
+        vim.fn.mkdir(directory, "p")
+        assert(api.session.create(directory))
+    end
+    assert(api.session.load(other_session.id))
+    local origin = vim.api.nvim_get_current_win()
+    local load_session = api.session.load
+    local closed_prompt, attempts = nil, 0
+    api.session.load = function()
+        assert(vim.api.nvim_get_current_win() == origin)
+        assert(vim.fn.bufwinid(closed_prompt) == -1)
+        attempts = attempts + 1
+        return false, "injected picker transition failure"
+    end
+    open("Sess ss: name=resume")
+    expect(1, "name=resume")
+    wait_for(function()
+        local manager = picker().manager
+        return manager and manager:num_results() == 2
+    end, "the picker should find both resume targets")
+    status_contains("<CR> Load session")
+    local first = picker():get_selection().value.id
+    press("<C-n>")
+    local target = picker():get_selection().value
+    assert(target.id ~= first)
+    closed_prompt = prompt
+    press("<CR>")
+    assert(attempts == 1 and vim.api.nvim_get_current_win() == origin)
+    vim.cmd.SessPickerResume()
+    prompt = vim.api.nvim_get_current_buf()
+    expect(1, "name=resume")
+    wait_for(function()
+        local entry = picker():get_selection()
+        return entry and entry.value.id == target.id
+    end, "the resumed search did not reselect the same identity")
+    assert(attempts == 1, "resume replayed the failed load")
+    closed_prompt = prompt
+    press("<CR>")
+    assert(attempts == 2 and vim.api.nvim_get_current_win() == origin)
+    assert(api.session.delete(target))
+    vim.cmd.SessPickerResume()
+    prompt = vim.api.nvim_get_current_buf()
+    expect(1, "name=resume")
+    wait_for(function()
+        local entry = picker():get_selection()
+        return entry and entry.value.id == first and picker().manager:num_results() == 1
+    end, "the resumed search kept a deleted target")
+    assert(attempts == 2)
+    vim.cmd.SessPickerResume()
+    assert(vim.api.nvim_get_current_buf() == prompt, "resume is one-shot")
+    require("telescope.actions").close(prompt)
+    assert(vim.api.nvim_get_current_win() == origin)
+    vim.cmd.SessPickerResume()
+    assert(
+        vim.api.nvim_get_current_win() == origin,
+        "ordinary cancellation must not offer to resume"
+    )
+    api.session.load = function(id)
+        local success, failure, item = load_session(id)
+        return success, failure, item, { "injected picker diagnostic after commit" }
+    end
+    open("Sess name=resume")
+    expect(1, "name=resume")
+    status_contains("<CR> Load session")
+    press("<CR>")
+    assert(api.state.current().id == first)
+    local destination = vim.api.nvim_get_current_win()
+    vim.cmd.SessPickerResume()
+    assert(vim.api.nvim_get_current_win() == destination, "committed load must not offer to resume")
+    api.session.load = load_session
+    assert(api.session.load(other_session.id))
+    assert(api.session.delete(first))
 
     open("Sess frntend")
     expect(1, "frntend")
@@ -290,6 +367,7 @@ local steps = coroutine.create(function()
     open("Sess trash: deleted")
     expect(4, "deleted")
     select_provider("trash")
+    status_contains("<CR> Restore snapshot")
     preview_contains("Snapshot: ")
     press("<CR>")
     wait_for(function()
@@ -297,6 +375,7 @@ local steps = coroutine.create(function()
     end, "trash activation did not restore")
     expect(4, "deleted")
     assert(api.state.current().id == session.id, "trash activation loaded the restored session")
+    status_contains("No snapshots match")
     press("<Esc>")
     if vim.api.nvim_get_current_buf() == prompt then
         press("<Esc>")
@@ -306,7 +385,7 @@ local steps = coroutine.create(function()
     expect(3, "other")
     select_provider("ws")
     assert(not picker().preview_win)
-    status_contains("<CR> Switch")
+    status_contains("<CR> Switch workspace")
     local function expect_detailed_workspace(marker)
         local display = picker():get_selection().display()
         assert(display:match("^  " .. marker .. " other%s+"), display)
@@ -497,6 +576,7 @@ local steps = coroutine.create(function()
     local narrow = rows_by_kind({ available_width = 22 })
     local ascii = rows_by_kind({ available_width = 80, ascii_fallback = true })
     assert(wide.worktree.display:match("^● main%s+current"))
+    assert(wide.worktree.display:find("no remove (main)", 1, true))
     assert(wide["local"].display:match("^%+ feat/authentication%s+local branch"))
     assert(wide.remote.display:match("^%+ origin/feat/preview%s+remote branch"))
     assert(wide.new.display:match("^%+ feat/auth%s+new branch"))
@@ -525,7 +605,7 @@ local steps = coroutine.create(function()
     assert(selected_worktree().kind == "local", "stale callback changed the refreshed results")
     preview_contains("refs/heads/feat/authentication")
     assert(picker().prompt_title == "Worktrees · frontend")
-    status_contains("<CR> Review creation")
+    status_contains("<CR> Review worktree creation")
     press("<C-n>")
     assert(selected_worktree().kind == "new", "virtual row must follow fuzzy matches")
     preview_contains("Proposed path: " .. frontend .. ".worktrees/feat/auth")
@@ -533,12 +613,13 @@ local steps = coroutine.create(function()
     assert(selected_worktree().kind == "local")
     press("<C-u>")
     expect(7, "")
-    status_contains("<CR> Open")
+    status_contains("<CR> Open worktree")
+    status_contains("No remove (main)")
     press("<C-n>")
     assert(selected_worktree().kind == "local")
-    status_contains("<CR> Review creation")
+    status_contains("<CR> Review worktree creation")
     press("<C-p>")
-    status_contains("<CR> Open")
+    status_contains("<CR> Open worktree")
     press("feat/auth")
     expect(7, "feat/auth")
     press("<C-n>")
@@ -584,6 +665,27 @@ local steps = coroutine.create(function()
     end, "Sessions picker did not find the other session while Git was unavailable")
     vim.env.PATH = executable_path
 
+    -- Closing Worktrees cancels discovery callbacks. The failed open must
+    -- still leave an explicit resume request that starts a fresh discovery.
+    press("<Esc>")
+    open("Sess wt: branch=main")
+    expect(7, "branch=main")
+    status_contains("<CR> Open worktree")
+    local open_worktree = worktree.open
+    worktree.open = function(directory)
+        assert(directory == frontend and vim.fn.bufwinid(prompt) == -1)
+        return false, "injected worktree open failure"
+    end
+    press("<CR>")
+    assert(vim.fn.bufwinid(prompt) == -1)
+    worktree.open = open_worktree
+    vim.cmd.SessPickerResume()
+    prompt = vim.api.nvim_get_current_buf()
+    expect(7, "branch=main")
+    status_contains("<CR> Open worktree")
+    press("<Esc>")
+    open("Sess other")
+
     vim.ui.input = function(options, callback)
         assert(options.prompt:find("refs/heads/main", 1, true))
         callback(options.default)
@@ -606,6 +708,7 @@ local steps = coroutine.create(function()
     wait_for(function()
         return picker().manager and picker().manager:num_results() == 0
     end, "a supported worktree filter must not offer a creation row")
+    status_contains("No worktrees match")
     -- Worktree searches include paths, so a short query can match the random temp directory.
     local new_branch = "feat/novel-worktree-probe"
     press("<C-u>")

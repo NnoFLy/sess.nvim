@@ -78,6 +78,7 @@ local specs = {
     },
     save = { max_args = 0, reports_failure = true },
     sidebar = { max_args = 1, completion = "sidebar-action" },
+    status = { max_args = 0 },
     term = {
         reports_failure = true,
         handler = function(ctx)

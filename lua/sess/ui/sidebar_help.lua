@@ -57,7 +57,9 @@ function M.close()
     if vim.api.nvim_buf_is_valid(current.buf) and #vim.fn.win_findbuf(current.buf) == 0 then
         pcall(vim.api.nvim_buf_delete, current.buf, { force = true })
     end
-    if restore then
+    if not current.focused then
+        return true
+    elseif restore then
         restore_origin(current)
     elseif vim.api.nvim_win_is_valid(caller) then
         pcall(vim.api.nvim_set_current_win, caller)
@@ -65,15 +67,56 @@ function M.close()
     return true
 end
 
+function M.is_showing()
+    return popup ~= nil and not popup.focused
+end
+
+function M.scroll(direction)
+    if not M.is_showing() or vim.api.nvim_get_current_win() ~= popup.origin then
+        return false
+    end
+    vim.api.nvim_win_call(popup.win, function()
+        vim.cmd.normal({ args = { vim.keycode(direction > 0 and "<C-e>" or "<C-y>") }, bang = true })
+    end)
+    return true
+end
+
+function M.close_if_origin_changed()
+    if not M.is_showing() then
+        return true
+    end
+    if
+        vim.api.nvim_get_current_win() ~= popup.origin
+        or vim.api.nvim_win_get_cursor(popup.origin)[1] ~= popup.origin_line
+    then
+        return M.close()
+    end
+    return true
+end
+
 local open_popup
 
 function M.show(context)
+    local controls = {}
+    for _, action in ipairs({
+        { "next_session", "scroll down" },
+        { "prev_session", "scroll up" },
+        { "help", "toggle help" },
+        { "close", "dismiss" },
+        { "close_alt", "dismiss" },
+    }) do
+        local name, description = unpack(action)
+        local key = context.keymaps[name]
+        if key then
+            controls[#controls + 1] = key .. " " .. description
+        end
+    end
     local lines = {
         "SESS SIDEBAR ACTIONS",
         context.mode == "tabs"
                 and "Session actions on tab, agent, or terminal rows target their parent."
             or "Session actions on agent or terminal rows target their parent.",
-        "j/k, <C-f>/<C-b> scroll help; q/<Esc> dismiss.",
+        table.concat(controls, "; "),
         "",
     }
     local available, unavailable, groups_by_reason = {}, {}, {}
@@ -108,6 +151,7 @@ function M.show(context)
             if name == "accept" and context.accept_terminal then
                 terminal = context.accept_terminal
             elseif name == "accept" then
+                description = context.accept_label or description
                 reason = reason or context.accept_reason
             elseif name == "inspect" then
                 terminal = context.inspect_terminal
@@ -118,12 +162,12 @@ function M.show(context)
                 reason = context.row_reason or "select a terminal workload"
             elseif name == "show_completed" and context.showing_completed then
                 description = "Hide completed"
-            elseif context.mode == "tabs" and name == "accept" then
-                description = "Open tab or load session and focus agent"
             elseif context.mode == "tabs" and name == "rename" then
                 description = "Rename selected tab or session"
             elseif name == "acknowledge" and context.acknowledge then
                 description = context.acknowledge.label
+            elseif name == "focus_agent" and context.focus_label then
+                description = context.focus_label
             elseif context.agent_actions and context.agent_actions[condition] then
                 description = context.agent_actions[condition].label
             end
@@ -164,15 +208,17 @@ function M.show(context)
             end
         end
     end
-    return open_popup(lines, available_title, unavailable_title)
+    return open_popup(lines, available_title, unavailable_title, false)
 end
 
-function open_popup(lines, title, muted_from)
+function open_popup(lines, title, muted_from, focused)
+    focused = focused ~= false
     if not M.close() then
         return false
     end
     local origin = vim.api.nvim_get_current_win()
     local origin_tab = vim.api.nvim_get_current_tabpage()
+    local origin_line = not focused and vim.api.nvim_win_get_cursor(origin)[1] or nil
     local buf = vim.api.nvim_create_buf(false, true)
     local initialized, init_err = pcall(function()
         vim.b[buf].sess_transient_ui = true
@@ -196,7 +242,9 @@ function open_popup(lines, title, muted_from)
     end
     local width = math.max(1, math.min(78, vim.o.columns - 4))
     local height = math.max(1, math.min(#lines, vim.o.lines - vim.o.cmdheight - 4))
-    local ok, win = pcall(vim.api.nvim_open_win, buf, true, {
+    local ok, win = pcall(vim.api.nvim_open_win, buf, focused, {
+        focusable = focused,
+        mouse = true,
         relative = "editor",
         row = 1,
         col = math.max(0, math.floor((vim.o.columns - width) / 2) - 1),
@@ -210,11 +258,20 @@ function open_popup(lines, title, muted_from)
         require("sess.log").error("sidebar popup: " .. tostring(win))
         return false
     end
-    popup = { win = win, buf = buf, origin = origin, origin_tab = origin_tab }
+    popup = {
+        win = win,
+        buf = buf,
+        origin = origin,
+        origin_tab = origin_tab,
+        origin_line = origin_line,
+        focused = focused,
+    }
     local installed, install_err = pcall(function()
         vim.wo[win].wrap = true
-        for _, key in ipairs({ "q", "<Esc>" }) do
-            vim.keymap.set("n", key, M.close, { buffer = buf, silent = true, nowait = true })
+        if focused then
+            for _, key in ipairs({ "q", "<Esc>" }) do
+                vim.keymap.set("n", key, M.close, { buffer = buf, silent = true, nowait = true })
+            end
         end
         vim.api.nvim_create_autocmd("WinClosed", {
             pattern = tostring(win),
@@ -224,7 +281,7 @@ function open_popup(lines, title, muted_from)
                 if popup and popup.win == win then
                     local current = popup
                     popup = nil
-                    if not current.closing then
+                    if current.focused and not current.closing then
                         restore_origin(current)
                     end
                 end

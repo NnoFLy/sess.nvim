@@ -22,6 +22,40 @@ function M.key(value)
     return nil
 end
 
+-- A reopened picker must not select a replacement with the same display name,
+-- or a new incarnation reusing a catalog ID or worktree path.
+function M.resume_key(value)
+    if not value then
+        return nil
+    end
+    local provider = value.provider or "ss"
+    local data = value.data
+    local identity
+    if value.directory then
+        identity = { path = value.path }
+    elseif provider == "wt" then
+        local row, repo = data.row, data.repo
+        identity = {
+            common_dir = repo.common_dir,
+            common_identity = repo._common_identity,
+            kind = row.kind,
+            path = row.path,
+            checkout_identity = row._identity,
+            ref = row.ref,
+            oid = row.oid,
+            branch = row.branch,
+        }
+    elseif provider == "ws" or provider == "agent" then
+        identity = data.identity
+    elseif provider == "ss" or provider == "mark" then
+        local session = provider == "mark" and data.session or value
+        local metadata = session.metadata
+        identity = metadata
+            and { id = session.id, created_at = metadata.created_at, cwd = metadata.cwd }
+    end
+    return { resume = { provider = provider, id = value.id, identity = vim.deepcopy(identity) } }
+end
+
 local function same_key(left, right)
     if not left or not right then
         return false
@@ -30,6 +64,13 @@ local function same_key(left, right)
         return left.key == right.key
     end
     return left.id == right.id and left.directory == right.directory and left.path == right.path
+end
+
+local function matches(value, key)
+    if key.resume then
+        return vim.deep_equal(M.resume_key(value), key)
+    end
+    return same_key(M.key(value), key)
 end
 
 local function select_manager_entry(picker, index)
@@ -57,14 +98,14 @@ local function restore_from_manager(picker, key)
     local count = manager:num_results()
     for index = 1, count do
         local ok, entry = pcall(manager.get_entry, manager, index)
-        if ok and same_key(M.key(row_value(entry)), key) then
+        if ok and matches(row_value(entry), key) then
             return select_manager_entry(picker, index)
         end
     end
 
     -- A successful mutation can remove the selected row. Let Telescope select
     -- the first remaining row rather than retaining a stale entry.
-    if count > 0 then
+    if count > 0 and not key.resume then
         local row = 0
         if type(picker.get_reset_row) == "function" then
             local ok, result = pcall(picker.get_reset_row, picker)
@@ -101,13 +142,13 @@ function M.restore(picker, finder, key)
 
     local rows = finder and finder.results or {}
     for index, row in ipairs(rows) do
-        if same_key(M.key(row_value(row)), key) then
+        if matches(row_value(row), key) then
             pcall(picker.set_selection, picker, index)
             return true
         end
     end
 
-    if #rows > 0 then
+    if #rows > 0 and not key.resume then
         pcall(picker.set_selection, picker, 1)
         return true
     end

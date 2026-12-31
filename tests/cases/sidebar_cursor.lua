@@ -177,17 +177,22 @@ end
 snapshot.sessions, snapshot.current_id = sessions, sessions[1].id
 assert(sidebar.open())
 win = vim.api.nvim_get_current_win()
+assert(sidebar.session_visible(sessions[1]))
 vim.api.nvim_win_set_cursor(win, { 10, 0 })
 vim.cmd("normal! zt")
 local topline = vim.fn.line("w0")
 local bottom = vim.fn.line("w$")
 assert(topline > 1 and bottom < #sessions)
+assert(not sidebar.session_visible(sessions[1]))
+local destination = sessions[#sessions]
+assert(not sidebar.session_visible(destination))
 vim.api.nvim_win_set_cursor(win, { bottom, 0 })
-snapshot.current_id = sessions[#sessions].id
+snapshot.current_id = destination.id
 assert(sidebar.refresh())
 vim.cmd.redraw()
 fixture.equal(topline, vim.fn.line("w0"))
 fixture.equal({ bottom, 0 }, vim.api.nvim_win_get_cursor(win))
+assert(not sidebar.session_visible(destination))
 
 local bottom_session = math.floor((bottom - 3) / 2) + 1
 table.insert(sessions, table.remove(sessions, bottom_session))

@@ -339,6 +339,9 @@ local function get_buffer()
             buffer = state.buf,
             callback = function()
                 save_view()
+                if not help.close_if_origin_changed() then
+                    log.error("failed to close sidebar help after cursor movement")
+                end
             end,
         })
     end
@@ -414,7 +417,7 @@ local function row_options(width)
     return {
         available_width = width,
         active = true,
-        symbols = icons.for_display(),
+        symbols = icons.for_display({ icons = opts.terminal_icons_enabled() }),
         highlights = {
             current = "SessSidebarCurrent",
             active = "SessSidebarActive",
@@ -2241,8 +2244,11 @@ local function cycle_session(direction)
         end
     end
     if not current or target.id ~= current.id then
-        local ok, err, _, diagnostics = api().session.load(target)
+        local ok, err, item, diagnostics = api().session.load(target)
         notify_diagnostics(diagnostics)
+        if ok then
+            require("sess.ui.switch_feedback").session(item)
+        end
         return ok, err
     end
     return true
@@ -2304,6 +2310,25 @@ local function select_mouse()
     return false
 end
 
+local function accept_help(row, current, agent_actions, nonterminal)
+    if not row then
+        return
+    end
+    local is_current = current and current.id == row.session_id
+    if row.kind == "terminal_section" then
+        return nil, "select a terminal result"
+    elseif row.kind == "tab" then
+        return row.handle and "Open selected tab" or "Load session into selected tab"
+    elseif row.kind == "agent" then
+        local label = is_current and "Focus selected agent"
+            or "Load session and focus selected agent"
+        return label, not nonterminal and agent_actions.focus.reason or nil
+    elseif is_current then
+        return "Focus remembered agent, if any"
+    end
+    return "Load session, then focus remembered agent, if any"
+end
+
 local function install_mappings()
     for _, lhs in ipairs(state.installed_keys) do
         pcall(vim.keymap.del, "n", lhs, { buffer = state.buf })
@@ -2338,6 +2363,9 @@ local function install_mappings()
     map("toggle_all", expand_all)
     for name, direction in pairs({ next_session = 1, prev_session = -1 }) do
         map(name, function()
+            if help.scroll(direction) then
+                return true
+            end
             local ok, err = cycle_session(direction)
             if not ok then
                 report_error(err)
@@ -2381,6 +2409,9 @@ local function install_mappings()
         end)
     end
     map("help", function()
+        if help.is_showing() then
+            return help.close()
+        end
         local row = selected_row()
         local current = api().state.current()
         local row_types = state.options.mode == "tabs" and "session, tab, agent, or terminal"
@@ -2407,10 +2438,11 @@ local function install_mappings()
         end
         local terminal = row and row.terminal_entry
         local terminal_actions = terminal and terminal_ui.actions(terminal)
-        help.show({
+        local accept_label, accept_reason = accept_help(row, current, agent_actions, nonterminal)
+        return help.show({
             row_reason = reason,
-            accept_reason = row and row.kind == "terminal_section" and "select a terminal result"
-                or nil,
+            accept_label = accept_label,
+            accept_reason = accept_reason,
             accept_terminal = row
                     and row.kind == "terminal"
                     and terminal_actions
@@ -2424,14 +2456,23 @@ local function install_mappings()
             focus_reason = focus_reason,
             inspect_reason = inspect_reason,
             agent_actions = shared_agent_row and agent_actions or nil,
+            focus_label = shared_agent_row
+                    and (current and current.id == row.session_id and "Focus" or accept_label)
+                or nil,
             acknowledge = agent_actions.acknowledge,
             busy = state.pending_action ~= nil or state.refreshing,
             keymaps = keymaps,
             mode = state.options.mode,
         })
     end)
-    map("close", M.close)
-    map("close_alt", M.close)
+    local function close_help_or_sidebar()
+        if help.is_showing() then
+            return help.close()
+        end
+        return M.close()
+    end
+    map("close", close_help_or_sidebar)
+    map("close_alt", close_help_or_sidebar)
     -- Native clicks select rows and let Neovim start dragging the split.
     map("accept_mouse", function()
         if select_mouse() then
@@ -2671,6 +2712,50 @@ end
 
 function M.is_open()
     return state.open and attached_window() ~= nil
+end
+
+--- True only when the committed sidebar shows the full current session name.
+function M.session_visible(item)
+    local win = attached_window()
+    local name = item and item.metadata and item.metadata.name
+    if
+        not win
+        or not state.open
+        or state.rendering
+        or not presentation_intact()
+        or type(name) ~= "string"
+        or name == ""
+        or vim.fn.pumvisible() == 1
+    then
+        return false
+    end
+    for _, candidate in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if vim.api.nvim_win_get_config(candidate).relative ~= "" then
+            return false -- The sidebar may be covered by another UI.
+        end
+    end
+    local dimensions = vim.fn.getwininfo(win)[1]
+    local view = vim.api.nvim_win_call(win, vim.fn.winsaveview)
+    if not dimensions or view.leftcol ~= 0 then
+        return false
+    end
+    local width = vim.api.nvim_win_get_width(win) - dimensions.textoff
+    for index, row in ipairs(state.rows) do
+        if row.kind == "session" and row.current and row.session_id == item.id then
+            local line = state.row_lines[index]
+            local part = row.session_name_part and row.display_parts[row.session_name_part]
+            return line ~= nil
+                and line >= dimensions.topline
+                and line <= dimensions.botline
+                and part ~= nil
+                and part.text == name
+                and vim.fn.strdisplaywidth(row.display) <= width
+                and vim.api.nvim_win_call(win, function()
+                    return vim.fn.foldclosed(line) == -1
+                end)
+        end
+    end
+    return false
 end
 
 -- Return the committed agent only while the same editing view owns the row.
@@ -2962,6 +3047,9 @@ vim.api.nvim_create_autocmd({ "WinEnter", "TabEnter", "BufWinEnter" }, {
             end
         end
         local win = attached_window(tab)
+        if event.event == "WinEnter" and not help.close_if_origin_changed() then
+            report_error("failed to close sidebar help on window change")
+        end
         if event.event == "TabEnter" then
             if not help.close() then
                 report_error("failed to close sidebar help on tab change")

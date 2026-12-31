@@ -15,11 +15,46 @@ local preview = require("telescope._extensions.sess.preview")
 local search = require("telescope._extensions.sess.search")
 local clipboard = require("sess.ui.clipboard")
 local session_delete = require("sess.ui.session_delete")
+local switch_feedback = require("sess.ui.switch_feedback")
 
 -- Telescope callbacks can outlive the keypress that started them (notably
 -- vim.ui.input). Keep the guard in this adapter so a second mapping cannot
 -- start a competing lifecycle operation while the first one is pending.
 local pending_actions = {}
+local pending_resume
+
+function M.offer_resume(resume)
+    if resume then
+        pending_resume = resume
+        log.info("Run :SessPickerResume to resume the search")
+    end
+end
+
+function M.resume()
+    if not pending_resume then
+        log.info("No failed Sess picker search to resume")
+        return false
+    end
+    local resume = pending_resume
+    pending_resume = nil
+    resume()
+    return true
+end
+
+-- Capture before Telescope tears down the prompt and restores the editor.
+function M.close_for_transition(prompt_bufnr, picker, value)
+    local resume = picker and picker._sess_capture_resume and picker._sess_capture_resume(value)
+    actions.close(prompt_bufnr)
+    return resume
+end
+
+function M.transition_result(resume, ok, err, diagnostics)
+    log.diagnostics(diagnostics)
+    if not ok then
+        log.error(err)
+        M.offer_resume(resume)
+    end
+end
 
 -- Input, hydration, and lifecycle refreshes share the same sticky-error policy.
 function M.clear_transient_action_status(picker)
@@ -453,9 +488,10 @@ local function selected_path(value)
 end
 
 ---@param prompt_bufnr number
+---@param value? Sess.TelescopeSessionEntry
 ---@return nil
-function M.enter(prompt_bufnr)
-    local value = selected_value()
+function M.enter(prompt_bufnr, value)
+    value = value or selected_value()
     if not value then
         return
     end
@@ -464,20 +500,24 @@ function M.enter(prompt_bufnr)
         return
     end
 
-    -- Enter replaces the current layout, so retain the existing close-before-
-    -- transition contract even when the lifecycle operation later fails.
-    actions.close(prompt_bufnr)
+    local resume = M.close_for_transition(prompt_bufnr, picker, value)
 
-    local ok, err, _, diagnostics
+    local ok, err, item, diagnostics, created
     if value.directory then
-        ok, err, _, diagnostics = load_or_create.run(value.path)
+        ok, err, item, diagnostics, created = load_or_create.run(value.path)
     elseif value.id == nil then
-        ok, err, _, diagnostics = api.session.create(value.metadata.cwd)
+        ok, err, item, diagnostics = api.session.create(value.metadata.cwd)
+        created = ok
     else
-        ok, err, _, diagnostics = api.session.load(value.id)
+        ok, err, item, diagnostics = api.session.load(value.id)
     end
 
-    report_result(picker, ok, err, diagnostics)
+    M.transition_result(resume, ok, err, diagnostics)
+    if ok and created then
+        log.info("Current session: " .. item.metadata.name)
+    elseif ok then
+        switch_feedback.session(item)
+    end
     finish_action(prompt_bufnr, picker, ok and "Done" or "Failed")
 end
 

@@ -4,7 +4,7 @@ local log = require("sess.log")
 ---@param ctx Sess.CommandContext
 ---@return boolean
 return function(ctx)
-    local ok, err, _, diagnostics = session_api.last()
+    local ok, err, item, diagnostics = session_api.last()
     if not ok then
         if err == "no previous session" then
             err = "No previous session"
@@ -16,6 +16,7 @@ return function(ctx)
     end
 
     log.diagnostics(diagnostics)
+    require("sess.ui.switch_feedback").session(item)
 
     return true
 end

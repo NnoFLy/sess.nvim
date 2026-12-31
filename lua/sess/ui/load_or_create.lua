@@ -5,7 +5,7 @@ local M = {}
 
 -- Load a directory obtained from the filesystem, not an escaped command argument.
 ---@param normalized string
----@return boolean, string?, Sess.Session?, string[]?
+---@return boolean, string?, Sess.Session?, string[]?, boolean? created
 function M.run_directory(normalized)
     local found, lookup_err, existing = api.session.get_by_path(normalized)
     if not found then
@@ -31,11 +31,11 @@ function M.run_directory(normalized)
         diagnostics[#diagnostics + 1] = "failed to open file explorer: " .. tostring(explorer_err)
     end
 
-    return ok, err, item, diagnostics
+    return ok, err, item, diagnostics, true
 end
 
 ---@param cwd string
----@return boolean, string?, Sess.Session?, string[]?
+---@return boolean, string?, Sess.Session?, string[]?, boolean? created
 function M.run(cwd)
     local normalized, path_err = path.normalize_existing(cwd)
     if not normalized then

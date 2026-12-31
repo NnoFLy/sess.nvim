@@ -66,15 +66,18 @@ package.loaded["telescope._extensions.sess.pickers"] = {
 vim.cmd("Sess restore")
 assert(errors[#errors]:find(":Sess trash:", 1, true))
 
+fixture.directory("unmatched-directory")
 for _, text in ipairs({
     "",
     "ss: save",
+    "ss: status",
     "ss: agent:pi",
     "term:npm",
     "agent: pi",
     "list",
     "terms all",
     "ordinary text",
+    "unmatched-directory",
 }) do
     vim.cmd("Sess" .. (text == "" and "" or (" " .. text)))
     fixture.equal(text, requests[#requests])

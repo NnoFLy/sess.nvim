@@ -49,8 +49,12 @@ require("sess").setup()
 From your project directory, run `:Sess load` to open its session or create one.
 Open another project with `:Sess load ./other-project`, then use `:Sess last` to
 switch back. Use an explicit path (`./`, `../`, `~/`, or `/`) for a directory
-that already exists. A bare name like `project` looks up a saved session.
+that already exists. A bare name like `project` looks up a saved session. If
+only the directory exists, Sess suggests `:Sess load ./project` and leaves the
+editor unchanged. To load a session named `status`, use `:Sess load status`.
 
+- `:Sess status` shows the workspace anchor, current session and its directory,
+  active session count, and whether auto-resume is enabled. No Telescope needed.
 - `:Sess workspace ~/.config/nvim` restores that directory's workspace. If none
   is saved, Sess opens the directory's own session. `:Sess workspace`
   without a path is shorthand for `:Sess ws:` in the unified Telescope picker.
@@ -81,9 +85,12 @@ Keep the store private and run `:checkhealth sess` if setup or loading fails.
 
 `:Sess sidebar` toggles the sidebar without moving focus. To focus it, use
 `:Sess sidebar focus`, which opens it if needed. Press `<CR>` to open a row,
-`<Tab>` to expand or collapse a session, and `?` for shortcuts. `●` marks the
-current session and `◆` marks the previous one. Session headers show Git
-status when available. Set `integrations.git.enabled = false` to skip Git
+`<Tab>` to expand or collapse a session, and `?` for shortcuts for the selected
+row. Help leaves focus in the sidebar. Use `<C-j>` and `<C-k>` to scroll it,
+and `?`, `q`, or `<Esc>` to dismiss it. `●` marks the current session and `◆`
+marks the previous one. At narrow widths, session names and attention markers
+have priority over paths and status details. Session headers show Git status
+when available. Set `integrations.git.enabled = false` to skip Git
 checks, which may run repository-configured filters.
 
 By default (`sidebar.mode = "tabs"`), expanded sessions show tabs and any
@@ -182,10 +189,11 @@ with project-2 current. Starting Neovim in project-1 reopens both sessions,
 with project-2 current and project-1 available through `:Sess last`. Opening
 project-2 directly selects its own workspace, not project-1's. `:cd`, `:tcd`,
 `:lcd`, and ordinary session operations don't change the anchor; only an explicit
-`:Sess workspace` switch does. Manual workspace switching also works with
-`auto_resume = false`. If init code changes directories, call `setup()` first to
-use the original cwd
-for bare launches. Sess doesn't search parent directories or infer a Git root.
+`:Sess workspace` switch does. `:Sess status` distinguishes an unbound workspace
+from a bound workspace with no active sessions. Manual workspace switching
+also works with `auto_resume = false`. If init code changes directories, call
+`setup()` first to use the original cwd for bare launches. Sess doesn't search
+parent directories or infer a Git root.
 
 On a first launch, Sess loads the exact directory's saved session or creates
 one after a clean catalog lookup. It only takes over an empty editor or a
@@ -313,6 +321,7 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess create [path]` | Create or open a session for a directory. |
 | `:Sess load [name/id/path/@mark]` | Open a saved session, or create one for an existing directory. |
 | `:Sess save` | Save the current session snapshot. |
+| `:Sess status` | Show the current workspace binding and session state without changing either. |
 | `:Sess last` | Return to the previous session or, if none is recorded, the most recently used usable saved session. |
 | `:Sess unload [target]` | Close resources owned only by that session. |
 | `:Sess delete [target]` | Move a saved session to trash. |
@@ -328,6 +337,7 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess next-blocked` / `:Sess next-done` | Focus the next blocker or unseen finish, wrapping at the end. |
 | `:Sess acknowledge` | Acknowledge the completion in the currently focused live agent terminal. |
 | `:Sess [context:] [query]` | Open the Telescope picker, starting in Sessions unless a prefix selects another context. |
+| `:SessPickerResume` | Reopen a search offered after a failed picker action. |
 | `:Sess workspace [directory]` | Open the Workspaces picker (`ws:`), or switch directly to a directory's workspace or session. |
 | `:Sess worktree [target]` | Open the Worktrees picker (`wt:`), or open an exact Git target. Offers to create a worktree for an available or new branch. |
 | `:Sess worktree remove` | Choose a clean, inactive linked worktree to remove. Keeps its branch and saved session. |
@@ -565,12 +575,20 @@ Type a prefix in the picker or pass it to the command: `:Sess agent:pi` and
 `:Sess agent: pi` are equivalent. Use `field=value` filters, for example
 `:Sess ss: agent=pi status=working`, `:Sess ss: path=personal @a`, or
 `:Sess term: npm session=frontend`. Extra text is fuzzy-matched. Prefixes and
-direct subcommands complete on the command line. Exact subcommands still take
-precedence: `:Sess save` saves, whereas `:Sess ss: save` searches.
+direct subcommands complete on the command line. Unrecognized words are search
+text. Exact subcommands take precedence: `:Sess status` reports state,
+`:Sess ss: status` searches, and `:Sess load status` loads that named session.
 With an empty query and the default sort, pinned sessions appear first. The
 current session appears only if pinned. A `+` row is a directory without a
 saved session. Press `<Enter>` to create and load its session, including for
 directories matched by the `paths` setting.
+
+The prompt identifies the mode and what `<Enter>` will do for the selected
+row. With no matches, it suggests a next step for that mode. If an action
+fails after closing the picker and Sess offers `:SessPickerResume`, run it to
+reopen the same search. Sess rebuilds the results and reselects the original
+item only if it still matches. It never runs the action again for you, and it
+doesn't reopen on cancellation or after a completed action with warnings.
 
 In `term:` and `agent:`, results are grouped under non-selectable workspace
 headings. The current workspace appears first and is marked with `●`. Sessions
@@ -637,7 +655,8 @@ if it can determine it from local remote HEAD refs. Otherwise it asks for a
 starting ref. Sess never fetches.
 
 Without Telescope, specify a target such as `:Sess worktree feat/auth`.
-In the picker, `<C-d>` requests removal. You can also use
+In the picker, `<C-d>` requests removal. Known restrictions are shown before
+removal, and Sess checks again before acting. You can also use
 `:Sess worktree remove` without Telescope. Confirmations default to Cancel.
 If unmodified file buffers still refer to the checkout, Sess asks a second
 time and leaves those buffers open. Scratch buffers do not block removal.

@@ -3,11 +3,21 @@ local help = require("sess.ui.sidebar_help")
 local origin = vim.api.nvim_get_current_win()
 local ns = vim.api.nvim_get_namespaces().sess_sidebar_help
 
+local function help_window()
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if vim.api.nvim_win_get_config(win).relative ~= "" then
+            return win, vim.api.nvim_win_get_buf(win)
+        end
+    end
+    error("sidebar help window missing")
+end
+
 local function show(context)
     context.keymaps = require("sess.api.opts").get().sidebar.keymaps
     assert(help.show(context))
-    local buf = vim.api.nvim_get_current_buf()
-    return vim.api.nvim_buf_get_lines(buf, 0, -1, false), buf
+    fixture.equal(origin, vim.api.nvim_get_current_win())
+    local win, buf = help_window()
+    return vim.api.nvim_buf_get_lines(buf, 0, -1, false), buf, win
 end
 
 local function find(lines, text, exact)
@@ -101,15 +111,16 @@ assert(help.close())
 -- Narrow editors retain complete, wrapped text and a scrollable help window.
 local columns, height = vim.o.columns, vim.o.lines
 vim.o.columns, vim.o.lines = 40, 12
-lines, buf = show({ row_reason = row_reason, mode = "agents" })
-local win = vim.api.nvim_get_current_win()
+local win
+lines, buf, win = show({ row_reason = row_reason, mode = "agents" })
 assert(vim.api.nvim_win_get_width(win) <= 36)
 assert(vim.wo[win].wrap)
 assert(vim.api.nvim_win_get_height(win) < #lines)
 find(lines, "Load session, then focus selected/remembered agent")
-vim.cmd("normal! G")
-fixture.equal(#lines, vim.api.nvim_win_get_cursor(win)[1])
-vim.fn.maparg("q", "n", false, true).callback()
+local top = vim.fn.line("w0", win)
+assert(help.scroll(1))
+assert(vim.fn.line("w0", win) > top)
+assert(help.close())
 assert(not vim.api.nvim_buf_is_valid(buf))
 fixture.equal(origin, vim.api.nvim_get_current_win())
 vim.o.columns, vim.o.lines = columns, height

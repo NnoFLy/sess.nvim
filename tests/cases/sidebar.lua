@@ -105,8 +105,17 @@ assert(vim.fn.maparg("zi", "n", false, true).buffer == 1)
 local copy = vim.fn.maparg("Y", "n", false, true)
 assert(copy.buffer == 1 and copy.nowait == 0)
 assert(vim.fn.maparg("YY", "n", false, true).nowait == 1)
+local function help_window()
+    for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+        if vim.api.nvim_win_get_config(win).relative ~= "" then
+            return win, vim.api.nvim_win_get_buf(win)
+        end
+    end
+    error("sidebar help window missing")
+end
 vim.fn.maparg("gh", "n", false, true).callback()
-local help_text = table.concat(vim.api.nvim_buf_get_lines(0, 0, -1, false), "\n")
+local _, help_buf = help_window()
+local help_text = table.concat(vim.api.nvim_buf_get_lines(help_buf, 0, -1, false), "\n")
 assert(help_text:match("Y +Copy full session cwd"))
 assert(help_text:match("YY +Rename selected tab or session"))
 assert(help_text:match("gh +Open this help"))
@@ -137,8 +146,8 @@ end
 local original_sidebar = vim.api.nvim_get_current_win()
 check_attachment(original_sidebar)
 vim.fn.maparg("gh", "n", false, true).callback()
-local help_win = vim.api.nvim_get_current_win()
-assert(help_win ~= original_sidebar)
+local help_win = help_window()
+fixture.equal(original_sidebar, vim.api.nvim_get_current_win())
 local closed = 0
 local watch_close = vim.api.nvim_create_autocmd("WinClosed", {
     pattern = tostring(original_sidebar),

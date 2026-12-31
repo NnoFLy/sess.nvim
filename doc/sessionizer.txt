@@ -279,11 +279,22 @@ Commands                                                     *sess-commands*
 
     Start a path argument with ./, ../, ~/ or /. For example, :Sess load
     ./project uses the directory; :Sess load project looks up a saved
-    session. A mark goes through the same load lifecycle as any other target.
+    session. If the name is not saved and a directory with that name exists,
+    Sess suggests the explicit relative path without opening it. A mark goes
+    through the same load lifecycle as any other target. Use :Sess load status
+    to load a session named status.
 
     Switching leaves the outgoing session active, including unsaved edits
     and running jobs. Returning to it restores its live view. To close
     resources owned only by that session, use |:Sess-unload| instead.
+
+:Sess status                                                 *:Sess-status*
+    Report the workspace anchor, current session name and directory, active
+    session count, and whether auto-resume is enabled. The anchor comes from
+    Sess state, not the current working directory. An unbound workspace and
+    a bound workspace with no active sessions are reported separately.
+    Does not change editor state or discover Git, tmux, or agents. Does not
+    require Telescope.
 
 :Sess workspace [directory]                             *:Sess-workspace*
     Switch to the workspace anchored at an existing directory, relative or
@@ -586,7 +597,11 @@ shows its name and working directory. With RGB colors, both header lines
 share a tint based on the Normal background, or black or white according to
 'background'. Override SessSidebarStripe to set the tint and
 SessSidebarCursorLine to change the cursor highlight. The cursor is
-underlined by default so it remains visible on shaded rows.
+underlined by default so it remains visible on shaded rows. In narrow
+sidebars, the current-session marker, names and attention symbols take
+priority over paths and status details. Shortened session names retain both
+ends where space permits; if two still look alike, numbered hints distinguish
+them. With terminal_icons = false, the sidebar uses text-only markers.
 
 With a Git summary, the directory moves onto the first line. The second
 shows the branch and counts, for example main ↑2 +1 ~3 ?4. ↑ counts commits
@@ -710,18 +725,22 @@ the former copy shortcut: >lua
                       Show status details for an agent row or associated tab
                       without focusing it or acknowledging a completion.
       ?             help
-                      Open scrollable help. Available actions come first;
-                      unavailable ones are dimmed and grouped by reason
-                      under ▸ headings.
+                      Show or hide scrollable help for the selected row
+                      without moving focus. Available actions come first;
+                      unavailable ones are dimmed and grouped by reason.
       q / <Esc>     close / close_alt
                       Close the sidebar.
       <2-LeftMouse> accept_mouse
                       Accept the clicked row. Set to a mouse press such as
                       <LeftMouse>, or to false to unmap it.
 
-In help, q and <Esc> close the help window and return focus. Pending prompts
-block conflicting actions and refreshes. If the sidebar closes and reopens,
-or the target disappears, a late reply cannot act on the old selection.
+While help is visible, the next and previous session keys scroll help
+instead (<C-j> and <C-k> by default). The help and close keys (?, q, <Esc>
+by default) dismiss it without closing the sidebar.
+
+Pending prompts block conflicting actions and refreshes. If the sidebar
+closes and reopens or the target disappears, a late reply cannot act on
+the old selection.
 Cancelling keeps the live state and sidebar open. Errors are reported
 separately from diagnostics on successful actions.
 
@@ -944,7 +963,20 @@ leading prefix in the prompt or on the command line. The fixed prompt
 label changes; the prefix itself is not part of the editable query.
 For example, agent:pi and agent: pi both open Agents with the query pi.
 Only one prefix is consumed: ss: agent:pi searches Sessions for the
-literal text agent:pi, which is preserved when cycling contexts.
+literal text agent:pi, which is preserved when cycling contexts. Unrecognized
+words after :Sess remain search text. An exact subcommand takes precedence:
+:Sess status reports state, and :Sess ss: status searches Sessions.
+
+The picker shows the mode and the selected row's <Enter> action. When there
+are no matches, it suggests a next step for the current mode.
+
+                                                               *:SessPickerResume*
+If a transition fails after closing the picker, Sess may offer
+:SessPickerResume. Run it to reopen the same mode and query. The editor keeps
+focus until you request the picker. Sess rebuilds the results and only
+reselects the old item if its identity still matches; it never repeats the
+operation. Cancelling an action or completing it with diagnostics does not
+open or offer to resume the picker.
 
     Prefix  Context     Search fields and <Enter> action ~
     ss:     Sessions    Names, paths, marks, labels, agents and status;
@@ -1038,7 +1070,9 @@ the created path. The branch and worktree remain; select that worktree to
 retry opening it. Directory session hooks and diagnostics still apply.
 
 <C-d> in Worktrees and |:Sess-worktree-remove| ask before removing an
-existing checkout. If unmodified file buffers still refer to the checkout,
+existing checkout. The picker shows restrictions it already knows about;
+those hints do not replace the removal checks. If unmodified file buffers
+still refer to the checkout,
 Sess asks a second time and leaves those buffers open even though the files
 are removed from disk. Both prompts default to Cancel. Scratch buffers with
 'buftype' set to "nofile" do not block removal.

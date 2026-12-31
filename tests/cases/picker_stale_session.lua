@@ -74,3 +74,29 @@ fixture.equal(replacement.metadata.name, item.metadata.name)
 assert(picker._sess_action_pending)
 input(nil)
 assert(not picker._sess_action_pending)
+
+-- A reused catalog ID or replaced workspace record is not a match for the
+-- closed search. Strict restoration leaves Telescope's new default alone.
+local picker_selection = require("telescope._extensions.sess.selection")
+local restored = {}
+local resumed_picker = {
+    set_selection = function(_, row)
+        restored[#restored + 1] = row
+    end,
+}
+local old_key = picker_selection.resume_key(other)
+assert(not picker_selection.restore(resumed_picker, { results = { replacement } }, old_key))
+fixture.equal({}, restored)
+assert(picker_selection.restore(resumed_picker, { results = { replacement, other } }, old_key))
+fixture.equal({ 2 }, restored)
+
+local old_workspace = { provider = "ws", id = "/same", data = { identity = { ino = 1 } } }
+local new_workspace = { provider = "ws", id = "/same", data = { identity = { ino = 2 } } }
+assert(
+    not picker_selection.restore(
+        resumed_picker,
+        { results = { new_workspace } },
+        picker_selection.resume_key(old_workspace)
+    )
+)
+fixture.equal({ 2 }, restored)

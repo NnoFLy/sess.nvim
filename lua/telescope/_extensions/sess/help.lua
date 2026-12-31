@@ -311,7 +311,9 @@ local function action_rows(kind, mappings, options, value, context, provider)
                     and shared("Clear selected mark (confirm)", "<C-d>")
                 or shared("Clear selected mark (unavailable)")
         elseif context == "wt" then
-            rows[2] = shared("Remove selected worktree (confirm)", "<C-d>")
+            local reason = value and value.data and value.data.removal_restriction
+            rows[2] = reason and shared("Remove unavailable (" .. reason .. ")")
+                or shared("Remove selected worktree (confirm)", "<C-d>")
             rows[3] = shared("Refresh Git worktrees and branches", "<C-r>")
         end
         if agent_actions then

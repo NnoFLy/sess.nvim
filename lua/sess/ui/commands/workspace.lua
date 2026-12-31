@@ -7,9 +7,12 @@ return function(context)
         return require("sess.ui.telescope")("ws:")
     end
 
+    local previous_anchor = require("sess.state").get_workspace_anchor()
     local ok, err, _, diagnostics = resume.switch(directory)
     log.diagnostics(diagnostics)
-    if not ok then
+    if ok then
+        require("sess.ui.switch_feedback").workspace(previous_anchor)
+    else
         log.error(err)
     end
     return ok

@@ -196,6 +196,7 @@ local function session_parts(session, options, hide_path)
     local marker_highlight = highlights[state_name]
     if
         session.id
+        and state_name ~= "current"
         and options.previous_id == session.id
         and (options.show_previous == true or options.show_metadata ~= false)
     then
@@ -215,6 +216,7 @@ local function session_parts(session, options, hide_path)
         parts[#parts + 1] = {
             text = pinned and (symbols.metadata.pinned .. " ") or "  ",
             highlight = pinned and highlights.metadata or nil,
+            omit_priority = options.sidebar_header and (pinned and 1 or 3) or nil,
         }
     end
     parts[#parts + 1] = { text = marker .. " ", highlight = marker_highlight }
@@ -223,9 +225,12 @@ local function session_parts(session, options, hide_path)
         highlight = highlights.mark,
         omit_priority = 2,
     }
-    parts[#parts + 1] = {
-        text = pad(name, options.name_width or 0),
+    local name_index = #parts + 1
+    parts[name_index] = {
+        text = options.sidebar_header and name or pad(name, options.name_width or 0),
         highlight = options.name_highlight or highlights.name,
+        truncate = options.sidebar_header and "middle" or nil,
+        ellipsis = options.sidebar_header and options.symbols.ellipsis or nil,
         shrink_priority = 3,
         min_width = 1,
     }
@@ -256,7 +261,7 @@ local function session_parts(session, options, hide_path)
             table.insert(fitted, secondary_index, { text = string.rep(" ", gap) })
         end
     end
-    return fitted
+    return fitted, name_index
 end
 
 local function parts_text(parts)
@@ -318,12 +323,11 @@ local function session_detail(left, agents, options, loaded, stale)
             if piece.shrink_priority then
                 minimum_left = minimum_left
                     + math.min(piece.min_width or 0, display.display_width(piece.text))
-            elseif not piece.text:match("^%s*$") then
+            elseif piece.omit_priority == nil and not piece.text:match("^%s*$") then
                 minimum_left = minimum_left + display.display_width(piece.text)
             end
         end
-        -- Give Git counts priority over the lower agent counts, but keep the first
-        -- agent indicator even when Git no longer fits beside it.
+        -- Reserve room for attention before optional Git counts or paths.
         local first_width = display.display_width(summary[1].text)
         gap = math.min(gap, math.max(1, width - minimum_left - first_width))
         local summary_width = math.max(first_width, width - minimum_left - gap)
@@ -373,7 +377,8 @@ local function active_session_row(session, view, options, widths)
     then
         summary = agent_summary(agents, loaded, stale, options.symbols.separator)
     end
-    local parts = session_parts(session, {
+    local parts, name_index = session_parts(session, {
+        sidebar_header = options.path_on_second_line,
         expandable = true,
         expanded = options.expanded,
         active = true,
@@ -393,7 +398,7 @@ local function active_session_row(session, view, options, widths)
         available_width = options.available_width,
         symbols = options.symbols,
         highlights = options.highlights,
-    }, options.path_on_second_line and not detail_parts)
+    }, options.path_on_second_line)
     local row = row_base("session", session, {
         key = M.session_key(session.id),
         depth = 0,
@@ -406,6 +411,7 @@ local function active_session_row(session, view, options, widths)
     row.session = session
     row.value.session_id = session.id
     row.value.current = current
+    row.session_name_part = options.path_on_second_line and name_index or nil
     row.display_parts = parts
     row.display = parts_text(parts)
     if detail_parts then
@@ -423,6 +429,47 @@ local function active_session_row(session, view, options, widths)
     row.search_fields = fields
     row.ordinal = search.ordinal(fields)
     return row, agents, mark
+end
+
+local function finish_sidebar_headers(headers, options)
+    local groups = {}
+    for _, row in ipairs(headers) do
+        local name = row.display_parts[row.session_name_part].text
+        groups[name] = groups[name] or {}
+        table.insert(groups[name], row)
+    end
+    local width = options.available_width
+    for _, group in pairs(groups) do
+        if #group > 1 then
+            -- Stable across refreshes and manual reordering, even if a common
+            -- prefix and suffix survived while the distinguishing middle didn't.
+            table.sort(group, function(a, b)
+                return a.key < b.key
+            end)
+            for index, row in ipairs(group) do
+                local part = row.display_parts[row.session_name_part]
+                local suffix = " #" .. index
+                local budget = display.display_width(part.text) - display.display_width(suffix)
+                if budget >= 1 then
+                    part.text = display.truncate_middle(part.text, budget, options.ellipsis)
+                        .. suffix
+                end
+            end
+        end
+        for _, row in ipairs(group) do
+            local parts = row.display_parts
+            if options.details_by_id and options.details_by_id[row.session_id] then
+                local remaining = width and width - display.display_width(parts_text(parts)) - 2
+                if not remaining or remaining >= 2 then
+                    local cwd = session_path_part(row.session, options)
+                    cwd.text = display.truncate_middle(cwd.text, remaining, options.ellipsis)
+                    parts[#parts + 1] = { text = "  " }
+                    parts[#parts + 1] = cwd
+                end
+            end
+            row.display = parts_text(parts)
+        end
+    end
 end
 
 local function active_agent_row(session, agent, index, count, parent, view, options, mark)
@@ -614,6 +661,7 @@ end
 
 local function layout_children(rows, children, options)
     local identity_width, identity_min, status_width, marker_width = 0, 0, 0, 0
+    local name_min = options.path_on_second_line and 6 or 2
     local compact =
         { symbols = options.symbols, highlights = options.highlights, style = "compact" }
     for _, child in ipairs(children) do
@@ -625,7 +673,7 @@ local function layout_children(rows, children, options)
             identity_width = math.max(identity_width, prefix_width + name_width)
             identity_min = math.max(
                 identity_min,
-                prefix_width + math.min(name_width, (child.name_prefix_width or 0) + 2)
+                prefix_width + math.min(name_width, (child.name_prefix_width or 0) + name_min)
             )
             status_width =
                 math.max(status_width, status and display.display_width(status.text) or 0)
@@ -635,12 +683,30 @@ local function layout_children(rows, children, options)
     end
     local width, gap = options.available_width, 2
     if width then
+        local full_identity = identity_width
         gap = math.min(gap, math.max(0, width - marker_width - math.min(1, identity_min)))
         identity_width = math.min(
             identity_width,
             math.max(identity_min, width - status_width - gap),
             math.max(0, width - marker_width - gap)
         )
+        local status_budget = width - identity_width - gap
+        if options.path_on_second_line and status_budget < status_width then
+            -- If the long status label already yielded to its compact marker,
+            -- use the freed columns for identity rather than leaving them empty.
+            local fitted_status_width = 0
+            for _, child in ipairs(children) do
+                if child.agent then
+                    local status = agent_status.parts(child.agent, options, status_budget)
+                    fitted_status_width =
+                        math.max(fitted_status_width, display.display_width(parts_text(status)))
+                end
+            end
+            identity_width = math.max(
+                identity_width,
+                math.min(full_identity, width - math.max(fitted_status_width, marker_width) - gap)
+            )
+        end
     end
     for index, child in ipairs(children) do
         local row = rows[#rows - #children + index]
@@ -779,7 +845,7 @@ function M.build_active(view, options)
             math.max(widths.session_name, display.display_width(text(metadata.name)))
     end
 
-    local rows = {}
+    local rows, headers = {}, {}
     for _, session in ipairs(sessions) do
         local session_key = M.session_key(session.id)
         local is_expanded = expanded[session_key] == true or expanded[session.id] == true
@@ -797,6 +863,9 @@ function M.build_active(view, options)
             show_agent_summary = options.show_agent_summary,
         }, widths)
         rows[#rows + 1] = header
+        if header.session_name_part then
+            headers[#headers + 1] = header
+        end
         if is_expanded then
             local tabs = options.tabs_by_id and options.tabs_by_id[session.id] or {}
             local tab_by_buffer, tab_by_window = {}, {}
@@ -905,6 +974,7 @@ function M.build_active(view, options)
             end
         end
     end
+    finish_sidebar_headers(headers, options)
     return rows,
         {
             count = #rows,
@@ -1088,7 +1158,8 @@ M.format_session_parts = function(session, options)
     local merged = vim.tbl_deep_extend("force", options.display or {}, options)
     merged.display = nil
     merged = display_options(merged)
-    return session_parts(session, merged)
+    local parts = session_parts(session, merged)
+    return parts
 end
 
 M.format_session_display = function(session, options)
