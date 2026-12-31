@@ -229,19 +229,27 @@ logical terminal ID, host and boot, Sess session identity, physical launch
 nonce, working directory, and optional foreground program name. It does not
 record output, command text, arguments, or conversation references.
 Sess reserves an identity before launch and confirms it only after tmux
-reports a running pane. The view poll probes the foreground process and
-checkpoints changes under the catalog lock. A tmux pane-exit hook retires
-normally completed terminals even without an editor. Stop and session
-deletion persist intent before touching tmux.
+reports a running pane. Storage places the session incarnation token in the
+session directory; it survives device-number changes and trash restoration,
+but not recreation. The view poll probes the foreground process and
+checkpoints changes under the catalog lock. On clean editor exit, Sess
+marks ledger entries that no longer match running panes, even if no editor
+snapshot is published. Partial inventory checks do not replace the last
+verified state. A tmux pane-exit hook retires normally completed
+terminals even without an editor. Stop and session deletion persist
+intent before touching tmux.
 
-On session activation, Sess looks for records from a prior boot on the
-same host. Under the catalog lock, it reuses a surviving pane or reserves a
-replacement. It resolves a known agent using the current configuration and
-PATH, then launches it without arguments. The tmux launcher can fall back
-to the configured shell in the same pane. Sess does not retry an uncertain
-tmux launch. Older shell records remain readable, and Sess leaves legacy
-conversation records untouched. Recovery errors appear as diagnostics
-without failing the session load.
+On session activation, Sess looks for eligible records from a prior boot on
+the same host. Under the catalog lock, it reuses a surviving pane or reserves a
+replacement. The shared agent registry maps verified foreground IDs to
+launcher basenames. Recovery resolves those names using the current
+configuration and PATH, then launches without arguments. The tmux launcher
+can fall back to the configured shell in the same pane. Sess does not retry
+an uncertain tmux launch. Older records with matching device and inode can
+be upgraded on verified use. When only the device changed, the terminal
+operation requires explicit confirmation and revalidates the candidates
+before adoption. Legacy conversation records are left untouched. Recovery
+errors appear as diagnostics without failing the session load.
 
 With `auto_save` enabled, `lifecycle/save.lua` coalesces layout checkpoints
 for sessions with terminal slots. The terminal view adapter uses the

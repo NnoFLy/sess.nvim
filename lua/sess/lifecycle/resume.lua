@@ -10,6 +10,7 @@ local observer = require("sess.lifecycle.observer")
 local paths = require("sess.path")
 local guard = require("sess.lifecycle.workspace_guard")
 local persistence = require("sess.lifecycle.workspace_persistence")
+local agent_resume = require("sess.terminal.agent_resume")
 
 local M = {}
 
@@ -317,6 +318,16 @@ end
 
 function M.exit(options, hooks)
     local diagnostics = {}
+    local called, checkpointed, checkpoint_err, _, lock_diagnostic =
+        pcall(agent_resume.checkpoint_at_exit)
+    if not called or not checkpointed then
+        local reason = called and checkpoint_err or checkpointed
+        diagnostics[#diagnostics + 1] = "could not checkpoint terminals at exit: "
+            .. tostring(reason or "unknown error")
+    end
+    if lock_diagnostic then
+        diagnostics[#diagnostics + 1] = lock_diagnostic
+    end
     if not state.has_managed_sessions() then
         return true, nil, nil, diagnostics
     end

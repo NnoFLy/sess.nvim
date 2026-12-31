@@ -137,6 +137,7 @@ end)
         return entry
     end
     local stale_b, stale_c = add_pre_reboot_shell(saved, "b"), add_pre_reboot_shell(saved, "c")
+    stale_b.session_token, stale_c.session_token = nil, nil
     stale_b.identity.ino = stale_b.identity.ino + 1
     stale_c.identity.ino = stale_c.identity.ino + 1
     assert(vim.fn.writefile({ vim.json.encode(saved) }, ledger) == 0)
@@ -163,8 +164,11 @@ end)
     add_pre_reboot_shell(blocked, "d").socket = root .. "/other-socket"
     add_pre_reboot_shell(blocked, "e").socket = root .. "/other-socket"
     local other_device = add_pre_reboot_shell(blocked, "f")
+    other_device.session_token = nil
     other_device.identity.dev = other_device.identity.dev + 1
-    add_pre_reboot_shell(blocked, "0").identity.extra = true
+    local unexpected_identity = add_pre_reboot_shell(blocked, "0")
+    unexpected_identity.session_token = nil
+    unexpected_identity.identity.extra = true
     assert(vim.fn.writefile({ vim.json.encode(blocked) }, ledger) == 0)
     load("assert(#records == 2, 'restored a blocked terminal')", {
         "could not restore terminal "

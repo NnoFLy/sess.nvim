@@ -1404,8 +1404,12 @@ live view is attached, Sess records the pane's working directory and
 observes which agent is in the foreground. For a lost pane, it starts a
 fresh agent or shell in the recorded directory and attaches it to its
 saved layout slots, or opens a new tab if there is no saved slot. A normal
-pane exit or confirmed Stop prevents restart. Sess does not replay
-commands or restore terminal history.
+pane exit or confirmed Stop prevents restart. On a clean Neovim exit, Sess
+checks the tmux inventory, including detached panes, and marks terminals
+it can verify are no longer running so they won't restart. After an
+interrupted exit or failed inventory check, Sess keeps its last verified
+observations. The check runs independently of auto_save. Sess does not
+replay commands or restore terminal history.
 
 With auto_save enabled, Sess also checkpoints layouts with persistent
 terminal slots as tabs, splits, sizes, focus, and directories change.
@@ -1414,10 +1418,19 @@ or running save hooks. As with quit-time autosave, Sess skips checkpoints
 for excluded filetypes. Without auto_save, Sess still checkpoints the
 workload but restores the last saved layout.
 
-Records that belong to a different incarnation of the session are left
-untouched and skipped without a warning. An unavailable directory or a
-failed reservation may produce a diagnostic, but won't fail the session
-load. Sess groups restore failures that share a reason.
+A stored session token identifies the session across reboots, including when
+the filesystem's device number changes. Records that belong to a different
+incarnation are left untouched and skipped. Unavailable directories and failed
+reservations are reported without failing the session load. Sess groups
+restore failures by reason; |:Sess-diagnostics| shows recovery summaries.
+
+:Sess recover-terminals                             *:Sess-recover-terminals*
+    Review older reboot records for the current session when recovery reports
+    that the session device changed. Candidates must be from an earlier boot
+    on the same host and use the same tmux socket and session inode, but a
+    different device number. Cancel leaves the records untouched. Confirming
+    binds the records to the current session token and attempts recovery.
+    Confirm only if the records belong to the current session.
 
 Disk snapshots preserve the tab and split layout of live persistent
 terminal views, including unfocused windows and windows browsing output in
@@ -1600,11 +1613,12 @@ between polls may not be reported.
 ==============================================================================
 Agents in persistent terminals                             *sess-agent-resume*
 
-After a verified reboot, Sess can start a fresh Pi (pi), Claude Code
-(claude), Codex (codex), or a custom agent listed in agent_programs. Sess
-searches only absolute directories in Neovim's PATH and passes no saved
-arguments. If the executable is unavailable, Sess reports a diagnostic and
-opens a shell. If the agent exits with a non-signal error, the same pane
+After a verified reboot, Sess can start a fresh instance of any recognized
+foreground agent, including Pi, Claude Code, Codex, OpenCode, Gemini CLI,
+Copilot, and custom executables listed in agent_programs. Sess searches for
+the agent's launcher in absolute directories in Neovim's PATH and passes no
+saved arguments. If the executable is unavailable, Sess reports a diagnostic
+and opens a shell. If the agent exits with a non-signal error, the same pane
 shows the exit status and opens a shell. To reopen a conversation, use the
 provider's resume or history command.
 
@@ -1936,6 +1950,15 @@ api.terminal.browse(entry) -> ok, err
     a client, sends input or restarts anything. Identity is checked before
     and after capture. Missing, empty or corrupt output fails rather than
     erasing a known result.
+
+api.terminal.recover([confirm]) -> ok, err, adopted_count, diagnostics
+    Review eligible older reboot records for the current session, as with
+    |:Sess-recover-terminals|. confirm(candidates) receives a list of tables
+    with id, cwd, and optional program. Only boolean true approves adoption.
+    No callback, no eligible records, or cancellation returns true, nil, 0
+    without writing. Sess rechecks the records after confirmation. A positive
+    count is the number of records adopted, not the number of panes launched.
+    Check diagnostics for launch or reattachment failures after adoption.
 
 api.terminal.stop(entry [, confirm]) -> ok, err, nil, diagnostics
 api.terminal.remove(entry [, confirm]) -> ok, err, nil, diagnostics

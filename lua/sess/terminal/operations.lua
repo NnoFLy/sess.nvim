@@ -75,6 +75,54 @@ M.create = scope.wrap(function(command, placement)
     return true, nil, record, diagnostics
 end, true)
 
+M.recover = scope.wrap(function(confirm)
+    local item, err = current()
+    if not item then
+        return false, err
+    end
+    if confirm ~= nil and type(confirm) ~= "function" then
+        return false, "terminal confirmation must be a function"
+    end
+
+    local confirmation_err
+    local ok, adopt_err, count, diagnostics = recovery.adopt(item.id, function(candidates)
+        if not confirm or confirm(candidates) ~= true then
+            return false
+        end
+        local live, resolve_err = current(item.id)
+        confirmation_err = resolve_err
+        return live ~= nil
+    end)
+    if ok and confirmation_err then
+        return false, confirmation_err, nil, diagnostics
+    end
+    if not ok or count == 0 then
+        return ok, adopt_err, count, diagnostics
+    end
+
+    diagnostics = diagnostics or {}
+    local live, resolve_err = current(item.id)
+    if not live then
+        diagnostics[#diagnostics + 1] = "skipped terminal reboot restoration: " .. resolve_err
+        return true, nil, count, diagnostics
+    end
+    local restored, reboot_err = pcall(recovery.resume_after_reboot, item.id, diagnostics)
+    if not restored then
+        diagnostics[#diagnostics + 1] = "agent recovery: " .. tostring(reboot_err)
+    end
+    if not state.is_current_session(item.id) then
+        diagnostics[#diagnostics + 1] =
+            "skipped persistent terminal view reconciliation: the current Sess session changed"
+        return true, nil, count, diagnostics
+    end
+    local reconciled, reconcile_err = pcall(views.reconcile, item.id, diagnostics)
+    if not reconciled then
+        diagnostics[#diagnostics + 1] = "could not reconcile persistent terminal views: "
+            .. tostring(reconcile_err)
+    end
+    return true, nil, count, diagnostics
+end, true)
+
 function M.list()
     local item, err = current()
     if not item then

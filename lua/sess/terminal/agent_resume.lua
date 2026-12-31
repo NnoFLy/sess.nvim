@@ -1,12 +1,14 @@
 local linux = require("sess.terminal.linux")
+local log = require("sess.log")
 local opts = require("sess.api.opts")
 local process_probe = require("sess.agent.process_probe")
+local registry = require("sess.agent.registry")
 local storage = require("sess.storage")
 local tmux = require("sess.terminal.tmux")
 
 local M = {}
 local uv = vim.uv
-local providers = { claude = true, codex = true, pi = true }
+local legacy_providers = { claude = true, codex = true, pi = true }
 local states = {
     starting = true,
     active = true,
@@ -36,7 +38,7 @@ function M.path(value)
 end
 
 function M.reference(provider, ref)
-    return providers[provider]
+    return legacy_providers[provider]
         and type(ref) == "table"
         and matches(ref.id, "^[%w][%w_.-]*$", 256)
         and (provider == "pi" and M.path(ref.path) or provider ~= "pi" and ref.path == nil)
@@ -102,6 +104,8 @@ local function valid_entry(id, entry)
         and type(identity) == "table"
         and number(identity.dev)
         and number(identity.ino)
+        and (entry.session_token == nil or token(entry.session_token))
+        and (entry.missing_at_exit == nil or entry.missing_at_exit == true)
         and states[entry.state]
         and (entry.report_started == nil or number(entry.report_started))
         and valid_host(entry.host)
@@ -199,9 +203,14 @@ function M.prepare(owner, cwd)
     if not M.path(socket) then
         return nil, "cannot establish an absolute tmux socket path"
     end
+    local session_token, token_err = storage.session_recovery_token(owner, true)
+    if not session_token then
+        return nil, token_err
+    end
     data.entries[id] = {
         owner = owner,
         identity = identity,
+        session_token = session_token,
         physical = id,
         host = host,
         socket = socket,
@@ -233,8 +242,8 @@ function M.confirm(pane)
     return true
 end
 
-local function restartable(program)
-    return program and (providers[program] or opts.agent_program(program) ~= nil)
+local function enabled()
+    return uv.os_uname().sysname == "Linux" and opts.get().integrations.tmux.restore_on_reboot
 end
 
 function M.observe(pane)
@@ -250,8 +259,28 @@ function M.observe(pane)
         cwd = M.path(pane.cwd) and pane.cwd or nil,
         -- An indeterminate sample must not erase the last verified observation.
         checked = checked,
-        program = restartable(program) and program or nil,
+        program = program and registry.is_restartable(program) and program or nil,
     }
+end
+
+local function observed_workload(entry, sample)
+    local program = entry.program
+    if sample.checked then
+        program = sample.program
+    end
+    return sample.cwd or entry.cwd, program
+end
+
+local function ensure_session_token(entry)
+    if entry.session_token then
+        return true
+    end
+    local session_token, err = storage.session_recovery_token(entry.owner, true)
+    if not session_token then
+        return false, err
+    end
+    entry.session_token = session_token
+    return true
 end
 
 function M.checkpoint(pane, sample)
@@ -275,12 +304,13 @@ function M.checkpoint(pane, sample)
         if not current_sample then
             return true
         end
-        local cwd = current_sample.cwd or entry.cwd
-        local program = entry.program
-        if current_sample.checked then
-            program = current_sample.program
-        end
-        if cwd == entry.cwd and program == entry.program then
+        local cwd, program = observed_workload(entry, current_sample)
+        if
+            cwd == entry.cwd
+            and program == entry.program
+            and entry.session_token
+            and not entry.missing_at_exit
+        then
             return true, nil, current_sample
         end
         local host, host_err = M.host()
@@ -295,13 +325,30 @@ function M.checkpoint(pane, sample)
         if not valid then
             return false, identity_err
         end
-        entry.cwd, entry.program = cwd, program
+        local token_ready, token_err = ensure_session_token(entry)
+        if not token_ready then
+            return false, token_err
+        end
+        entry.cwd, entry.program, entry.missing_at_exit = cwd, program, nil
         local written, write_err = M.write(data)
         return written, write_err, current_sample
     end)
 end
 
 function M.identity(entry)
+    if entry.session_token then
+        local actual, err = storage.session_recovery_token(entry.owner)
+        if err then
+            return nil, err
+        end
+        if not actual then
+            return nil, "the Sess session recovery token is missing"
+        end
+        if actual ~= entry.session_token then
+            return false, "the Sess session recovery token changed"
+        end
+        return true
+    end
     local actual, err = storage.session_identity(entry.owner)
     if not actual then
         return nil, err
@@ -324,6 +371,89 @@ function M.matches_pane(entry, pane, logical)
     return pane.owner == entry.owner
         and pane.id == entry.physical
         and pane.agent_terminal == logical
+end
+
+local function open_terminal(entry)
+    return entry.terminal == "open"
+        -- Leave legacy conversation records intact; do not relaunch them.
+        and not entry.agent
+        and entry.state ~= "reserved"
+        and entry.state ~= "superseded"
+end
+
+function M.interrupted_by_shutdown(pane)
+    -- A clean reboot may signal the workload before terminating the server.
+    return pane.signal == 1 or pane.signal == 15 or pane.status == 129 or pane.status == 143
+end
+
+function M.checkpoint_at_exit()
+    if not enabled() or vim.v.dying ~= 0 then
+        return true
+    end
+    return storage.with_create_lock(function()
+        local data, err = M.read()
+        if not data then
+            return false, err
+        end
+        if not next(data.entries) then
+            return true
+        end
+        local host, host_err = M.host()
+        if not host then
+            return false, host_err
+        end
+        local socket = tmux.server_socket()
+        local candidates = {}
+        for id, entry in pairs(data.entries) do
+            if
+                open_terminal(entry)
+                and entry.socket == socket
+                and vim.deep_equal(entry.host, host)
+            then
+                candidates[id] = entry
+            end
+        end
+        if not next(candidates) then
+            return true
+        end
+        local panes, discover_err, warnings = tmux.discover(nil, true)
+        if not panes or #warnings > 0 then
+            return false, discover_err or table.concat(warnings, "; ")
+        end
+        local matched = {}
+        for _, pane in ipairs(panes) do
+            local logical = pane.agent_terminal
+            local entry = logical and candidates[logical]
+            if entry and M.matches_pane(entry, pane, logical) then
+                matched[logical] = pane
+            end
+        end
+        local changed = false
+        for id, entry in pairs(candidates) do
+            local pane = matched[id]
+            if not pane or not M.interrupted_by_shutdown(pane) then
+                local running = pane and pane.running
+                local missing = not running or nil
+                if missing ~= entry.missing_at_exit then
+                    entry.missing_at_exit, changed = missing, true
+                end
+                if running then
+                    local live = tmux.resolve(pane)
+                    local sample = live and M.observe(live)
+                    if sample then
+                        local cwd, program = observed_workload(entry, sample)
+                        if cwd ~= entry.cwd or program ~= entry.program then
+                            entry.cwd, entry.program, changed = cwd, program, true
+                        end
+                    end
+                end
+            end
+        end
+        if changed then
+            return M.write(data)
+        end
+        return true
+    end)
 end
 
 local function original_workload_lost(entry, host)
@@ -358,16 +488,18 @@ local function original_workload_lost(entry, host)
 end
 
 local function agent_executable(program)
-    if not restartable(program) then
+    if not program then
         return
     end
     -- Search only absolute PATH entries, never relative to the restored cwd.
-    for dir in (vim.env.PATH or ""):gmatch("[^:]+") do
-        if M.path(dir) then
-            local executable = dir .. "/" .. program
-            local stat = uv.fs_stat(executable)
-            if stat and stat.type == "file" and vim.fn.executable(executable) == 1 then
-                return executable
+    for _, launcher in ipairs(registry.launcher_candidates(program)) do
+        for dir in (vim.env.PATH or ""):gmatch("[^:]+") do
+            if M.path(dir) then
+                local executable = dir .. "/" .. launcher
+                local stat = uv.fs_stat(executable)
+                if stat and stat.type == "file" and vim.fn.executable(executable) == 1 then
+                    return executable
+                end
             end
         end
     end
@@ -406,6 +538,10 @@ local function restore_terminal(entry, logical, data, host, diagnostics)
     if not info then
         return nil, info_err
     end
+    local token_ready, token_err = ensure_session_token(entry)
+    if not token_ready then
+        return nil, token_err
+    end
     local program = entry.program
     local executable = agent_executable(program)
     info.executable = executable
@@ -433,14 +569,106 @@ local function restore_terminal(entry, logical, data, host, diagnostics)
             .. program
             .. " is not configured or executable"
     end
-    return pane
+    return pane, nil, nil, executable and "agent" or "shell"
+end
+
+local function prior_boot(entry, owner, host)
+    return entry
+        and entry.owner == owner
+        and entry.host.machine == host.machine
+        and entry.host.boot ~= host.boot
+        and open_terminal(entry)
+end
+
+local function adoption_candidates(owner)
+    local data, err = M.read()
+    if not data then
+        return nil, err
+    end
+    local host, host_err = M.host()
+    if not host then
+        return nil, host_err
+    end
+    local identity, identity_err = storage.session_identity(owner)
+    if not identity then
+        return nil, identity_err
+    end
+    local socket = tmux.server_socket()
+    local entries = {}
+    for id, entry in pairs(data.entries) do
+        if
+            prior_boot(entry, owner, host)
+            and not entry.session_token
+            and not entry.missing_at_exit
+            and entry.socket == socket
+            and entry.identity.dev ~= identity.dev
+            and vim.deep_equal(entry.identity, { dev = entry.identity.dev, ino = identity.ino })
+        then
+            entries[id] = entry
+        end
+    end
+    local session_token, token_err = storage.session_recovery_token(owner)
+    if token_err then
+        return nil, token_err
+    end
+    return { entries = entries, identity = identity, host = host, session_token = session_token },
+        nil,
+        data
+end
+
+function M.adopt(owner, confirm)
+    if not enabled() then
+        return false, "terminal recovery after reboot is disabled or unsupported"
+    end
+    local before, err = adoption_candidates(owner)
+    if not before then
+        return false, err
+    end
+    local candidates = {}
+    for id, entry in pairs(before.entries) do
+        candidates[#candidates + 1] = { id = id, program = entry.program, cwd = entry.cwd }
+    end
+    if #candidates == 0 then
+        return true, nil, 0
+    end
+    table.sort(candidates, function(a, b)
+        return a.id < b.id
+    end)
+    local called, approved = pcall(confirm, candidates)
+    if not called then
+        return false, "terminal recovery confirmation failed: " .. tostring(approved)
+    end
+    if approved ~= true then
+        return true, nil, 0
+    end
+    local ok, adopt_err, count, lock_diagnostic = storage.with_create_lock(function()
+        local after, check_err, data = adoption_candidates(owner)
+        if not after then
+            return false, check_err
+        end
+        if not vim.deep_equal(before, after) then
+            return false, "the session or terminal recovery records changed; retry recovery"
+        end
+        local session_token, token_err = storage.session_recovery_token(owner, true)
+        if not session_token then
+            return false, token_err
+        end
+        for id in pairs(after.entries) do
+            data.entries[id].session_token = session_token
+        end
+        local written, write_err = M.write(data)
+        return written, write_err, written and #candidates or nil
+    end)
+    return ok, adopt_err, count, lock_diagnostic and { lock_diagnostic } or nil
 end
 
 function M.resume_after_reboot(owner, diagnostics)
-    if uv.os_uname().sysname ~= "Linux" or not opts.get().integrations.tmux.restore_on_reboot then
+    if not enabled() then
         return
     end
     local failure_order, failures = {}, {}
+    local launches = { agent = 0, shell = 0 }
+    local missing = 0
     local ok, err, _, lock_diagnostic = storage.with_create_lock(function()
         local data, read_err = M.read()
         if not data then
@@ -454,21 +682,14 @@ function M.resume_after_reboot(owner, diagnostics)
         if not host then
             return false, host_err
         end
-        local function should_restore(entry)
-            return entry
-                and entry.owner == owner
-                and entry.host.machine == host.machine
-                and entry.host.boot ~= host.boot
-                and entry.terminal == "open"
-                -- Leave legacy conversation records intact; do not relaunch them.
-                and not entry.agent
-                and entry.state ~= "reserved"
-                and entry.state ~= "superseded"
-        end
         local ids = {}
         for id, entry in pairs(entries) do
-            if should_restore(entry) then
-                ids[#ids + 1] = id
+            if prior_boot(entry, owner, host) then
+                if not entry.missing_at_exit then
+                    ids[#ids + 1] = id
+                elseif entry.socket == tmux.server_socket() and M.identity(entry) then
+                    missing = missing + 1
+                end
             end
         end
         table.sort(ids)
@@ -479,10 +700,12 @@ function M.resume_after_reboot(owner, diagnostics)
                 return false, latest_err
             end
             local entry = latest.entries[id]
-            if should_restore(entry) then
-                local pane, restore_err, cause =
+            if prior_boot(entry, owner, host) and not entry.missing_at_exit then
+                local pane, restore_err, cause, launched =
                     restore_terminal(entry, id, latest, host, diagnostics)
-                if not pane and restore_err then
+                if launched then
+                    launches[launched] = launches[launched] + 1
+                elseif not pane and restore_err then
                     cause = cause or restore_err
                     local group = failures[cause]
                     if group then
@@ -496,6 +719,19 @@ function M.resume_after_reboot(owner, diagnostics)
         end
         return true
     end)
+    if launches.agent + launches.shell > 0 then
+        local summary = ("terminal recovery: %d fresh agent launch(es), %d shell(s)"):format(
+            launches.agent,
+            launches.shell
+        )
+        log.record(summary)
+        log.info(summary)
+    end
+    if missing > 0 then
+        log.record(
+            ("terminal recovery: skipped %d terminal(s) not running at shutdown"):format(missing)
+        )
+    end
     for _, cause in ipairs(failure_order) do
         local group = failures[cause]
         if group.count == 1 then

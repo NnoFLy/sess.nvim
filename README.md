@@ -342,12 +342,20 @@ See [`:help sess-api.opts`](doc/sessionizer.txt) for all options and
 | `:Sess worktree [target]` | Open the Worktrees picker (`wt:`), or open an exact Git target. Offers to create a worktree for an available or new branch. |
 | `:Sess worktree remove` | Choose a clean, inactive linked worktree to remove. Keeps its branch and saved session. |
 | `:Sess term [command]` | Start a tmux-backed terminal. |
+| `:Sess recover-terminals` | Review and adopt eligible older reboot records for the current session. |
 
 Use `:Sess pin [target]` and `:Sess rename [target] [name]` to organize sessions.
 Before deleting a session, Sess shows its directory and, if known, its state:
 current, active in the background, or saved only.
 `:Sess delete-all` stops at the first cancellation or error and reports how
 many snapshots it already moved to trash.
+
+On Linux, Sess can restore persistent terminals after reboot. A clean Neovim
+exit records which tmux panes were still running, including detached panes.
+Recognized agents start fresh in their recorded directory. Sess does not
+reuse saved arguments or resume conversations. If recovery skips older
+records because the session device changed, use `:Sess recover-terminals`
+to review and confirm eligible records. See `:help sess-agent-resume`.
 
 Stopping a persistent terminal, on its own or during unload, keeps its history.
 Deleting its session removes that history permanently, even if you restore the

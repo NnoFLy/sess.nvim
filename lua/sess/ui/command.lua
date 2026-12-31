@@ -66,6 +66,7 @@ local specs = {
             return require("sess.ui.sidebar").prev_session()
         end,
     },
+    ["recover-terminals"] = { max_args = 0, reports_failure = true },
     rename = {
         max_args = 2,
         completion = "session",

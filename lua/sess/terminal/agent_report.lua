@@ -13,11 +13,6 @@ local function with_lock(callback)
     return result, err or warning
 end
 
-local function looks_like_shutdown(pane)
-    -- A clean reboot may signal the workload before terminating the server.
-    return pane.signal == 1 or pane.signal == 15 or pane.status == 129 or pane.status == 143
-end
-
 function M.finish(socket, target, dismiss)
     local initial, pane_err = tmux.report_pane(socket, target)
     if not initial or initial.running then
@@ -55,7 +50,7 @@ function M.finish(socket, target, dismiss)
         if not valid then
             return false, identity_err
         end
-        if not looks_like_shutdown(pane) then
+        if not recovery.interrupted_by_shutdown(pane) then
             data.entries[logical] = nil
             local written, write_err = recovery.write(data)
             if not written then

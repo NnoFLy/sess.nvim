@@ -1,35 +1,6 @@
+local registry = require("sess.agent.registry")
+
 local M = {}
-
-local agents = {
-    amp = "amp", agy = "agy", antigravity = "agy", claude = "claude",
-    ["claude-code"] = "claude", cline = "cline", codex = "codex",
-    ["codex-cli"] = "codex", copilot = "copilot", cursor = "cursor",
-    ["cursor-agent"] = "cursor", devin = "devin", droid = "droid",
-    gemini = "gemini", grok = "grok", hermes = "hermes", kilo = "kilo",
-    kimi = "kimi", kiro = "kiro", letta = "letta", maki = "maki",
-    muse = "muse", omp = "omp", opencode = "opencode",
-    ["opencode-cli"] = "opencode", pi = "pi", qoder = "qodercli",
-    qodercli = "qodercli", qwen = "qwen",
-}
-
-local package_entries = {
-    ["/node_modules/@google/gemini-cli/dist/index.js"] = "gemini",
-    ["/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"] = "pi",
-    ["/node_modules/@earendil-works/pi-coding-agent/dist/cli.js"] = "pi",
-    ["/node_modules/@mariozechner/pi-coding-agent/dist/bundle/cli.js"] = "pi",
-    ["/node_modules/@mariozechner/pi-coding-agent/dist/cli.js"] = "pi",
-}
-
-for _, target in ipairs({
-    "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
-    "aarch64-unknown-linux-musl",
-    "x86_64-unknown-linux-musl",
-    "aarch64-pc-windows-msvc",
-    "x86_64-pc-windows-msvc",
-}) do
-    agents["codex-" .. target] = "codex"
-end
 
 local shells = { bash = true, cmd = true, fish = true, nu = true, powershell = true, pwsh = true, sh = true, zsh = true }
 local wrappers = {
@@ -61,21 +32,7 @@ local function identify_token(value)
     if type(value) ~= "string" or #value > MAX_TOKEN_BYTES then
         return nil
     end
-    local path = "/" .. value:gsub("\\", "/"):lower()
-    for entry, agent in pairs(package_entries) do
-        if path:sub(-#entry) == entry then
-            return agent
-        end
-    end
-    local command = basename(path)
-    local opts = require("sess.api.opts")
-    if opts.agent_program(command) then
-        return command
-    end
-    for _, extension in ipairs({ "%.cmd$", "%.exe$", "%.bat$", "%.js$", "%.mjs$", "%.cjs$" }) do
-        command = command:gsub(extension, "")
-    end
-    return agents[command]
+    return registry.identify_token(value)
 end
 
 function M.identify(value)

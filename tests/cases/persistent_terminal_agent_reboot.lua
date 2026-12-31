@@ -11,7 +11,8 @@ local project = fixture.directory("project")
 local pane_cwd = fixture.directory("project/pane cwd")
 local window_cwd = fixture.directory("project/window cwd")
 local bin = fixture.directory("tools with spaces;")
-local names = { "pi", "claude", "codex", "local-agent", "broken-agent", "missing-agent" }
+local names =
+    { "pi", "claude", "codex", "cursor-agent", "local-agent", "broken-agent", "missing-agent" }
 local options = {
     store_path = root .. "/store",
     agent_programs = {
@@ -76,7 +77,7 @@ local ok, failure = xpcall(function()
     await_program(panes.pi, "pi")
     for _, name in ipairs(vim.list_slice(names, 2)) do
         panes[name] = create("exec " .. name .. " --original-arg")
-        await_program(panes[name], name)
+        await_program(panes[name], name == "cursor-agent" and "cursor" or name)
     end
     local finished = create("")
     enter(finished, "codex --done")
@@ -198,6 +199,7 @@ end)
         { project .. "|1", project .. "|1", project .. "|0" },
         vim.fn.readfile(root .. "/codex")
     )
+    fixture.equal({ project .. "|1", project .. "|0" }, vim.fn.readfile(root .. "/cursor-agent"))
     fixture.equal({ project .. "|1", project .. "|0" }, vim.fn.readfile(root .. "/local-agent"))
     fixture.equal({ project .. "|1", project .. "|0" }, vim.fn.readfile(root .. "/broken-agent"))
     fixture.equal({ project .. "|1" }, vim.fn.readfile(root .. "/missing-agent"))

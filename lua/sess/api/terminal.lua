@@ -46,4 +46,11 @@ function M.remove(entry, confirm)
     return act("remove", entry, confirm)
 end
 
+function M.recover(confirm)
+    if not options.is_setup() then
+        return false, "sess.nvim is not initialized; call setup() first"
+    end
+    return require("sess.terminal.operations").recover(confirm)
+end
+
 return M

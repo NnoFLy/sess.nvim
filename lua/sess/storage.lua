@@ -2502,6 +2502,8 @@ local LOCK_STALE_AFTER = 60
 
 local agent_recovery_file = "agent-recovery.json"
 local agent_recovery_limit = 8 * 1024 * 1024
+local session_recovery_token_file = "recovery-token"
+local session_recovery_token_bytes = 16
 
 function M.read_agent_recovery()
     assert_initialized()
@@ -2750,6 +2752,78 @@ function M.with_create_lock(callback)
     end
 
     return first, second, third, fourth
+end
+
+local function read_or_ensure_recovery_token(path, parent, ensure)
+    local hex_length = 2 * session_recovery_token_bytes
+    local token, err, code, stat = read_file(path, hex_length, parent, true)
+    if token then
+        if #token ~= hex_length or not token:match("^[0-9a-f]+$") or stat.mode % 64 ~= 0 then
+            return nil, "invalid or non-private session recovery token: " .. path
+        end
+    elseif code ~= "ENOENT" then
+        return nil, err
+    elseif ensure then
+        local random, random_err = vim.uv.random(session_recovery_token_bytes)
+        if not random then
+            return nil, "failed to generate session recovery token: " .. tostring(random_err)
+        end
+        token = random:gsub(".", function(byte)
+            return ("%02x"):format(byte:byte())
+        end)
+        local written, write_err = write_file_atomic(path, token, parent)
+        if not written then
+            return nil, write_err
+        end
+    end
+    if ensure then
+        -- Retry the directory sync even for an existing token: a prior write
+        -- might have published the file but failed to make the rename durable.
+        local synced, sync_err = vim.uv.fs_fsync(parent)
+        if not synced then
+            return nil, "failed to sync session recovery token directory: " .. tostring(sync_err)
+        end
+    end
+    return token
+end
+
+---Read a session's incarnation token, or provision it under the create lock.
+---Only a missing token in an existing session returns nil without an error.
+---@param id Sess.SessionId
+---@param ensure boolean?
+---@return string?, string?
+function M.session_recovery_token(id, ensure)
+    local valid, err = validate_id(id)
+    if not valid then
+        return nil, err
+    end
+    local paths = session_paths(id)
+    if ensure and not descriptor_mode then
+        return nil, "session recovery token writes require a local descriptor-backed store"
+    end
+    if ensure and not held_create_lock then
+        local token, lock_err, _, diagnostic = M.with_create_lock(function()
+            return M.session_recovery_token(id, true)
+        end)
+        if diagnostic then
+            return nil, diagnostic
+        end
+        return token or nil, lock_err
+    end
+
+    local parent, parent_err, code = open_storage_dir(paths.dir)
+    if not parent then
+        return nil, code == "ENOENT" and ("session does not exist: " .. id) or parent_err
+    end
+    local token, token_err =
+        read_or_ensure_recovery_token(join(paths.dir, session_recovery_token_file), parent, ensure)
+    if descriptor_mode then
+        local closed, close_err = close_descriptor(parent, "session directory")
+        if not closed then
+            return nil, append_error(token_err, close_err)
+        end
+    end
+    return token, token_err
 end
 
 -- Use the same lock as soft deletion and restoration. Only validated trash
