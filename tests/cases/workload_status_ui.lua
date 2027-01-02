@@ -87,6 +87,9 @@ equal("Focus/Attach", ui.action(live, "open").label)
 equal("Browse output", ui.actions(live).browse.label)
 equal("Open retained history", ui.actions(clean).history.label)
 equal("Focus", ui.actions(builtin).open.label)
+equal("Focus/Attach — reconnects without restarting", ui.action_text(ui.action(live, "open")))
+equal("Stop — keeps retained history", ui.action_text(ui.action(live, "stop")))
+equal("Remove — permanently removes retained history", ui.action_text(ui.action(clean, "remove")))
 local ok, err = ui.execute(mutated, "remove")
 equal(false, ok)
 equal(ui.actions(mutated).remove.reason, err)
@@ -110,11 +113,23 @@ equal({
     "Start directory: /start",
     "Workload: signal 9",
     "View: history",
+    "Lifetime: retained tmux history; no running workload",
 }, ui.details(signalled))
+equal({
+    "Terminal: Built-in terminal",
+    "Session: Owner",
+    "Workload: running",
+    "View: attached",
+    "Lifetime: local Neovim job; does not survive editor exit",
+}, ui.details(builtin))
 equal(
-    { "Terminal: Built-in terminal", "Session: Owner", "Workload: running", "View: attached" },
-    ui.details(builtin)
+    "Lifetime: persistent tmux workload; survives editor exit while tmux is running",
+    ui.details(live)[7]
 )
+for _, lines in ipairs({ ui.details(missing), ui.details(live, { unavailable = true }) }) do
+    equal("Workload: workload unavailable", lines[#lines - 1])
+    equal("Lifetime: unavailable", lines[#lines])
+end
 equal("Terminal: safe name", ui.details(live, { name = "\27[31msafe\27[0m\nname" })[1])
 
 if vim.uv.fs_stat("/proc/self/stat") and vim.fn.executable("/bin/sh") == 1 then
@@ -182,7 +197,12 @@ for id, callback in pairs({ open = "open", history = "open_history", browse = "b
     ok, err, result, diagnostics = ui.execute(expected, id)
     equal(true, called)
     equal(false, ok)
-    equal("backend failure", err)
+    equal(
+        id == "open"
+                and "Could not reconnect terminal deadbeef12345678: backend failure; refresh and reselect the terminal to retry"
+            or "backend failure",
+        err
+    )
     equal("backend result", result)
     equal({ "backend diagnostic" }, diagnostics)
 end

@@ -2,7 +2,7 @@ local confirm_entries = require("sess.ui.confirm_entries")
 local log = require("sess.log")
 local workload = require("sess.ui.workload_status")
 
-local M = { details = workload.details }
+local M = {}
 
 local function label(record)
     local entry = { kind = "persistent", terminal = record }
@@ -38,6 +38,26 @@ local function verified(entry)
         and entry.job == proof.job
 end
 
+--- Describe lifetime from the inventory proof, never from a backend guess.
+function M.details(entry, opts)
+    opts = opts or {}
+    local available = not opts.unavailable and verified(entry)
+    local lines =
+        workload.details(entry, vim.tbl_extend("force", opts, { unavailable = not available }))
+    local lifetime
+    if not available then
+        lifetime = "unavailable"
+    elseif entry.kind == "builtin" then
+        lifetime = "local Neovim job; does not survive editor exit"
+    elseif entry.terminal.running then
+        lifetime = "persistent tmux workload; survives editor exit while tmux is running"
+    else
+        lifetime = "retained tmux history; no running workload"
+    end
+    lines[#lines + 1] = "Lifetime: " .. lifetime
+    return lines
+end
+
 --- Describe actions from the inventory snapshot alone; do not probe during rendering.
 --- The result is ordered and also keyed by action ID.
 function M.actions(entry)
@@ -47,11 +67,12 @@ function M.actions(entry)
     local persistent = type(entry) == "table" and entry.kind == "persistent"
     local running = not reason and entry.terminal.running
     local result = {}
-    local function add(id, text, unavailable)
+    local function add(id, text, effect, unavailable)
         local why = reason or unavailable
         local item = {
             id = id,
             label = text,
+            effect = effect,
             available = why == nil,
             reason = why,
             default = (id == "open" or id == "history") and why == nil,
@@ -62,24 +83,28 @@ function M.actions(entry)
     add(
         "open",
         persistent and "Focus/Attach" or "Focus",
+        persistent and "reconnects without restarting" or "opens the local Neovim job",
         not running and "use Open retained history for completed persistent terminals" or nil
     )
-    add("inspect", "Inspect")
+    add("inspect", "Inspect", "shows status and lifetime, not output")
     add(
         "browse",
         "Browse output",
+        "does not stop the workload",
         (not persistent or not running) and "only running persistent terminals can browse output"
             or nil
     )
     add(
         "stop",
         "Stop",
+        "keeps retained history",
         (not persistent or not running) and "only running persistent terminals can be stopped"
             or nil
     )
     add(
         "history",
         "Open retained history",
+        "read-only; does not restart the workload",
         (not persistent or running) and "only completed persistent terminals have retained history"
             or nil
     )
@@ -90,7 +115,13 @@ function M.actions(entry)
         remove_reason = entry.remove_unavailable_reason
             or "cannot verify terminal workload identity for Remove; history was kept"
     end
-    add("remove", "Remove", remove_reason)
+    add(
+        "remove",
+        "Remove",
+        running and "ends workload and removes retained history"
+            or "permanently removes retained history",
+        remove_reason
+    )
     return result
 end
 
@@ -164,6 +195,10 @@ function M.create(ctx)
     return ok
 end
 
+function M.action_text(action)
+    return action.effect and (action.label .. " — " .. action.effect) or action.label
+end
+
 --- Execute an explicit action. Inspection returns metadata lines without focusing or reading output.
 function M.execute(entry, id)
     local action = type(id) == "string" and M.action(entry, id) or nil
@@ -180,7 +215,18 @@ function M.execute(entry, id)
         end
         return true, nil, M.details(entry), diagnostics
     elseif id == "open" then
-        return terminal.open(entry)
+        local ok, err, result, diagnostics = terminal.open(entry)
+        if not ok and entry.kind == "persistent" then
+            err = tostring(err or "connection unavailable")
+            if not err:find("refresh and reselect", 1, true) then
+                err = err .. "; refresh and reselect the terminal to retry"
+            end
+            err = ("Could not reconnect terminal %s: %s"):format(
+                vim.fn.strtrans(entry.terminal.id),
+                err
+            )
+        end
+        return ok, err, result, diagnostics
     elseif id == "browse" then
         return terminal.browse(entry)
     elseif id == "history" then

@@ -11,6 +11,7 @@ local agent_status = require("sess.ui.agent_status")
 local attention = require("sess.ui.attention")
 local attention_clock = require("sess.ui.attention_clock")
 local workload = require("sess.ui.workload_status")
+local terminals = require("sess.ui.terminal")
 local activity = require("sess.terminal.activity")
 
 local function label(session)
@@ -82,9 +83,9 @@ local function terminal_id(entry)
     })
 end
 
-local function terminal_details(entry, directory, association)
+local function terminal_details(entry, directory, association, unavailable)
     local persistent = entry.kind == "persistent"
-    local lines = workload.details(entry, { directory = directory })
+    local lines = terminals.details(entry, { directory = directory, unavailable = unavailable })
     lines[#lines + 1] = "Session root: " .. vim.fn.strtrans(entry.session.metadata.cwd)
     lines[#lines + 1] = "Backend: " .. (persistent and "tmux" or "Neovim")
     if directory then
@@ -94,7 +95,7 @@ local function terminal_details(entry, directory, association)
     elseif not entry.terminal or entry.terminal.running ~= false then
         lines[#lines + 1] = "Reported directory unavailable"
     end
-    if association then
+    if association and not unavailable then
         lines[#lines + 1] = "Agent status: " .. agent_status.label(association.agent)
     end
     return lines
@@ -134,15 +135,26 @@ local providers = {
             )
         end,
         details = terminal_details,
-        preview = terminal_details,
-        preview_async = function(entry, callback, directory, association)
+        preview = function(entry, directory, association)
             local lines = terminal_details(entry, directory, association)
-            table.insert(lines, 1, vim.fn.strtrans(terminal_name(entry)))
-            vim.list_extend(lines, { "", "Terminal output" })
+            if entry.terminal and entry.terminal.running == false then
+                lines[#lines + 1] = "Status source: terminal listing; Inspect to recheck"
+            end
+            return lines
+        end,
+        preview_async = function(entry, callback, directory, association)
             return require("sess.terminal.inventory").preview_async(entry, function(output, err)
-                callback(
-                    vim.list_extend(lines, output or { "Output unavailable: " .. tostring(err) })
-                )
+                local lines = terminal_details(entry, directory, association, output == nil)
+                table.insert(lines, 1, vim.fn.strtrans(terminal_name(entry)))
+                lines[#lines + 1] = ""
+                if output then
+                    lines[#lines + 1] = "Terminal output"
+                    vim.list_extend(lines, output)
+                else
+                    lines[#lines + 1] = "Output unavailable: " .. tostring(err)
+                    lines[#lines + 1] = "Refresh and reselect the terminal to retry."
+                end
+                callback(lines)
             end)
         end,
     },

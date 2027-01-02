@@ -115,9 +115,9 @@ local aged = rows.build_active(ages, vim.tbl_extend("force", opts, { attention_n
 assert(aged[5].display:find("9m", 1, true))
 local retimed, has_labels =
     rows.retime_active({ aged[5] }, 601000, display.display_width(aged[5].display))
-assert(retimed and not has_labels and not retimed[1].attention_age_index)
+assert(retimed and has_labels and retimed[1].attention_age_index)
 assert(retimed[1].display:find("optional", 1, true))
-assert(not retimed[1].display:find("10m", 1, true))
+assert(retimed[1].display:find("◇ 10m", 1, true))
 assert(aged[5].display_parts[aged[5].attention_age_index].text:find("9m", 1, true))
 opts.available_width = 45
 local medium = build(opts)
@@ -443,6 +443,32 @@ vim.cmd("2tabclose")
 fixture.equal(win, editor.sidebar_window())
 assert(subscriber and lookup("needs input 4m"))
 fixture.equal(polls_before_tab, polls)
+
+-- Hidden agents stay discoverable on the collapsed row as higher-priority
+-- attention clears. Refresh must keep that row selected.
+vim.api.nvim_win_set_cursor(win, { assert(lookup("codex")), 0 })
+key("<Tab>")
+local folded_cursor = vim.api.nvim_win_get_cursor(win)
+local function show(states, expected, absent)
+    local snapshot_agents = vim.deepcopy(agents)
+    for index, fields in pairs(states) do
+        snapshot_agents[index] = vim.tbl_extend("force", snapshot_agents[index], fields)
+    end
+    view = vim.tbl_extend("force", view, { agents_by_id = { project = snapshot_agents } })
+    assert(sidebar.refresh())
+    assert(vim.wait(1000, function()
+        return (not expected or lookup(expected)) and (not absent or not lookup(absent))
+    end))
+    fixture.equal(folded_cursor, vim.api.nvim_win_get_cursor(win))
+    assert(not lookup("codex") and not lookup("very long name"))
+end
+show({}, summary)
+local resolved = { [1] = { status = "idle" }, [2] = { status = "idle" } }
+show(resolved, "◇ 1  ● 1", "! 1")
+resolved[3] = { seen = true }
+show(resolved, "● 1", "◇ 1")
+resolved[4] = { status = "idle" }
+show(resolved, nil, "● 1")
 assert(sidebar.close())
 assert(not subscriber)
 fixture.equal("", vim.fn.maparg("a", "n"))

@@ -80,7 +80,9 @@ function M.columns(items, options, prefix)
                 vim.tbl_extend("force", options, { style = "compact" })
             )
             status = item.workload and compact or agent_status.parts(item.agent, options)
-            max_status = math.max(max_status, display.display_width(status[1].text))
+            if status[1] then
+                max_status = math.max(max_status, display.display_width(status[1].text))
+            end
             compact_status = math.max(compact_status, display.display_width(compact[1].text))
         end
         max_owner = math.max(max_owner, display.display_width(owner))
@@ -113,8 +115,8 @@ function M.columns(items, options, prefix)
             context = context,
             detail = detail,
             owner = owner,
-            status = status,
-            compact = compact,
+            status = status and status[1],
+            compact = compact and compact[1],
             metadata = metadata,
             marker = marker,
             workload_marker = workload_marker,
@@ -182,7 +184,7 @@ function M.columns(items, options, prefix)
 
     return function(key, attention_now)
         local item, value = items[key], formatted[key]
-        local parts, age, elapsed, elapsed_index = {}, nil, nil, nil
+        local parts, age, status_index = {}, nil, nil
         local function add(text, highlight)
             parts[#parts + 1] = { text = text, highlight = highlight }
         end
@@ -250,24 +252,10 @@ function M.columns(items, options, prefix)
             add(value.metadata, highlights.metadata)
         end
         if show_status then
-            local status = use_compact and value.compact[1] or value.status[1]
+            local status = use_compact and value.compact or value.status
             add("  ")
             add(status.text, status.highlight)
-            if not use_compact then
-                if
-                    not item.workload
-                    and attention_now
-                    and attention_now ~= options.attention_now
-                then
-                    elapsed = agent_status.parts(
-                        item.agent,
-                        vim.tbl_extend("force", options, { attention_now = attention_now })
-                    )[2]
-                else
-                    elapsed = value.status[2]
-                end
-                elapsed_index = #parts + 1
-            end
+            status_index = #parts
         end
         if value.workload_marker and not show_status then
             local remaining = width + prefix_width - 2
@@ -292,15 +280,27 @@ function M.columns(items, options, prefix)
                 end
             end
         end
-        -- Elapsed time is optional; do not let it crowd out the directory.
-        if elapsed then
-            local remaining = width + prefix_width
-            for _, part in ipairs(parts) do
-                remaining = remaining - display.display_width(part.text)
+        if status_index then
+            local budget = width + prefix_width
+            for index, part in ipairs(parts) do
+                if index ~= status_index then
+                    budget = budget - display.display_width(part.text)
+                end
             end
-            if display.display_width(elapsed.text) <= remaining then
-                table.insert(parts, elapsed_index, elapsed)
-                age = elapsed.text
+            local status = agent_status.parts(
+                item.agent,
+                vim.tbl_extend("force", options, {
+                    style = (use_compact or item.workload) and "compact" or options.style,
+                    attention_now = attention_now or options.attention_now,
+                }),
+                budget
+            )
+            if status[1] then
+                parts[status_index] = status[1]
+            end
+            if status[2] then
+                table.insert(parts, status_index + 1, status[2])
+                age = status[2].text
             end
         end
         local text = table.concat(vim.tbl_map(function(part)

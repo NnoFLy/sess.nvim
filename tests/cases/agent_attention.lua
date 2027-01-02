@@ -178,3 +178,105 @@ assert(not reducer.query("verified-run"))
 reducer.retire("replacement-run")
 assert(not reducer.mark_seen("replacement-run", replacement.attention_token))
 assert(attention.default ~= reducer)
+
+-- Exercise attention commands through real session switches and window focus.
+-- Stub only the foreground/native observations, not the actions or reducer.
+fixture.setup()
+require("sess.ui.command").setup()
+local api = require("sess.api")
+local process = require("sess.agent.process_probe")
+local state_by_job, agent_by_pid = {}, {}
+process.foreground_agent = function(pid)
+    if agent_by_pid[pid] then
+        return "codex", tostring(pid) .. ":1"
+    end
+end
+require("sess.agent.program_status").direct_status = function(_, job)
+    return state_by_job[job]
+end
+
+local function session(id)
+    local dir = fixture.directory(id)
+    local _, _, item = api.session.create(dir, { id = id })
+    assert(item)
+    assert(api.session.load(item))
+    vim.cmd.edit(vim.fn.fnameescape(dir .. "/work.txt"))
+    return item, vim.api.nvim_get_current_buf()
+end
+local function terminal(agent)
+    local work = vim.api.nvim_get_current_buf()
+    vim.cmd.enew()
+    local buf = vim.api.nvim_get_current_buf()
+    local job = vim.fn.jobstart({ "sh", "-c", "exec cat" }, { term = true })
+    assert(job > 0)
+    if agent then
+        local report = { state = "working", completion_revision = 0 }
+        agent_by_pid[vim.fn.jobpid(job)], state_by_job[job] = true, report
+    end
+    vim.api.nvim_set_current_buf(work)
+    return buf, state_by_job[job]
+end
+local function live_agents(kind)
+    local ok, err, entries = api.agent.list_live()
+    assert(ok, err)
+    return require("sess.ui.attention").query(entries, kind)
+end
+local function current(item, buf)
+    equal(item.id, api.state.current().id)
+    equal(buf, vim.api.nvim_get_current_buf())
+end
+
+local target, target_work = session("a")
+local target_agent, target_report = terminal(true)
+local origin, origin_work = session("z")
+local origin_agent, origin_report = terminal(true)
+local unrelated = terminal(false)
+assert(#live_agents() == 0) -- baseline both runs, including the parked target
+
+target_report.state = "blocked"
+assert(#live_agents("blocked") == 1)
+origin_report.state = "blocked"
+assert(#live_agents("blocked") == 2)
+vim.cmd("Sess next-blocked")
+current(target, target_agent)
+vim.cmd("Sess last")
+current(origin, origin_work)
+vim.cmd("Sess next-blocked")
+current(target, target_agent)
+vim.cmd("Sess next-blocked")
+current(origin, origin_agent)
+vim.cmd("Sess next-blocked")
+current(target, target_agent) -- wraps to the first blocker
+
+vim.api.nvim_set_current_buf(target_work)
+vim.cmd("Sess last")
+vim.api.nvim_set_current_buf(origin_work)
+target_report.state, origin_report.state = "working", "working"
+assert(#live_agents() == 0)
+target_report.state, origin_report.state = "done", "done"
+target_report.completion_revision, origin_report.completion_revision = 1, 1
+local completions = live_agents("done")
+assert(#completions == 2)
+vim.api.nvim_set_current_buf(unrelated)
+local log = require("sess.log")
+local original_error, command_error = log.error
+log.error = function(message)
+    command_error = message
+end
+vim.cmd("Sess acknowledge")
+log.error = original_error
+equal("Current window is not a verified live agent terminal", command_error)
+local after_unrelated = live_agents("done")
+for i, entry in ipairs(completions) do
+    equal(entry.agent.attention_token, after_unrelated[i].agent.attention_token)
+end
+vim.api.nvim_set_current_buf(origin_work)
+vim.cmd("Sess next-done")
+current(target, target_agent)
+local remaining = live_agents("done")
+assert(#remaining == 1 and remaining[1].identity.bufnr == origin_agent)
+vim.cmd("Sess last")
+current(origin, origin_work)
+vim.cmd("Sess next-done")
+current(origin, origin_agent)
+assert(#live_agents("done") == 0)

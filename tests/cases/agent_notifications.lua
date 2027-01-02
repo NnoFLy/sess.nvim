@@ -268,6 +268,53 @@ advance(400)
 fixture.equal({ finished }, messages, "a failed delivery must not cause another attempt")
 fail_delivery = false
 
+-- Two distinct finishes survive one burst, even if a snapshot initially
+-- carries an obsolete token from one run. Repeated polls and aliases are
+-- duplicates, not additional lines; delivery leaves both results unseen.
+local earlier_messages = messages
+messages = {}
+observe("a", "working")
+observe("c", "working")
+advance(interval) -- seed c again after its retirement above
+observe("a", "done", false, 1)
+local outdated = runs.a.projection
+observe("a", "working")
+local a_token = observe("a", "done", false, 2)
+local latest_a = runs.a.projection
+local c_token = observe("c", "done", false, 1)
+runs.a.projection = outdated
+advance(interval)
+runs.a.projection = latest_a
+advance(interval + 150)
+local expected = {
+    {
+        "Agents finished\n- Claude · backend · Build Tab · finished\n- codex · backend · finished",
+        info,
+    },
+}
+fixture.equal(expected, messages)
+for key, occurrence in pairs({ a = a_token, c = c_token }) do
+    local current = assert(reducer.query(key, occurrence))
+    assert(current.seen == false and current.eligible)
+end
+runs.a.projection = outdated
+advance(400)
+runs.a.projection = latest_a
+advance(400)
+fixture.equal(expected, messages, "an old snapshot and recovery cannot replay either finish")
+
+-- A result that becomes stale after enqueue cannot leak out of the burst.
+observe("a", "working")
+local stale_token = observe("a", "done", false, 3)
+advance(interval)
+reducer.observe("a", { state = "done", source = "stable-source", stale = true })
+advance(250)
+fixture.equal(expected, messages, "the queued occurrence is suppressed while stale")
+fixture.equal(stale_token, observe("a", "done", false, 3))
+advance(400)
+fixture.equal(expected, messages, "recovering the same occurrence does not replay a notice")
+messages = earlier_messages
+
 observe("a", "working")
 observe("a", "blocked")
 advance(interval)

@@ -226,8 +226,10 @@ The sidebar, picker and built-in tabline label `blocked` as **needs input**
 and `done` as **finished**. Finished means work ended, not that it succeeded.
 The other labels are **working**, **unknown** and **idle**. Session summaries
 show nonzero counts for needs input, unseen finishes, and working, in that
-order. Idle does not imply readiness for input. Filters still use API state
-names such as `status=blocked` and `status=done` and can match seen finishes.
+order, even when the sidebar session is collapsed. Several views of the
+same agent count once. Idle does not imply readiness for input. Filters still
+use API state names such as `status=blocked` and `status=done` and can match
+seen finishes.
 
 Run `:Sess agent-info` to inspect the agent you last focused in the current
 session. To inspect an agent in the sidebar or Telescope, look for **Inspect**
@@ -243,15 +245,19 @@ does not mark it seen. Attention is kept in memory; a completion already
 present when first observed is not treated as unread.
 
 Use `:Sess attention` to find blockers and unseen finishes in Telescope.
-`:Sess next-blocked` and `:Sess next-done` cycle through those targets without
-Telescope. `:Sess acknowledge` acts on the terminal actually focused, not the
-last agent Sess remembers. Agent rows offer **Inspect**, **Focus**, and
+`:Sess next-blocked` and `:Sess next-done` visit targets across sessions and
+wrap at the end, without Telescope. After a jump that switches sessions,
+use `:Sess last` to return to the previous session. `:Sess acknowledge` acts
+on the live terminal you are actually in; focusing an unrelated terminal
+leaves other finishes unseen. Agent rows offer **Inspect**, **Focus**, and
 **Acknowledge** in their key help. These commands add no global mappings.
 
-Where there is room, rows show elapsed whole minutes since an observed status
-change. Details say what the elapsed time measures; an unknown start time has
-no duration. A long wait alone does not mean an agent is stuck. Time labels
-refresh only while a relevant view is visible.
+Agent rows show elapsed whole minutes since an observed status change when
+there is room. At narrower widths, a marker can replace the full label while
+still showing the age. If only the marker fits, the age is omitted. Details
+say what the elapsed time measures; an unknown start time has no duration.
+A long wait alone does not mean an agent is stuck. Time labels refresh only
+while a relevant view is visible.
 
 Sess groups new notices and reports a verified event at most once across
 terminal views. It does not notify for the focused live workload. Set
@@ -484,21 +490,28 @@ separately from live tabs and agents. A result can be `exit 0`, a nonzero exit, 
 or `completed (result unavailable)`. An unavailable result does not mean
 success. The Terminals picker uses status icons: `●` running, `○` idle shell,
 `◇` successful exit, `!` failure or signal, and `?` unavailable result.
-In the sidebar, ordinary terminals have no inline status. Inspect shows the
-full result and view state. An idle shell is still live. A finished agent turn does not mean its
-process exited.
+In the sidebar, ordinary terminals have no inline status. Inspect and the
+picker preview distinguish a local Neovim job, a verified persistent tmux
+workload, retained tmux history, and unavailable status. A local job does
+not survive editor exit. A persistent workload survives while its tmux server
+stays up. An idle shell is still live, and a finished agent turn does not
+mean its process exited.
 
 In Telescope's Terminals picker, `<C-e>` shows or hides completed results
 without clearing the query, `<C-]>` opens contextual actions, and `<C-o>` shows
 metadata without reading output. A selected live persistent terminal has a
-cancellable asynchronous output preview; a completed terminal's preview is
-metadata only. Press `<Enter>` on a completed result to open its retained
-output read-only without loading its session, attaching a client, or restarting
-the command. A result can still be listed if its output is unavailable.
+cancellable asynchronous output preview. If that preview fails, refresh and
+reselect the terminal to retry. For completed workloads, the preview shows only
+metadata from the last listing. **Inspect** rechecks availability. Press
+`<Enter>` on a completed result to open its retained output read-only without
+loading its session, attaching a client, or restarting the command. A result
+can still be listed if its output is unavailable.
 
 Use contextual help for **Inspect**, **Browse output**, **Stop** and **Remove**.
 Browse output opens a read-only snapshot for a running persistent terminal.
-Stop asks for confirmation (default Cancel) and keeps history. Standalone
+**Stop** asks for confirmation and defaults to Cancel. Both **Stop** and
+**Stop and unload** keep retained history. **Remove** permanently removes
+retained history and stops the workload if it is still running. Standalone
 Remove is unavailable when tmux cannot prove the exact workload identity;
 contextual help explains why. The existing `<C-d>` Remove shortcut, where
 configured, does not bypass this check: a rejected Remove neither prompts nor
@@ -521,9 +534,12 @@ stops still retain completed output in tmux.
 
 When you reload a session, Sess reconnects running persistent terminals in
 their saved tabs and splits, including unfocused splits. Splits that showed
-the same terminal share one live buffer. If a terminal can't be reconnected,
-its slot stays empty and Sess reports why. Standalone history views restore
-as empty slots; snapshots do not save terminal output or scrollback position.
+the same terminal share one live buffer. If reconnecting fails, Sess leaves
+the slot empty and reports the terminal and cause in `:Sess diagnostics`.
+Once tmux is reachable again, load the same session to retry. Sess checks
+ownership again; a failed probe does not prove that the workload exited
+and does not trigger a replacement. Standalone history views restore as empty
+slots; snapshots do not save output or scrollback position.
 
 On Linux, reopening the same workspace after a reboot restores the last
 checkpointed tabs, splits, sizes, focus, and terminal directories. Sess
@@ -537,8 +553,8 @@ conversation, commands, or output. Changes after the last observation may
 be missed. A normal pane exit or confirmed Stop prevents restart. Set
 `integrations.tmux.restore_on_reboot = false` to disable checkpoints and
 replacement launches without disabling reconnection to live panes.
-Unloading asks before stopping workloads; deleting asks before removing
-their history.
+**Delete and stop** (or **Delete** when no workload is running) removes
+terminal history. Restoring the session snapshot does not bring it back.
 
 Persistent terminals require the options used by tmux 3.8. Keep tmux's global
 `exit-unattached` option off. Safe Stop requires Linux with pidfd support.

@@ -271,13 +271,18 @@ local function action_rows(kind, mappings, options, value, context, provider)
             if action.available then
                 has_action = true
                 if action.id == "inspect" then
-                    rows[#rows + 1] =
-                        terminal_shortcut(mappings, options, action.label, M.inspect_key)
+                    rows[#rows + 1] = terminal_shortcut(
+                        mappings,
+                        options,
+                        terminals.action_text(action),
+                        M.inspect_key
+                    )
                 else
-                    rows[#rows + 1] = shared(action.label, bindings[action.id])
+                    rows[#rows + 1] = shared(terminals.action_text(action), bindings[action.id])
                 end
             elseif data and data.kind == "persistent" and action.id == "remove" then
-                rows[#rows + 1] = shared(action.label .. " (" .. action.reason .. ")")
+                rows[#rows + 1] =
+                    shared(terminals.action_text(action) .. " (" .. action.reason .. ")")
             end
         end
         if has_action then
@@ -642,7 +647,7 @@ function M.show_terminal_actions(prompt_bufnr, descriptors, choose)
     local lines, choices = {}, {}
     for _, action in ipairs(descriptors) do
         if action.available then
-            lines[#lines + 1], choices[#choices + 1] = action.label, action.id
+            lines[#lines + 1], choices[#choices + 1] = terminals.action_text(action), action.id
         end
     end
     if #choices == 0 then

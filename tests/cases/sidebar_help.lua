@@ -50,6 +50,11 @@ local lines, buf = show({
     mode = "agents",
 })
 local available = find(lines, "AVAILABLE", true)
+local attention = find(lines, "AGENT ATTENTION", true)
+for _, command in ipairs({ "next-blocked", "next-done", "attention", "acknowledge", "last" }) do
+    local line = find(lines, ":Sess " .. command)
+    assert(attention < line and line < available)
+end
 local unavailable = find(lines, "UNAVAILABLE", true)
 local row_heading = find(lines, "  ▸ " .. row_reason, true)
 assert(available < find(lines, "Refresh") and find(lines, "Refresh") < unavailable)

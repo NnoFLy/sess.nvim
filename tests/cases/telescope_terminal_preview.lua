@@ -18,7 +18,9 @@ local bufnr = vim.api.nvim_create_buf(false, true)
 previewer.state = { bufnr = bufnr }
 local picker = { previewer = previewer, _sess_context = "term", _sess_context_generation = 1 }
 
-local root = assert(vim.uv.fs_realpath(require("sess.storage").root()))
+local storage = require("sess.storage")
+local root = assert(vim.uv.fs_realpath(storage.root()))
+local identity = assert(storage.session_identity(session.id))
 local token = string.rep("a", 32)
 local record = {
     name = "sess-v2-" .. vim.fn.sha256(root):sub(1, 32) .. "-" .. token .. "-" .. session.id,
@@ -33,13 +35,19 @@ local record = {
     running = true,
 }
 local function entry(command, fields)
+    local terminal = vim.tbl_extend("force", record, { command = command }, fields or {})
     return {
         value = {
             provider = "term",
             data = {
                 kind = "persistent",
                 session = session,
-                terminal = vim.tbl_extend("force", record, { command = command }, fields or {}),
+                terminal = terminal,
+                proof = {
+                    owner = session.id,
+                    identity = identity,
+                    terminal = vim.deepcopy(terminal),
+                },
             },
         },
     }
@@ -131,6 +139,7 @@ local ok, failure = xpcall(function()
     local selected = text()
     assert(selected:match("^second\n") and selected:find("\nnew output\n", 1, true))
     assert(selected:find("Reported directory: /path with spaces/long directory name", 1, true))
+    assert(selected:find("Lifetime: persistent tmux workload", 1, true))
     finish(first, captured("late selection"))
     fixture.equal(selected, text())
 
@@ -186,6 +195,12 @@ local ok, failure = xpcall(function()
     local failed = start("failed")
     finish(failed, { code = 1, stderr = " no server running \n", stdout = "capture\nuntrusted" })
     assert(text():find("Output unavailable: tmux: no server running", 1, true))
+    local failed_text = text()
+    assert(failed_text:find("Workload: workload unavailable", 1, true))
+    assert(failed_text:find("Lifetime: unavailable", 1, true))
+    assert(failed_text:find("Refresh and reselect the terminal to retry.", 1, true))
+    assert(not failed_text:find("Workload: running", 1, true))
+    assert(not failed_text:find("Workload: completed", 1, true))
     assert(not text():find("untrusted", 1, true))
 
     local unconfirmed = start("unconfirmed")
@@ -221,11 +236,20 @@ local ok, failure = xpcall(function()
     select({
         value = {
             provider = "term",
-            data = { kind = "builtin", name = "terminal", session = session },
+            data = {
+                kind = "builtin",
+                name = "terminal",
+                session = session,
+                terminal = { running = true },
+                buf = 1,
+                job = 2,
+                proof = { owner = session.id, identity = identity, buf = 1, job = 2 },
+            },
             reported_directory = "/full built-in path",
         },
     })
     assert(text():find("Last reported directory: /full built-in path", 1, true))
+    assert(text():find("Lifetime: local Neovim job; does not survive editor exit", 1, true))
 
     local live = require("telescope._extensions.sess.providers").by_key.term.details({
         kind = "builtin",
@@ -247,14 +271,25 @@ local ok, failure = xpcall(function()
         { { signal = 9 }, "signal 9" },
         { {}, "completed (result unavailable)" },
     }) do
-        local retained =
-            entry("secret command", vim.tbl_extend("force", { running = false }, example[1]))
+        local fields = vim.tbl_extend(
+            "force",
+            { running = false, start_cwd = "/full retained path" },
+            example[1]
+        )
+        local retained = entry("secret command", fields)
         retained.value.data.view = "history"
-        retained.value.data.terminal.start_cwd = "/full retained path"
         select(retained)
         local rendered = text()
         assert(rendered:find("Workload: " .. example[2], 1, true), rendered)
         assert(rendered:find("View: history", 1, true), rendered)
+        assert(
+            rendered:find("Lifetime: retained tmux history; no running workload", 1, true),
+            rendered
+        )
+        assert(
+            rendered:find("Status source: terminal listing; Inspect to recheck", 1, true),
+            rendered
+        )
         assert(rendered:find("Start directory: /full retained path", 1, true), rendered)
         assert(not rendered:find("secret command", 1, true), rendered)
     end

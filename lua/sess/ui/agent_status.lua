@@ -72,6 +72,10 @@ function M.elapsed_minutes(agent, now)
 end
 
 function M.age_label(agent, now)
+    local state = M.state(agent)
+    if state ~= "blocked" and state ~= "done" and state ~= "working" then
+        return nil
+    end
     local minutes = M.elapsed_minutes(agent, now)
     return minutes and string.format(" %dm", minutes) or nil
 end
@@ -98,10 +102,13 @@ function M.parts(agent, opts, width)
         return {}
     end
     local full = marker .. " " .. labels[state]
-    local text = opts.style ~= "compact" and fits(full, width) and full or marker
+    local age = M.age_label(agent, opts.attention_now)
+    local text = marker
+    if opts.style ~= "compact" and fits(full .. (age or ""), width) then
+        text = full
+    end
     local role = seen and "done_seen" or state
     local parts = { { text = text, highlight = highlight(role, opts), state = state } }
-    local age = text == full and M.age_label(agent, opts.attention_now)
     if age and fits(text .. age, width) then
         parts[2] = { text = age, highlight = highlight("idle", opts), omit_priority = 1 }
     end
@@ -112,12 +119,11 @@ local function identity(value)
     return type(value) == "string" and value ~= "" and value or nil
 end
 
-local state_priority = { blocked = 5, done = 4, working = 3, idle = 2, unknown = 1 }
+local state_priority = { blocked = 6, working = 4, done = 3, idle = 2, unknown = 1 }
 
 local function priority(state, seen)
-    -- Explicitly unseen wins when a workload has more than one visible row.
-    return state_priority[state] * 3
-        + (state == "done" and (seen == false and 2 or seen == true and 0 or 1) or 0)
+    -- A quiet completion must not mask actionable or ongoing work on an alias.
+    return state == "done" and seen == false and 5 or state_priority[state]
 end
 
 --- Only stable IDs establish membership. A workload_id can connect verified views.

@@ -193,6 +193,12 @@ local ok, failure = xpcall(function()
     end, "reselect")
     fixture.equal(origin, vim.api.nvim_get_current_win())
     tmux.capture_history, tmux.attach = capture_history, attach
+    local terminal_ui = require("sess.ui.terminal")
+    assert(
+        table
+            .concat(terminal_ui.details(running), "\n")
+            :find("Lifetime: persistent tmux workload", 1, true)
+    )
     assert(api.terminal.stop(running)) -- Omitted confirmation defaults to Cancel.
     assert(api.terminal.stop(running, function(action, actual)
         fixture.equal("stop", action)
@@ -280,7 +286,17 @@ local ok, failure = xpcall(function()
             return true
         end))
         fixture.equal(9, completed(live).signal)
-        assert(find(list({ completed = true }), live), "Stop retains history")
+        local retained = assert(find(list({ completed = true }), live), "Stop retains history")
+        local details = table.concat(terminal_ui.details(retained), "\n")
+        assert(details:find("Workload: signal 9", 1, true))
+        assert(details:find("Lifetime: retained tmux history; no running workload", 1, true))
+        fixture.equal(
+            "Stop — keeps retained history",
+            terminal_ui.action_text(terminal_ui.action(running, "stop"))
+        )
+        fixture.equal(false, terminal_ui.action(retained, "remove").available)
+        assert(not terminal_ui.execute(retained, "remove"))
+        assert(find(list({ completed = true }), live), "unavailable Remove must keep history")
     end
     -- Simulate external removal to exercise the history action's stale proof.
     assert(tmux.remove(assert(tmux.resolve(success))))

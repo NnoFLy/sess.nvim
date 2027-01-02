@@ -91,42 +91,30 @@ local rows = require("sess.ui.rows").build_active({
     marks_by_id = { wide = "@a" },
 }, { available_width = 200, highlights = { agent = "SessTestAgent" } })
 assert(rows[1].display:find("@a", 1, true))
-local agent_status_start = assert(rows[1].display:find("  agents: 1 working", 1, true))
+assert(rows[1].display:match("  ● 1$"))
 assert(vim.fn.strdisplaywidth(rows[1].display) == 200)
-assert(
-    vim.fn.strdisplaywidth(rows[1].display:sub(agent_status_start))
-        == vim.fn.strdisplaywidth("  agents: 1 working")
-)
 assert(rows[2].display:find("  └─", 1, true))
 assert(rows[2].display:find("代理", 1, true))
 assert(rows[2].display:find("reviewing", 1, true))
 assert(rows[2].display_parts[2].highlight == "SessTestAgent")
 assert(rows[1].ordinal:find(session.metadata.cwd, 1, true))
 
--- Summaries retain status order with and without a display separator.
-for _, separator in ipairs({ false, "", "|" }) do
-    local symbols = require("sess.ui.icons").for_display({})
-    symbols.separator = separator
-    local summary_rows = require("sess.ui.rows").build_active({
-        sessions = { session },
-        agents_by_id = {
-            wide = {
-                { status = "done" },
-                { status = "working" },
-                { status = "blocked" },
-                { status = "idle" },
-                { status = "invalid" },
-                { status = "working" },
-            },
+-- The single-line active header uses the same counts as the sidebar and picker.
+local summary_rows = require("sess.ui.rows").build_active({
+    sessions = { session },
+    agents_by_id = {
+        wide = {
+            { id = "done", status = "done", seen = false },
+            { id = "working", status = "working" },
+            { id = "blocked", status = "blocked" },
+            { id = "idle", status = "idle" },
+            { id = "seen", status = "done", seen = true },
+            { id = "working", status = "working" },
+            { status = "blocked" },
         },
-    }, { available_width = 300, symbols = symbols })
-    local expected = "agents: "
-        .. table.concat(
-            { "2 working", "1 idle", "1 blocked", "1 done", "1 unknown" },
-            separator and (" " .. separator .. " ") or " "
-        )
-    assert(summary_rows[1].display:find(expected, 1, true))
-end
+    },
+}, { available_width = 300, icons = false })
+assert(vim.endswith(summary_rows[1].display, "! 1  x 1  * 1"))
 
 local api = require("sess.api")
 local marked_path = fixture.directory("marked")

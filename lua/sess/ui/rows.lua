@@ -139,31 +139,6 @@ function M.format_session_metadata(metadata, now, separator, missing_last)
     )
 end
 
-local function agent_summary(agents, loaded, stale, separator)
-    if not loaded then
-        return "agents: loading"
-    elseif stale then
-        return "agents: stale"
-    end
-    local counts = {}
-    for _, agent in ipairs(type(agents) == "table" and agents or {}) do
-        if type(agent) == "table" then
-            local state = status(agent.status)
-            counts[state] = (counts[state] or 0) + 1
-        end
-    end
-    if not next(counts) then
-        return "agents: 0"
-    end
-    local statuses = {}
-    for _, state in ipairs({ "working", "idle", "blocked", "done", "unknown" }) do
-        if counts[state] then
-            statuses[#statuses + 1] = tostring(counts[state]) .. " " .. state
-        end
-    end
-    return "agents: " .. table.concat(statuses, separator and (" " .. separator .. " ") or " ")
-end
-
 local function session_path_part(session, options)
     local metadata = type(session.metadata) == "table" and session.metadata or {}
     local cwd = display_path(metadata.cwd or session.path, options.path_style)
@@ -239,14 +214,14 @@ local function session_parts(session, options, hide_path)
         parts[#parts + 1] = session_path_part(session, options)
     end
 
-    local secondary = options.session_metadata or options.agent_status
+    local secondary = options.session_metadata
     local secondary_index
     if secondary then
         secondary_index = #parts + 1
         parts[#parts + 1] = {
             text = "  " .. text(secondary),
-            highlight = options.status_highlight or highlights.metadata,
-            omit_priority = options.agent_status and 4 or 3,
+            highlight = highlights.metadata,
+            omit_priority = 3,
         }
     end
     local fit_width = options.path_width and nil or options.available_width
@@ -294,57 +269,45 @@ local function row_base(kind, value, options)
     return row
 end
 
-local function session_detail(left, agents, options, loaded, stale)
+--- Append a right-aligned session summary without sacrificing the minimum identity.
+function M.with_agent_summary(left, agents, options)
     local width = options.available_width
-    local fitted = display.fit_parts(left, width)
-    if stale or options.show_agent_summary == false then
-        return fitted
+    if options.show_agent_summary == false then
+        return display.fit_parts(left, width)
     end
-    local summary_options = {
-        loaded = loaded,
-        symbols = options.symbols,
-        highlights = options.highlights,
-    }
-    local summary = agent_status.summary(agents, summary_options)
-    if #summary == 0 then
-        return fitted
+    local minimum_left = 0
+    for _, piece in ipairs(left) do
+        if piece.shrink_priority then
+            minimum_left = minimum_left
+                + math.min(piece.min_width or 0, display.display_width(piece.text))
+        elseif piece.omit_priority == nil and not piece.text:match("^%s*$") then
+            minimum_left = minimum_left + display.display_width(piece.text)
+        end
     end
     local gap = 2
-    if
-        width
-        and display.display_width(parts_text(left))
-                + gap
-                + display.display_width(parts_text(summary))
-            > width
-    then
-        local minimum_left = 0
-        for _, piece in ipairs(left) do
-            if piece.shrink_priority then
-                minimum_left = minimum_left
-                    + math.min(piece.min_width or 0, display.display_width(piece.text))
-            elseif piece.omit_priority == nil and not piece.text:match("^%s*$") then
-                minimum_left = minimum_left + display.display_width(piece.text)
+    local summary_budget = width and width - minimum_left
+    local summary = agent_status.summary(agents, options, summary_budget and summary_budget - gap)
+    if #summary == 0 and summary_budget then
+        gap = 1
+        summary = agent_status.summary(agents, options, summary_budget - gap)
+    end
+    if #summary == 0 then
+        return display.fit_parts(left, width)
+    end
+    local fitted = vim.deepcopy(left)
+    if width then
+        for _, piece in ipairs(fitted) do
+            if not piece.shrink_priority and piece.text:match("^%s%s%s+$") then
+                -- Previous right-alignment is expendable before identity.
+                piece.expendable, piece.shrink_priority = true, 0
             end
         end
-        -- Reserve room for attention before optional Git counts or paths.
-        local first_width = display.display_width(summary[1].text)
-        gap = math.min(gap, math.max(1, width - minimum_left - first_width))
-        local summary_width = math.max(first_width, width - minimum_left - gap)
-        summary = agent_status.summary(agents, summary_options, math.min(width, summary_width))
-        if #summary == 0 then
-            return fitted
-        end
-    end
-    if width then
         local remaining = width - display.display_width(parts_text(summary))
-        fitted = display.fit_parts(left, math.max(0, remaining - gap))
+        fitted = display.fit_parts(fitted, remaining - gap)
         gap = remaining - display.display_width(parts_text(fitted))
     end
-    if gap > 0 then
-        fitted[#fitted + 1] = { text = string.rep(" ", gap) }
-    end
-    vim.list_extend(fitted, summary)
-    return fitted
+    fitted[#fitted + 1] = { text = string.rep(" ", gap) }
+    return vim.list_extend(fitted, summary)
 end
 
 local function active_session_row(session, view, options, widths)
@@ -368,14 +331,7 @@ local function active_session_row(session, view, options, widths)
         agents = agents,
     })
     local detail_parts = options.details_by_id and options.details_by_id[session.id]
-    local summary
-    if
-        not options.path_on_second_line
-        and not detail_parts
-        and options.show_agent_summary ~= false
-    then
-        summary = agent_summary(agents, loaded, stale, options.symbols.separator)
-    end
+    local summary_options = vim.tbl_extend("force", options, { loaded = loaded, stale = stale })
     local parts, name_index = session_parts(session, {
         sidebar_header = options.path_on_second_line,
         expandable = true,
@@ -390,8 +346,6 @@ local function active_session_row(session, view, options, widths)
         show_previous = options.show_previous,
         name_highlight = current and (options.highlights.current or options.highlights.name)
             or options.highlights.active,
-        status_highlight = stale and options.highlights.stale or nil,
-        agent_status = summary,
         show_metadata = options.show_metadata,
         path_style = options.path_style,
         available_width = options.available_width,
@@ -411,19 +365,20 @@ local function active_session_row(session, view, options, widths)
     row.value.session_id = session.id
     row.value.current = current
     row.session_name_part = options.path_on_second_line and name_index or nil
-    row.display_parts = parts
-    row.display = parts_text(parts)
-    if detail_parts then
-        row.detail_parts = session_detail(detail_parts, agents, options, loaded, stale)
-    elseif options.path_on_second_line then
+    if options.path_on_second_line and not detail_parts then
         local width = options.available_width
         -- Leave room for both ends of a truncated path before adding indent.
         local indent = (not width or width > 4) and "  " or ""
-        row.detail_parts = session_detail({
-            { text = indent, omit_priority = 4 },
-            session_path_part(session, options),
-        }, agents, options, loaded, stale)
+        detail_parts = { { text = indent, omit_priority = 4 }, session_path_part(session, options) }
     end
+    if detail_parts then
+        row.detail_parts = stale and display.fit_parts(detail_parts, options.available_width)
+            or M.with_agent_summary(detail_parts, agents, summary_options)
+    else
+        parts = M.with_agent_summary(parts, agents, summary_options)
+    end
+    row.display_parts = parts
+    row.display = parts_text(parts)
     row.detail = row.detail_parts and parts_text(row.detail_parts) or nil
     row.search_fields = fields
     row.ordinal = search.ordinal(fields)
@@ -667,15 +622,14 @@ local function layout_children(rows, children, options)
         if child.agent then
             local prefix_width = display.display_width(child.prefix.text)
             local name_width = display.display_width(child.name.text)
-            local status = agent_status.parts(child.agent, options)[1]
+            local status = agent_status.parts(child.agent, options)
             local marker = agent_status.parts(child.agent, compact)[1]
             identity_width = math.max(identity_width, prefix_width + name_width)
             identity_min = math.max(
                 identity_min,
                 prefix_width + math.min(name_width, (child.name_prefix_width or 0) + name_min)
             )
-            status_width =
-                math.max(status_width, status and display.display_width(status.text) or 0)
+            status_width = math.max(status_width, display.display_width(parts_text(status)))
             marker_width =
                 math.max(marker_width, marker and display.display_width(marker.text) or 0)
         end
@@ -711,8 +665,8 @@ local function layout_children(rows, children, options)
         local row = rows[#rows - #children + index]
         local parts = { child.prefix, child.name }
         if child.agent then
-            local status =
-                agent_status.parts(child.agent, options, width and width - identity_width - gap)
+            local status_budget = width and width - identity_width - gap
+            local status = agent_status.parts(child.agent, options, status_budget)
             if #status > 0 then
                 local name_width = display.display_width(child.name.text)
                 local budget = identity_width - display.display_width(child.prefix.text)
@@ -734,6 +688,8 @@ local function layout_children(rows, children, options)
                         piece.omit_priority = 3 -- elapsed time yields before other optional info
                         if child.agent.state_since ~= nil then
                             row.attention_age_index = #parts + 1
+                            row.attention_status_options = options
+                            row.attention_status_budget = status_budget
                         end
                     end
                     parts[#parts + 1] = piece
@@ -777,26 +733,32 @@ local function layout_children(rows, children, options)
     end
 end
 
---- Reformat only age parts of an already-laid-out view, optionally within a row range.
---- Once a label stops fitting it cannot become shorter on a monotonic clock.
+--- Reformat only the status of rows with a ticking age, keeping their column fixed.
 function M.retime_active(rows, now, width, first, last)
     local updated, has_labels
     for index = first or 1, last or #rows do
         local row = rows[index]
         local age = row.attention_age_index
         if age then
-            local old = row.display_parts[age].text
             local label = agent_status.age_label(row.agent, now) or ""
-            if label ~= old then
-                local added_width = display.display_width(label) - display.display_width(old)
-                if width and display.display_width(row.display) + added_width > width then
-                    label = ""
+            local old_age = row.display_parts[age]
+            if label ~= old_age.text then
+                local budget = row.attention_status_budget
+                if width then
+                    local occupied =
+                        display.display_width(row.display_parts[age - 1].text .. old_age.text)
+                    local available = width - display.display_width(row.display) + occupied
+                    budget = math.min(budget or available, available)
                 end
+                local opts =
+                    vim.tbl_extend("force", row.attention_status_options, { attention_now = now })
+                local status = agent_status.parts(row.agent, opts, budget)
+                label = status[2] and status[2].text or ""
                 updated = updated or vim.list_slice(rows)
                 local next_row = vim.tbl_extend("force", {}, row)
                 next_row.display_parts = vim.list_slice(row.display_parts)
-                next_row.display_parts[age] =
-                    vim.tbl_extend("force", row.display_parts[age], { text = label })
+                next_row.display_parts[age - 1] = status[1] or { text = "" }
+                next_row.display_parts[age] = vim.tbl_extend("force", old_age, { text = label })
                 next_row.display = parts_text(next_row.display_parts)
                 next_row.attention_age_index = label ~= "" and age or nil
                 updated[index] = next_row

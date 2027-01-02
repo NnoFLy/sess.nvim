@@ -1402,6 +1402,13 @@ attach = function(record, reconnect, placement, show_completed, validate)
         return false, attach_err
     end
     return display(function(buf, association)
+        if validate then
+            -- Buffer and window callbacks can invalidate the owner while installing the view.
+            local actual, selection_err = validate()
+            if not actual then
+                error(selection_err, 0)
+            end
+        end
         local job = vim.fn.jobstart(argv, {
             term = true,
             env = { TMUX = "", TMUX_PANE = "" },
@@ -1578,7 +1585,7 @@ function M.snapshot_output(record, validate)
     return show_capture(record, record.running and "output" or "history", nil, validate)
 end
 
-local function restore_target(expected, placeholder, diagnostics)
+local function restore_target(expected, placeholder, diagnostics, validate)
     local api = vim.api
     local target = layout_targets[placeholder]
     local function unchanged()
@@ -1597,7 +1604,12 @@ local function restore_target(expected, placeholder, diagnostics)
         return false, "the terminal layout placeholder is no longer available"
     end
 
-    local record, err = tmux.resolve(expected)
+    local record, err
+    if validate then
+        record, err = validate()
+    else
+        record, err = tmux.resolve(expected)
+    end
     if not record or not record.running then
         return false, err or "the persistent terminal is no longer running"
     end
@@ -1606,8 +1618,13 @@ local function restore_target(expected, placeholder, diagnostics)
         return false, probe_err
     end
     if not buf then
-        local opened, attach_err =
-            attach(record, { buf = placeholder, win = win, placeholder = unchanged }, nil, true)
+        local opened, attach_err = attach(
+            record,
+            { buf = placeholder, win = win, placeholder = unchanged },
+            nil,
+            true,
+            validate
+        )
         if not opened then
             return false, attach_err
         end
@@ -1638,10 +1655,48 @@ local function restore_target(expected, placeholder, diagnostics)
     return true
 end
 
-function M.reconcile(owner, diagnostics)
+local function retry_hint(owner)
+    return "; retry with :Sess load " .. owner .. " (see :Sess diagnostics)"
+end
+
+function M.reconcile(owner, diagnostics, resolve_selection)
+    local targets = {}
+    for buf, target in pairs(layout_targets) do
+        if target.owner == owner and #vim.fn.win_findbuf(buf) > 0 then
+            -- Keep repurposed slots so retry won't open a new tab for them.
+            -- Use false for duplicate slots; nil means no saved slot is visible.
+            if targets[target.id] == nil then
+                targets[target.id] = buf
+            else
+                targets[target.id] = false
+            end
+        end
+    end
+    local ids = vim.tbl_keys(targets)
+    table.sort(ids)
     local records, err, warnings = tmux.discover(owner)
     if not records then
-        diagnostics[#diagnostics + 1] = "persistent terminal discovery failed: " .. err
+        local affected_ids = {}
+        for _, id in ipairs(ids) do
+            affected_ids[id] = true
+        end
+        for buf, association in pairs(views) do
+            if
+                association.kind == "live"
+                and association.record.owner == owner
+                and vim.api.nvim_buf_is_valid(buf)
+            then
+                affected_ids[association.record.id] = true
+            end
+        end
+        local unavailable = vim.tbl_keys(affected_ids)
+        table.sort(unavailable)
+        local subject = #unavailable > 0 and table.concat(unavailable, ", ") or owner
+        diagnostics[#diagnostics + 1] = "persistent terminal discovery failed; status unavailable for "
+            .. subject
+            .. ": "
+            .. err
+            .. retry_hint(owner)
         return
     end
     vim.list_extend(diagnostics, warnings)
@@ -1649,14 +1704,6 @@ function M.reconcile(owner, diagnostics)
         return tonumber(a.session:sub(2)) < tonumber(b.session:sub(2))
     end)
     local original = vim.api.nvim_get_current_win()
-    local targets = {}
-    for buf, target in pairs(layout_targets) do
-        if target.owner == owner and #vim.fn.win_findbuf(buf) > 0 then
-            -- Keep changed targets in this lookup too: don't turn a retry into
-            -- a new tab just because the user repurposed the saved slot.
-            targets[target.id] = targets[target.id] == nil and buf or false
-        end
-    end
     local known, matched = {}, {}
     for _, record in ipairs(records) do
         if record.owner == owner then
@@ -1664,9 +1711,15 @@ function M.reconcile(owner, diagnostics)
             if record.running then
                 local id = focus_identity(record)
                 local placeholder = targets[id]
+                local validate
+                if resolve_selection then
+                    validate = function()
+                        return resolve_selection(record)
+                    end
+                end
                 local ok, open_err
                 if placeholder == nil then
-                    ok, open_err = M.open(record)
+                    ok, open_err = M.open(record, { validate = validate })
                 elseif not matched[id] then
                     matched[id] = true
                     if placeholder == false then
@@ -1674,7 +1727,7 @@ function M.reconcile(owner, diagnostics)
                     else
                         local called
                         called, ok, open_err =
-                            pcall(restore_target, record, placeholder, diagnostics)
+                            pcall(restore_target, record, placeholder, diagnostics, validate)
                         if not called then
                             open_err, ok = ok, false
                         end
@@ -1685,16 +1738,17 @@ function M.reconcile(owner, diagnostics)
                         .. (placeholder ~= nil and id or record.id)
                         .. ": "
                         .. tostring(open_err)
+                        .. retry_hint(owner)
                 end
             end
         end
     end
-    local ids = vim.tbl_keys(targets)
-    table.sort(ids)
     for _, id in ipairs(ids) do
         if not matched[id] then
-            diagnostics[#diagnostics + 1] = "persistent terminal layout target is missing or not running: "
+            diagnostics[#diagnostics + 1] = "persistent terminal layout status unavailable for "
                 .. id
+                .. ": no matching running workload was verified"
+                .. retry_hint(owner)
         end
     end
     local missing = {}
@@ -1708,7 +1762,10 @@ function M.reconcile(owner, diagnostics)
             and vim.api.nvim_buf_is_valid(buf)
         then
             missing[record.id] = true
-            diagnostics[#diagnostics + 1] = "persistent terminal is missing: " .. record.id
+            diagnostics[#diagnostics + 1] = "persistent terminal status unavailable for "
+                .. record.id
+                .. ": no matching workload was verified"
+                .. retry_hint(owner)
         end
     end
     if vim.api.nvim_win_is_valid(original) then

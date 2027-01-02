@@ -22,7 +22,6 @@ local path_utils = require("sess.path")
 local search = require("telescope._extensions.sess.search")
 local rows = require("sess.ui.rows")
 local agent_status = require("sess.ui.agent_status")
-local display_cells = require("sess.ui.display")
 local layout = require("telescope._extensions.sess.layout")
 local icons = require("telescope._extensions.sess.icons")
 local result_display = require("telescope._extensions.sess.result_display")
@@ -118,44 +117,15 @@ local function display_parts_text(parts)
     return table.concat(values)
 end
 
-local function with_agent_summary(parts, status, opts)
-    if not status or opts.show_agent_summary == false then
+local function with_agent_summary(parts, summary, opts)
+    if not summary then
         return parts
     end
-    local width = opts.available_width
-    local summary_opts = vim.tbl_extend("force", opts, {
-        loaded = status.loaded,
-        stale = status.stale,
+    local options = vim.tbl_extend("force", opts, {
+        loaded = summary.loaded,
+        stale = summary.stale,
     })
-    local gap = 2
-    local minimum_identity = 0
-    for _, part in ipairs(parts) do
-        if part.shrink_priority then
-            minimum_identity = minimum_identity
-                + math.min(part.min_width or 0, display_cells.display_width(part.text))
-        elseif not part.omit_priority and not part.text:match("^%s*$") then
-            minimum_identity = minimum_identity + display_cells.display_width(part.text)
-        end
-    end
-    local summary =
-        agent_status.summary(status.agents, summary_opts, width and width - minimum_identity - gap)
-    if #summary == 0 then
-        return parts
-    end
-    local available = width and width - display_cells.display_width(display_parts_text(summary))
-    local left = vim.deepcopy(parts)
-    for _, part in ipairs(left) do
-        if not part.shrink_priority and part.text:match("^%s%s%s+$") then
-            -- Discard padding for a previously right-aligned metadata column
-            -- before shortening identity to make room for the new summary.
-            part.expendable, part.shrink_priority = true, 0
-        end
-    end
-    left = display_cells.fit_parts(left, available and available - gap)
-    local padding = available and available - display_cells.display_width(display_parts_text(left))
-        or gap
-    left[#left + 1] = { text = string.rep(" ", padding) }
-    return vim.list_extend(left, summary)
+    return rows.with_agent_summary(parts, summary.agents, options)
 end
 
 local function session_display_parts(session, opts)

@@ -39,7 +39,9 @@ local working = { status = "working", elapsed_minutes = 2.9 }
 assert(text(status.parts(working, options, 1)) == "")
 assert(text(status.parts(working, options, 2)) == "界")
 local full_width = display.display_width("界 working")
-assert(text(status.parts(working, options, full_width + 2)) == "界 working")
+assert(text(status.parts(working, options, 4)) == "界")
+assert(text(status.parts(working, options, 5)) == "界 2m")
+assert(text(status.parts(working, options, full_width + 2)) == "界 2m")
 assert(text(status.parts(working, options, full_width + 3)) == "界 working 2m")
 local seen = { status = "done", seen = true, elapsed_minutes = 0 }
 assert(status.parts(seen, { highlights = { done_seen = "Muted" } })[1].highlight == "Muted")
@@ -213,3 +215,48 @@ for _, case in ipairs({
     local details = status.details(explanation, { agent = agent, attention_now = 181001 })
     assert(vim.tbl_contains(details, case[2] .. ": 3m"))
 end
+
+local waiting = { status = "done", seen = false, state_since = 1001 }
+for _, enabled in ipairs({ true, false }) do
+    local opts = { attention_now = 601001, icons = enabled, highlights = { done = false } }
+    local marker = enabled and "◇" or "x"
+    local full = marker .. " finished 10m"
+    local compact = marker .. " 10m"
+    assert(text(status.parts(waiting, opts, 0)) == "")
+    assert(text(status.parts(waiting, opts, display.display_width(marker))) == marker)
+    assert(text(status.parts(waiting, opts, display.display_width(compact) - 1)) == marker)
+    assert(text(status.parts(waiting, opts, display.display_width(compact))) == compact)
+    assert(text(status.parts(waiting, opts, display.display_width(full) - 1)) == compact)
+    assert(text(status.parts(waiting, opts, display.display_width(full))) == full)
+    assert(status.parts(waiting, opts)[1].highlight == nil)
+    opts.style = "compact"
+    assert(text(status.parts(waiting, opts, 80)) == compact)
+    assert(text(status.parts(waiting, opts, display.display_width(compact) - 1)) == marker)
+end
+-- Picker results use the same fallback with their own identity columns.
+local picker = require("telescope._extensions.sess.result_display")
+local gutter = display.display_width(icons.for_display({ icons = false }).agent) + 4
+for _, boundary in ipairs({
+    { 1, "x", nil },
+    { 5, "x 10m", " 10m" },
+    { 14, "x finished 10m", " 10m" },
+}) do
+    local render = picker.columns({ { name = "a", agent = waiting } }, {
+        icons = false,
+        available_width = gutter + boundary[1],
+        attention_now = 601001,
+    })
+    local rendered, age = render(1)
+    rendered = type(rendered) == "function" and rendered() or rendered
+    assert(rendered:sub(-#boundary[2]) == boundary[2], rendered)
+    assert(display.display_width(rendered) <= gutter + boundary[1], rendered)
+    assert(age == boundary[3])
+end
+
+local unavailable = { status = "unknown", state_since = 1001, elapsed_minutes = 2 }
+assert(text(status.parts(unavailable, { attention_now = 601001 })) == "? unknown")
+assert(status.age_label(unavailable, 601001) == nil)
+assert(text(status.summary({
+    { id = "done", workload_id = "one", status = "done", seen = true },
+    { id = "working", workload_id = "one", status = "working" },
+})) == "● 1")

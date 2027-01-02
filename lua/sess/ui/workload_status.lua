@@ -153,12 +153,12 @@ function M.details(entry, opts)
     if start_cwd ~= cwd then
         add("Start directory", start_cwd)
     end
-    add("Workload", M.label(entry))
+    add("Workload", opts.unavailable and "workload unavailable" or M.label(entry))
     local view = opts.view
     if view == nil then
         view = entry.view
     end
-    if type(view) == "string" and views[view] then
+    if not opts.unavailable and type(view) == "string" and views[view] then
         add("View", view)
     end
     return lines

@@ -8,13 +8,23 @@ local target = require("sess.lifecycle.target")
 local rollback = require("sess.lifecycle.editor_rollback")
 local commit = require("sess.lifecycle.commit")
 local terminals = require("sess.terminal.views")
+local terminal_operations = require("sess.terminal.operations")
 local agent_resume = require("sess.terminal.agent_resume")
 local snapshot = require("sess.snapshot")
 
 local M = {}
 
 local function reconcile(item, diagnostics)
-    local ok, err = pcall(terminals.reconcile, item.id, diagnostics)
+    local identity, identity_err = storage.session_identity(item.id)
+    local ok, err = pcall(terminals.reconcile, item.id, diagnostics, function(record)
+        if not identity then
+            return nil, identity_err
+        end
+        if not state.is_current_session(item.id) then
+            return nil, "the current Sess session changed"
+        end
+        return terminal_operations.resolve_selection(record, identity)
+    end)
     if not ok then
         diagnostics[#diagnostics + 1] = "could not reconcile persistent terminal views: "
             .. tostring(err)

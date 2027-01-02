@@ -453,9 +453,11 @@ Commands                                                     *sess-commands*
 :Sess next-blocked                                       *:Sess-next-blocked*
 :Sess next-done                                             *:Sess-next-done*
     Focus the next blocker or unseen finish in the same order, wrapping to
-    the first at the end. Start at the first if the actual focused terminal
-    is not in the list. An empty list, changed target or cancelled switch
-    is reported without trying another target. No Telescope is required.
+    the first at the end, including targets in other active sessions. If the
+    focused terminal is not in the list, the command starts at the first
+    target. Use |:Sess-last| to return to the previous session after a jump
+    across sessions. An empty list, changed target or cancelled switch is
+    reported without trying another target. No Telescope is required.
 
 :Sess acknowledge                                         *:Sess-acknowledge*
     Acknowledge a verified completion in the currently focused live agent
@@ -1337,12 +1339,19 @@ verified retained persistent results separately; ended built-in jobs have
 no retained result. The Terminals picker shows icons for running (●), an idle
 shell (○), successful exit (◇), failure or signal (!), and unavailable result (?).
 Rows show the icon, foreground process (the shell when idle), status icon,
-then the dimmed path. Inspect shows the full workload result and view state
-(attached, detached, scrollback or history). Agent rows use an agent icon in
-place of the terminal icon. A finished agent turn does not imply a process exit.
+then the dimmed path. Inspect and the picker preview distinguish a local
+Neovim job, a verified persistent tmux workload, retained tmux history, and
+unavailable status. Local jobs do not survive editor exit. A persistent
+workload survives while its tmux server stays up. The view state (attached,
+detached, scrollback or history) is separate from the workload result.
+Agent rows use an agent icon in place of the terminal icon. A finished agent
+turn does not imply a process exit.
 
 Contextual help lists the supported actions. Focus or Focus/Attach opens a
-live selection. Inspect reads metadata, not terminal output. Browse output
+live selection. Inspect rechecks availability and reads metadata, not
+terminal output. For completed workloads, the preview shows only listing
+metadata. If a live preview fails, refresh and reselect the terminal to
+retry. Browse output
 opens a read-only snapshot for a running persistent terminal; it does not
 attach a client or load the owner. Open retained history is for a completed
 persistent terminal and does not load the owner, attach a client or restart
@@ -1437,9 +1446,12 @@ terminal views, including unfocused windows and windows browsing output in
 place. They store a logical terminal ID, not terminal output, a job handle
 or a launch command. On load, Sess reconnects a matching running terminal
 in its saved slots. Windows for the same terminal share one live buffer.
-Missing or unavailable terminals leave empty slots and produce diagnostics
-without failing the session load. Running terminals without a saved slot
-can still open in their own tabs.
+Missing or unavailable terminals leave empty slots without failing the
+session load. See |:Sess-diagnostics| for the affected terminal and cause.
+After tmux is reachable again, load the same session with |:Sess-load| to
+retry. Sess rechecks ownership before attaching. A failed probe does not
+establish that a workload exited and does not trigger a replacement.
+Running terminals without a saved slot can still open in their own tabs.
 
 Standalone history views restore as empty slots. Snapshots do not restore
 scrollback position or restart ordinary Neovim terminal jobs. Live views
@@ -1449,9 +1461,10 @@ tmux owns their identity, status and output.
 Stop or remove a workload ~
 
 Stop asks for confirmation, defaults to Cancel, and keeps the terminal's
-identity, result and history. If a workload changes while the prompt is open,
-refresh and reselect it. Standalone Remove is unavailable when tmux cannot
-prove exact workload identity. A rejected Remove does not ask for confirmation
+identity, result and history. Remove permanently removes retained history
+and ends its workload if still running. If a workload changes while the
+prompt is open, refresh and reselect it. Standalone Remove is unavailable
+when tmux cannot prove exact workload identity. A rejected Remove does not ask for confirmation
 or stop the workload; contextual help explains its availability. Stop requires
 Linux pidfds; if unavailable, it fails rather than proceeding. It uses
 SIGKILL on processes in the pane's OS
@@ -1460,10 +1473,10 @@ boundary. Sess reports an error if it sees surviving processes whose
 ownership it cannot verify. Detaching another editor's client does not
 depend on consent to stop the workload.
 
-Unload finds running workloads even without a local client. It asks whether
-to stop them and keeps their retained history. Delete also checks inactive
-sessions and asks before removing any running or completed terminals and
-their history. Restoring the session later recovers its editor snapshot,
+Unload finds running workloads even without a local client. Stop and unload
+ends the workloads and keeps their retained history. Delete also checks
+inactive sessions. Delete and stop (or Delete if no workload is running)
+removes the confirmed terminals and their history. Restoring the session later recovers its editor snapshot,
 not its terminal history. Server errors during destructive discovery abort
 the operation. Changed targets require new consent.
 
@@ -1492,11 +1505,13 @@ Labels and inspection ~
 The API and status= filters still use the state names. Finished means work
 ended, not that it succeeded, and idle does not imply readiness for input.
 Session summaries in the sidebar and Telescope show nonzero counts for
-blocked, unseen done and working, in that order. A seen native finish can
-still show a muted label and match status=done. The sidebar puts the summary
-on its second header line, beside Git information or the directory. A summary
-can show loading or stale data separately from a session with no counts.
-Narrow lists can use symbols without labels.
+blocked, unseen done and working, in that order. An agent counts once even
+if it appears in several tabs or its terminal is hidden. A seen native finish
+can still show a muted label and match status=done. The sidebar puts the
+summary on its second header line, beside Git information or the directory,
+whether the session is expanded or collapsed. A summary can show loading or
+stale data separately from a session with no counts. The opt-in tabline uses
+the same markers for individual agents.
 
 Use |:Sess-agent-info| to inspect the remembered agent or look for Inspect
 in the sidebar or Telescope key help. The details show the status and the
@@ -1508,19 +1523,21 @@ Attention and time in state ~
 A verified blocker stays eligible until it clears; visiting it does not
 resolve it. A verified completion observed away from its live terminal is
 unseen until successful focus or acknowledgement. Selecting, previewing or
-inspecting a row, or cancelling a switch, does not mark it seen. Attention
-is only kept in memory and is scoped to the verified run. A completion
-already present when first observed is not treated as unread.
+inspecting a row, focusing an unrelated terminal, receiving a notification,
+or cancelling a switch does not mark it seen. Attention is only kept in
+memory and is scoped to the verified run. A completion already present when
+first observed is not treated as unread.
 
 Use |:Sess-attention|, |:Sess-next-blocked|, |:Sess-next-done| and
 |:Sess-acknowledge|, or look for Inspect, Focus and Acknowledge in the
 sidebar and picker key help. There are no new global mappings.
 
-Wide rows show elapsed whole minutes when a transition time is known.
-Details identify the duration as time waiting, time working, or time since
-completion. Acknowledgement does not restart the clock, and a long duration
-alone does not mean an agent is stuck. The shared display timer stops when
-no relevant surface is visible. A time tick does not probe terminals, change
+Rows show elapsed whole minutes when a transition time is known. When the
+full label and age do not fit, rows can show a marker with the age, or just
+the marker. Details identify the duration as time waiting, time working, or
+time since completion. Acknowledgement does not restart the clock, and a
+long duration alone does not mean an agent is stuck. The shared display timer
+stops when no relevant surface is visible. A time tick does not probe terminals, change
 result order, or send notices.
 
 How Sess finds an agent ~

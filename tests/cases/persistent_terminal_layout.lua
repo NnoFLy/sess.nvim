@@ -47,9 +47,10 @@ local ok, err = xpcall(function()
     views.remember_layout_target(placeholder, "owner", logical_id)
     views.remember_layout_target(missing, "owner", foreign.id)
     views.reconcile("owner", diagnostics)
-    fixture.equal({
-        "persistent terminal layout target is missing or not running: " .. foreign.id,
-    }, diagnostics)
+    local missing_status = "persistent terminal layout status unavailable for "
+        .. foreign.id
+        .. ": no matching running workload was verified; retry with :Sess load owner (see :Sess diagnostics)"
+    fixture.equal({ missing_status }, diagnostics)
     fixture.equal(origin, api.nvim_get_current_win())
     fixture.equal(cwd_origin, vim.fn.getcwd())
     local final_tabs = api.nvim_list_tabpages()
@@ -87,9 +88,7 @@ local ok, err = xpcall(function()
     diagnostics = {}
     views.remember_layout_target(hidden, "owner", logical_id)
     views.reconcile("owner", diagnostics)
-    fixture.equal({
-        "persistent terminal layout target is missing or not running: " .. foreign.id,
-    }, diagnostics)
+    fixture.equal({ missing_status }, diagnostics)
     fixture.equal(final_tabs, api.nvim_list_tabpages())
     fixture.equal(repeated, api.nvim_get_current_win())
     fixture.equal(cwd_repeated, vim.fn.getcwd())

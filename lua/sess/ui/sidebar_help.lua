@@ -2,6 +2,7 @@
 local M = {}
 local popup
 local help_ns = vim.api.nvim_create_namespace("sess_sidebar_help")
+local terminals = require("sess.ui.terminal")
 
 local actions = {
     { "accept", "Load session, then focus selected/remembered agent", "row" },
@@ -118,6 +119,13 @@ function M.show(context)
             or "Session actions on agent or terminal rows target their parent.",
         table.concat(controls, "; "),
         "",
+        "AGENT ATTENTION",
+        "  :Sess next-blocked   Focus the next blocker across sessions (wraps)",
+        "  :Sess next-done      Focus the next unseen finish across sessions",
+        "  :Sess attention      Browse blockers and unseen finishes in Telescope",
+        "  :Sess acknowledge    Acknowledge a finish in its focused live terminal",
+        "  :Sess last           Return to the previous session",
+        "",
     }
     local available, unavailable, groups_by_reason = {}, {}, {}
     local function add_action(action, reason)
@@ -157,7 +165,11 @@ function M.show(context)
                 terminal = context.inspect_terminal
             end
             if terminal then
-                description, reason = terminal.label, terminal.reason
+                description, reason = terminals.action_text(terminal), terminal.reason
+            elseif name == "unload" and context.terminal_actions then
+                description = "Unload session — keeps retained terminal history"
+            elseif name == "delete" and context.terminal_actions then
+                description = "Delete session — permanently removes terminal history"
             elseif condition == "browse" or condition == "stop" then
                 reason = context.row_reason or "select a terminal workload"
             elseif name == "show_completed" and context.showing_completed then
@@ -181,7 +193,7 @@ function M.show(context)
     local remove = context.terminal_actions and context.terminal_actions.remove
     if remove and not remove.available and remove.reason then
         -- Explain the restriction without advertising a Sidebar shortcut.
-        add_action({ "—", remove.label }, remove.reason)
+        add_action({ "—", terminals.action_text(remove) }, remove.reason)
     end
     add_action({ "<LeftMouse>", "Select row" })
     if context.keymaps.accept_mouse then
